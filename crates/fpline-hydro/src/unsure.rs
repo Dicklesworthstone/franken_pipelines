@@ -91,13 +91,14 @@ pub(crate) fn bell(u: f64) -> f64 {
 }
 
 impl Unsure {
-    /// Every input that may be off, with how far.
-    pub(crate) fn inputs(&self, net: &Network) -> Vec<(Input, f64)> {
+    /// Every input that may be off, with how far. A customer who takes nothing at the start of the day may begin during it.
+    pub(crate) fn inputs(&self, net: &Network, events: &[Event]) -> Vec<(Input, f64)> {
+        let begins = |i: usize| events.iter().any(|e| matches!(e.change, Change::Demand { place, flow } if place == i && flow != 0.0));
         let mut all = Vec::new();
         for (i, p) in net.places.iter().enumerate() {
             match p.boundary {
                 Boundary::Pressure(_) => all.extend([(Input::Pressure(i), self.pressure), (Input::Drift(i), self.drift)]),
-                Boundary::Flow(q) if q != 0.0 => all.push((Input::Take(i), self.take)),
+                Boundary::Flow(q) if q != 0.0 || begins(i) => all.push((Input::Take(i), self.take)),
                 Boundary::Flow(_) => {}
             }
         }
@@ -178,7 +179,7 @@ impl Input {
 pub struct DailyChange {
     /// Gas in the pipes at the end of the day less that at the start, by the document as it is written.
     pub change_kg: CanonicalF64,
-    /// The ends of the range it lies in nine times out of ten.
+    /// The ends of the range it lies in nine times out of ten: the change above, and what the inputs being off adds to it.
     pub p05_kg: CanonicalF64,
     pub p95_kg: CanonicalF64,
     /// All the gas that left the network over the day.
@@ -209,7 +210,7 @@ pub(crate) fn judge(net: &Network, events: &[Event], plan: Plan, unsure: &Unsure
     if plan.length != DAY {
         return Err(Refused::Model("a day's change needs a run of 24 hours".into()));
     }
-    let inputs = unsure.inputs(net);
+    let inputs = unsure.inputs(net, events);
     if inputs.is_empty() {
         return Err(Refused::Model("nothing here is unsure, so there is no range to work out".into()));
     }
@@ -253,7 +254,9 @@ pub(crate) fn judge(net: &Network, events: &[Event], plan: Plan, unsure: &Unsure
     changes.sort_by(f64::total_cmp);
     // A twentieth of the days lie below the first cut, and a twentieth above the second.
     let cut = draws / 20;
-    let (low, high) = (0.5 * (changes[cut - 1] + changes[cut]), 0.5 * (changes[draws - cut - 1] + changes[draws - cut]));
+    // The moves of a drift split some steps, so `middle` is a hair off the day as written, and the range is set about the latter.
+    let about = change(&written) - middle;
+    let (low, high) = (about + 0.5 * (changes[cut - 1] + changes[cut]), about + 0.5 * (changes[draws - cut - 1] + changes[draws - cut]));
     let delivered = delivered(&written);
     if delivered <= 0.0 {
         return Err(Refused::Model("no gas leaves this network, so there is nothing to hold its change against".into()));

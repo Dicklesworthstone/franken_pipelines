@@ -60,7 +60,7 @@ fn the_range_holds_nine_days_in_ten_drawn_at_random() {
     let plan = Plan { step: 900.0, ..Plan::default() };
     let unsure = Unsure { pressure: 5e4, drift: 1e5, take: 0.02, efficiency: 0.05, temperature: 3.0 };
     let range = judge(&net, &events, plan, &unsure).unwrap();
-    let (inputs, events) = (unsure.inputs(&net), unsure.events(&net, &events));
+    let (inputs, events) = (unsure.inputs(&net, &events), unsure.events(&net, &events));
     let mut draws = Draws(209);
     let mut inside = 0;
     for _ in 0..DAYS {
@@ -106,6 +106,36 @@ fn lost_gas_shows_only_when_the_pressures_are_known_well_enough() {
             "what city takes",
         ]
     );
+}
+
+/// A power plant that starts at 6 in the morning takes nothing when the day begins. What it goes on to take is no better known
+/// than what anyone else takes.
+#[test]
+fn a_customer_who_starts_during_the_day_is_unsure_too() {
+    let with = |q: f64| format!("{TRIP}\nat 6 take suction {q}\n");
+    let got = known(&with(40.0), "take_percent=1");
+    let mut names: Vec<&str> = got.from.iter().map(|(what, _)| what.as_str()).collect();
+    names.sort_unstable();
+    // The outlet never takes anything.
+    assert_eq!(names, ["what city takes", "what suction takes"]);
+    // It moves the change by as much as writing 1% more or less in the document does.
+    let day = |q: f64| {
+        let day = Model::read(&with(q)).unwrap().day().unwrap();
+        day.end.linepack_kg.get() - day.start.linepack_kg.get()
+    };
+    let most = (day(40.4) - day(40.0)).abs().max((day(39.6) - day(40.0)).abs());
+    let moved = got.from.iter().find(|(what, _)| what == "what suction takes").unwrap().1.get();
+    assert!(most > 0.0 && (moved / most - 1.0).abs() < 1e-4, "{moved} against {most}");
+    // One who is told to take nothing during the day is no customer.
+    assert_eq!(known(&with(0.0), "take_percent=1").from.len(), 1);
+}
+
+#[test]
+fn the_change_lies_in_its_own_range_however_narrow() {
+    for how in ["drift_pa=10", "drift_pa=1000", "take_percent=0.01"] {
+        let c = known(TRIP, how);
+        assert!(c.p05_kg.get() < c.change_kg.get() && c.change_kg.get() < c.p95_kg.get(), "{how}: {c:?}");
+    }
 }
 
 #[test]
