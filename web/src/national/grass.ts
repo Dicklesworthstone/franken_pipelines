@@ -38,13 +38,13 @@ export interface Tuft {
 }
 /** Metres from the dig to where the ground's own grain is enough. */
 const REACH = 34;
-/** Up to `most` tufts, thickest by the dig, with none in it, on the soil thrown out of it or in water. */
-export function tufts(land: Pick<Ground, "colour" | "height" | "water">, cut: Cut, spoil: Pick<Heap, "over">, most: number): Tuft[] {
+/** Up to `most` tufts, thickest by the dig, with none in it or on the soil thrown out of it. */
+export function tufts(land: Pick<Ground, "colour" | "height">, cut: Cut, spoil: Pick<Heap, "over">, most: number): Tuft[] {
   const out: Tuft[] = [], [c, s] = [Math.cos(cut.turn), Math.sin(cut.turn)];
   for (let i = 0; i < most * 3 && out.length < most; i++) {
     const far = REACH * chance(i, 1) ** 1.2, t = chance(i, 2) * 2 * Math.PI, x = Math.cos(t) * far, z = Math.sin(t) * far;
     const along = x * c + z * s, over = z * c - x * s;
-    if (beyond(cut, along, over) < 0.45 || spoil.over(along, over) > 0 || land.water(x, z)) continue;
+    if (beyond(cut, along, over) < 0.45 || spoil.over(along, over) > 0) continue;
     // A pixel is two paces wide. Read a little to one side or the other, its edges don't show.
     const colour = land.colour(x + 2 * (chance(i, 3) - 0.5), z + 2 * (chance(i, 4) - 0.5)), share = cover(...colour);
     if (chance(i, 5) > share * (0.55 + 0.45 * patch(x, z))) continue;
@@ -83,7 +83,7 @@ function tuft(blades: number): THREE.BufferGeometry {
   return g;
 }
 
-export function grass(land: Pick<Ground, "colour" | "height" | "water">, cut: Cut, spoil: Pick<Heap, "over">, light: boolean): THREE.InstancedMesh {
+export function grass(land: Pick<Ground, "colour" | "height">, cut: Cut, spoil: Pick<Heap, "over">, light: boolean): THREE.InstancedMesh {
   const all = tufts(land, cut, spoil, light ? 6000 : 16000);
   const m = new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.DoubleSide, vertexColors: true, envMapIntensity: 0.55 });
   // Both sides of a blade are lit as the ground it stands on is, and not one side as if from below.

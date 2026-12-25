@@ -280,27 +280,6 @@ function fill({ canvas, pen }: { canvas: OffscreenCanvas; pen: OffscreenCanvasRe
   pen.globalCompositeOperation = "source-over";
 }
 
-/**
- * Where a square of heights in metres, `wide` across, is still water: level to a centimetre over five pixels by five, some 35
- * metres. Surveys flatten a lake or the sea. The flattest ploughed field is never so level.
- */
-export function still(heights: Float32Array, wide: number): Uint8Array {
-  const out = new Uint8Array(heights.length), tall = heights.length / wide;
-  for (let y = 2; y < tall - 2; y++)
-    for (let x = 2; x < wide - 2; x++) {
-      const here = heights[y * wide + x]!;
-      let low = here, high = here;
-      for (let j = y - 2; j <= y + 2 && high - low <= 0.01; j++)
-        for (let i = x - 2; i <= x + 2; i++) {
-          const h = heights[j * wide + i]!;
-          if (h < low) low = h;
-          else if (h > high) high = h;
-        }
-      if (high - low <= 0.01) for (let j = y - 2; j <= y + 2; j++) out.fill(1, j * wide + x - 2, j * wide + x + 3);
-    }
-  return out;
-}
-
 /** Heights over a block of tiles, in metres above the sea. */
 export class Heights {
   constructor(
@@ -318,13 +297,6 @@ export class Heights {
     const { data } = pen.getImageData(0, 0, w * 256, h * 256), out = new Float32Array(w * h * 65536);
     for (let i = 0; i < out.length; i++) out[i] = data[i * 4]! * 256 + data[i * 4 + 1]! + data[i * 4 + 2]! / 256 - 32768;
     return new Heights(z, x0, y0, w * 256, h * 256, out);
-  }
-  private wet?: Uint8Array;
-  /** Whether still water lies there. */
-  water(u: number, v: number) {
-    const n = 2 ** this.z * 256, x = Math.floor(u * n - this.x0 * 256), y = Math.floor(v * n - this.y0 * 256);
-    this.wet ??= still(this.data, this.wide);
-    return x >= 0 && y >= 0 && x < this.wide && y < this.tall && !!this.wet[y * this.wide + x];
   }
   at(u: number, v: number) {
     const n = 2 ** this.z * 256;
@@ -363,8 +335,6 @@ export interface Ground {
   reach: number;
   /** How much of the ground round about is under trees, 0 to 1, where a crown stands at this very place; 0 where none does. */
   woods(x: number, z: number): number;
-  /** Whether still water lies at a place on the closest photograph. */
-  water(x: number, z: number): boolean;
   /** The photograph's colour at a place close by, 0 to 255 each. */
   colour(x: number, z: number): [number, number, number];
   /**
@@ -410,12 +380,6 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     return [((s - u0) / (u1 - u0)) * side, ((t - v0) / (v1 - v0)) * side];
   };
   const image = near.photo.pen.getImageData(0, 0, side, side), pixels = image.data, found = crowns(pixels, side), metre = (pixel(100, 0)[0] - pixel(0, 0)[0]) / 100;
-  // Dark water looks like treetops from above, but no tree stands in it.
-  for (let i = 0; i < found.length; i++) {
-    if (!found[i]) continue;
-    const s = ((i % side) + 0.5) / side, t = (Math.floor(i / side) + 0.5) / side, [u0, v0, u1, v1] = near.box;
-    if (near.heights.water(u0 + s * (u1 - u0), v0 + t * (v1 - v0))) found[i] = 0;
-  }
   // The haze of the closest photograph is taken out of all three, so that they still meet.
   const [red, green, blue] = air(pixels);
   const wash = (p: Uint8ClampedArray) => {
@@ -504,7 +468,6 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
       const [u0, v0, u1, v1] = ring.box;
       return surface(ring.corners, ring.ring.cells, (s - u0) / (u1 - u0), (t - v0) / (v1 - v0));
     },
-    water: (x, z) => near.heights.water(...share(x, z)),
     colour(x, z) {
       const i = Math.max(0, spot(x, z)) * 4;
       return [pixels[i]!, pixels[i + 1]!, pixels[i + 2]!];
