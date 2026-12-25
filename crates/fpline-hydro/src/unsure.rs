@@ -24,6 +24,8 @@ const MOVES: u32 = 12;
 const DRAWS: u32 = 100;
 /// The most cells times steps times runs this answers with.
 const MOST_WORK: f64 = 1e7;
+/// The most threads that share those runs.
+const HANDS: usize = 8;
 
 /// Half the width of the range each kind of input lies in nine times out of ten. Zero for an input taken as exact.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -205,7 +207,25 @@ fn delivered(day: &Day) -> f64 {
     day.moments.windows(2).map(|w| 0.5 * (w[1].at - w[0].at) * (out(&w[0]) + out(&w[1]))).sum()
 }
 
+/// `work` on every item, in the items' order. Threads share it where the machine has them, and none does another's sums, so
+/// the answers are the same bits on any number.
+fn each<T: Sync, R: Send>(hands: usize, items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let hands = hands.min(items.len());
+    if hands < 2 {
+        return items.iter().map(work).collect();
+    }
+    let work = &work;
+    std::thread::scope(|s| {
+        let all: Vec<_> = items.chunks(items.len().div_ceil(hands)).map(|part| s.spawn(move || part.iter().map(work).collect::<Vec<R>>())).collect();
+        all.into_iter().flat_map(|t| t.join().unwrap_or_else(|why| std::panic::resume_unwind(why))).collect()
+    })
+}
+
 pub(crate) fn judge(net: &Network, events: &[Event], plan: Plan, unsure: &Unsure) -> Result<DailyChange, Refused> {
+    judge_on(std::thread::available_parallelism().map_or(1, usize::from).min(HANDS), net, events, plan, unsure)
+}
+
+pub(crate) fn judge_on(hands: usize, net: &Network, events: &[Event], plan: Plan, unsure: &Unsure) -> Result<DailyChange, Refused> {
     net.check()?;
     if plan.length != DAY {
         return Err(Refused::Model("a day's change needs a run of 24 hours".into()));
@@ -233,24 +253,27 @@ pub(crate) fn judge(net: &Network, events: &[Event], plan: Plan, unsure: &Unsure
         by.iter().for_each(|(input, by)| input.shift(*by, &mut net, &mut events));
         day(&net, None, &events, plan).map(|d| change(&d))
     };
+    // First each input alone at both ends of its range, then the days with every input off at once.
+    let mut dice = Draws(0);
+    let columns: Vec<Vec<f64>> = inputs.iter().map(|_| dice.spread()).collect();
+    let mut days: Vec<Vec<(Input, f64)>> = inputs.iter().flat_map(|&(input, by)| [vec![(input, by)], vec![(input, -by)]]).collect();
+    days.extend((0..draws).map(|k| inputs.iter().zip(&columns).map(|((input, by), c)| (*input, by * c[k])).collect()));
+    let mut moved = each(hands, &days, |by| off(by)).into_iter();
     let mut from = Vec::new();
-    for &(input, by) in &inputs {
+    for ((input, _), ends) in inputs.iter().zip(moved.by_ref().take(2 * inputs.len()).collect::<Vec<_>>().chunks(2)) {
         let mut most = 0.0_f64;
-        for by in [by, -by] {
-            let moved = off(&[(input, by)])
+        for end in ends {
+            let moved = end
+                .as_ref()
                 .map_err(|why| Refused::Unvalidated(format!("with {} at one end of its range there is no day to compare: {why}", input.words(net))))?;
             most = most.max((moved - middle).abs());
         }
         from.push((input.words(net), most));
     }
     from.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut dice = Draws(0);
-    let columns: Vec<Vec<f64>> = inputs.iter().map(|_| dice.spread()).collect();
-    let mut changes = Vec::with_capacity(draws);
-    for k in 0..draws {
-        let by: Vec<(Input, f64)> = inputs.iter().zip(&columns).map(|((input, by), c)| (*input, by * c[k])).collect();
-        changes.push(off(&by).map_err(|why| Refused::Unvalidated(format!("with every input off at once there is a day that can't be worked out: {why}")))?);
-    }
+    let mut changes = moved
+        .collect::<Result<Vec<f64>, Refused>>()
+        .map_err(|why| Refused::Unvalidated(format!("with every input off at once there is a day that can't be worked out: {why}")))?;
     changes.sort_by(f64::total_cmp);
     // A twentieth of the days lie below the first cut, and a twentieth above the second.
     let cut = draws / 20;

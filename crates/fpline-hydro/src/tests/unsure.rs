@@ -2,7 +2,7 @@
 
 use crate::run::{Change, Event, Plan, day};
 use crate::tests::fixtures::trip_line;
-use crate::unsure::{Draws, Unsure, bell, change, judge};
+use crate::unsure::{Draws, Unsure, bell, change, judge, judge_on};
 use crate::{DailyChange, Model, Refused};
 
 const TRIP: &str = include_str!("../../../../fixtures/linepack/trip-line.net");
@@ -128,6 +128,29 @@ fn a_customer_who_starts_during_the_day_is_unsure_too() {
     assert!(most > 0.0 && (moved / most - 1.0).abs() < 1e-4, "{moved} against {most}");
     // One who is told to take nothing during the day is no customer.
     assert_eq!(known(&with(0.0), "take_percent=1").from.len(), 1);
+}
+
+/// Threads share the days out. Neither an answer nor the reason there is none may depend on how many there are.
+#[test]
+fn the_answer_is_the_same_bits_on_one_two_and_eight_threads() {
+    let net = trip_line(10);
+    let plan = Plan { step: 900.0, ..Plan::default() };
+    let unsure = Unsure { drift: 1e5, take: 0.02, efficiency: 0.05, ..Unsure::default() };
+    let one = judge_on(1, &net, &[], plan, &unsure).unwrap();
+    let bits = |c: &DailyChange| -> Vec<u64> {
+        let ends = [c.change_kg, c.p05_kg, c.p95_kg, c.delivered_kg, c.width_percent];
+        ends.iter().chain(c.from.iter().map(|(_, kg)| kg)).map(|v| v.get().to_bits()).collect()
+    };
+    assert!(one.p05_kg.get() < one.p95_kg.get() && one.from.len() > 2, "{one:?}");
+    // Where there are more threads than days, no more are started than there are days.
+    for hands in [2, 3, 8, 500] {
+        let many = judge_on(hands, &net, &[], plan, &unsure).unwrap();
+        assert_eq!((bits(&many), &many), (bits(&one), &one), "{hands} threads");
+    }
+    // The day as written is sound, but a range this wide reaches pressures no gas could have on many of the others.
+    let wide = Unsure { pressure: 8e6, ..unsure };
+    let whys = [1, 2, 8].map(|hands| judge_on(hands, &net, &[], plan, &wide).unwrap_err().to_string());
+    assert!(whys[0].contains("at one end of its range") && whys.iter().all(|why| *why == whys[0]), "{whys:?}");
 }
 
 #[test]
