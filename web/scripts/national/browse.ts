@@ -140,7 +140,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
   return failed.length;
 }
 
-/** What a reader seldom meets: a browser with no WebGL2, a line under the sea, and the 3D view opened again and again. */
+/** What a reader seldom meets: a browser with no WebGL2, lines under the sea and a river, and the 3D view opened again and again. */
 async function corners(browser: Browser, name: string) {
   const failed: string[] = [], context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const word = '[data-slot="word"]', settled = "[data-national][data-solved]";
@@ -166,8 +166,26 @@ async function corners(browser: Browser, name: string) {
       await page.keyboard.press("Enter");
       await page.click('[data-do="stand"]', { timeout: 5000 });
     };
-    await stand("-90.2,28.4,400");
-    await page.waitForFunction((w) => /no aerial photographs of this place/.test(document.querySelector(w)!.textContent!), word, { timeout: 30_000 });
+    // Far out in the Gulf no trench is dug. Under the harbour at Memphis the dig moves along the line to the bank.
+    const wet = async (at: string, picture: string) => {
+      await stand(at);
+      await page.waitForSelector(".nat-stand [data-view=hill]", { timeout: 60_000 });
+      if (folder) {
+        await page.click(".nat-stand [data-view=hill]");
+        await page.waitForSelector(".nat-stand[data-trees]", { timeout: 60_000 });
+        await page.screenshot({ path: join(folder, `${name}-${picture}.png`) });
+      }
+      const foot = await page.locator(".nat-stand-foot").innerText(), digs = await page.locator(".nat-stand [data-view=pipe]").count();
+      await page.keyboard.press("Escape");
+      await page.waitForSelector(".nat-stand", { state: "detached" });
+      return { foot, digs };
+    };
+    const sea = await wet("-93.1996,28.9129,60", "sea");
+    if (!/No aerial photograph covers this place/.test(sea.foot)) failed.push("the view does not say that no aerial photograph shows the open sea");
+    if (!/on the bottom, under open water/.test(sea.foot) || sea.digs) failed.push(`a line under the open sea is shown with a trench: ${sea.foot.slice(-200)}`);
+    const river = await wet("-90.0927,35.0987,60", "river");
+    if (/No aerial photograph/.test(river.foot)) failed.push("the view says that Memphis has no aerial photograph");
+    if (!/nearest dry ground on it, \d+ feet along/.test(river.foot) || !river.digs) failed.push(`a dig under a river did not move to its bank: ${river.foot.slice(-400, -200)}`);
     await come();
     // Browsers keep about sixteen WebGL contexts and drop the oldest, the map's own, when a page leaks them.
     await stand("-106.878,48.632,300");
@@ -209,7 +227,7 @@ async function corners(browser: Browser, name: string) {
   } catch (e) {
     failed.push(e instanceof Error ? e.message.split("\n")[0]! : String(e));
   }
-  console.log(`${name}: ${failed.length ? "FAILED" : "passed"} with no WebGL2, under the sea, 17 visits to the 3D view, and photographs that failed`);
+  console.log(`${name}: ${failed.length ? "FAILED" : "passed"} with no WebGL2, under the sea and a river, 17 visits to the 3D view, and photographs that failed`);
   for (const f of failed) console.log(`  ${f}`);
   await context.close();
   return failed.length;

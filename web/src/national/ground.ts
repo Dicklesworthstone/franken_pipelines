@@ -88,7 +88,8 @@ function rub(pen: OffscreenCanvasRenderingContext2D, left: number, top: number) 
   pen.putImageData(image, left, top);
 }
 /** A block of tiles as one picture, and how many failed. A tile that doesn't come leaves its square empty; none at
- *  all is an error. A photograph can also come with parts of it, or all, left out: then the picture is `bare` there. */
+ *  all is an error. A photograph can also come with parts of it, or all, left out: then the picture is `bare` there, and
+ *  `none` says that nothing of it is there. */
 async function mosaic(url: (x: number, y: number) => string, x0: number, y0: number, w: number, h: number, photos = false) {
   let bare = false;
   const canvas = new OffscreenCanvas(w * 256, h * 256), pen = canvas.getContext("2d", { willReadFrequently: true })!;
@@ -106,7 +107,7 @@ async function mosaic(url: (x: number, y: number) => string, x0: number, y0: num
   );
   const lost = came.flatMap((c) => (c.status === "rejected" ? [c.reason as unknown] : [])), failed = lost.filter((e) => !(e instanceof Nothing));
   if (lost.length === came.length && (failed.length || !photos)) throw failed[0] ?? lost[0];
-  return { canvas, pen, failed: failed.length, bare: bare || lost.length > 0 };
+  return { canvas, pen, failed: failed.length, bare: bare || lost.length > 0, none: lost.length === came.length };
 }
 
 /** Averages of a square picture over squares of 2r + 1 pixels, its edge pixels standing for what lies past them. */
@@ -332,6 +333,8 @@ export interface Ground {
   height(x: number, z: number): number;
   /** Whether every photograph came. */
   whole: boolean;
+  /** Whether an aerial photograph shows any of the closest square. Out at sea and past a border there is none. */
+  aerial: boolean;
   /** Metres from the chosen point to beyond the farthest corner of the closest photograph. */
   reach: number;
   /** How much of the ground round about is under trees, 0 to 1, where a crown stands at this very place; 0 where none does. */
@@ -532,6 +535,7 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     group,
     sea,
     whole: loaded.every((l) => !l.photo.failed),
+    aerial: !loaded[0]!.photo.none,
     reach: Math.max(...pixel(0, 0).flatMap((p) => [p, side - p])) * (Math.SQRT2 / metre),
     woods(x, z) {
       const i = spot(x, z);
