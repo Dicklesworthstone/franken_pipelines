@@ -4,7 +4,7 @@ use crate::daemon::{ServiceNode, ServiceReply};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 use fpline_core::{Digest, WorldId, hash::hash, numeric::CanonicalF64};
 use fpline_envelope::{JsonValue as J, json};
-use fpline_hydro::{Accuracy, Binding, Choice, DayReport, EVIDENCE, Model, Refused, Snapshot, Surge, Way};
+use fpline_hydro::{Accuracy, Binding, Choice, DailyChange, DayReport, EVIDENCE, Model, Refused, Snapshot, Surge, Way};
 use std::collections::BTreeMap;
 
 type Map = BTreeMap<String, J>;
@@ -166,6 +166,35 @@ fn advice(c: &Choice) -> String {
     )
 }
 
+fn daily_change(c: &DailyChange) -> J {
+    object([
+        ("change_kg", n(c.change_kg)),
+        ("p05_kg", n(c.p05_kg)),
+        ("p95_kg", n(c.p95_kg)),
+        ("delivered_kg", n(c.delivered_kg)),
+        ("p90_width_percent_of_delivered", n(c.width_percent)),
+        ("detection_limit_percent", n(c.limit_percent)),
+        ("daily_lauf", J::string(if c.loss_shows { "observable" } else { "not_observable" })),
+        ("reason", if c.loss_shows { J::Null } else { J::string("below_detection") }),
+        ("from", list(&c.from, |(what, kg)| object([("input", J::string(what)), ("moves_kg", n(*kg))]))),
+        ("runs", count(c.runs)),
+    ])
+}
+
+/// The day's change, how well it is known, and what that means for lost gas.
+fn range(c: &DailyChange) -> String {
+    let verdict = if c.loss_shows { "so a day's lost gas could show" } else { "so a day's lost gas can't be seen in it" };
+    let most = c.from.first().map_or(String::new(), |(what, _)| format!(" The largest part of it is {what}."));
+    format!(
+        "Over the day that changes by {:.1} t, or anything from {:.1} to {:.1} t given what isn't known. That range is {:.2}% of the gas delivered, against a limit of {}%, {verdict}.{most}",
+        c.change_kg.get() / 1e3,
+        c.p05_kg.get() / 1e3,
+        c.p95_kg.get() / 1e3,
+        c.width_percent.get(),
+        c.limit_percent.get()
+    )
+}
+
 /// What a day meant for the customers, in a sentence.
 fn customers(d: &DayReport) -> String {
     let short: Vec<String> = d
@@ -224,9 +253,15 @@ impl Linepack {
             }
             "linepack.inventory.get" => {
                 let s = self.model.steady()?;
-                let human = format!("{system} holds {:.0} t of gas when settled.", s.linepack_kg.get() / 1e3);
+                let mut human = format!("{system} holds {:.0} t of gas when settled.", s.linepack_kg.get() / 1e3);
                 let pipes = list(&s.pipes_kg, |(name, kg)| object([("pipe", J::string(name)), ("mass_kg", n(*kg))]));
-                (Map::from([("linepack_kg".into(), n(s.linepack_kg)), ("pipes".into(), pipes)]), human)
+                let mut data = Map::from([("linepack_kg".into(), n(s.linepack_kg)), ("pipes".into(), pipes)]);
+                if args.contains_key("unsure") {
+                    let c = self.model.daily_change(Self::text(args, "unsure")?)?;
+                    human = format!("{human} {}", range(&c));
+                    data.insert("daily_change".into(), daily_change(&c));
+                }
+                (data, human)
             }
             "linepack.contract.explain" => {
                 let within = if args.contains_key("within") { Self::text(args, "within")? } else { "" };
@@ -314,6 +349,7 @@ impl ServiceNode {
             "linepack.capacity.run" => &["place"],
             "linepack.surge.check" => &["line"],
             "linepack.contract.explain" => &["within"],
+            "linepack.inventory.get" => &["unsure"],
             _ => &[],
         };
         if let Some(k) = args.keys().find(|k| !takes.contains(&k.as_str())) {

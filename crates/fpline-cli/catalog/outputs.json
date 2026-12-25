@@ -627,6 +627,29 @@
           "properties": {"pipe": {"type": "string", "minLength": 1}, "mass_kg": {"type": "number"}}
         }
       },
+      "daily_change": {
+        "type": "object",
+        "required": ["change_kg", "p05_kg", "p95_kg", "delivered_kg", "p90_width_percent_of_delivered", "detection_limit_percent", "daily_lauf", "reason", "from", "runs"],
+        "properties": {
+          "change_kg": {"type": "number"},
+          "p05_kg": {"type": "number"},
+          "p95_kg": {"type": "number"},
+          "delivered_kg": {"type": "number"},
+          "p90_width_percent_of_delivered": {"type": "number"},
+          "detection_limit_percent": {"type": "number"},
+          "daily_lauf": {"type": "string", "enum": ["observable", "not_observable"]},
+          "reason": {"type": ["string", "null"]},
+          "from": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["input", "moves_kg"],
+              "properties": {"input": {"type": "string", "minLength": 1}, "moves_kg": {"type": "number"}}
+            }
+          },
+          "runs": {"type": "integer"}
+        }
+      },
       "system": {"type": "string", "minLength": 1},
       "world": {"type": "string", "minLength": 1},
       "document_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},

@@ -99,6 +99,19 @@ fn a_day_a_what_if_an_inventory_and_a_capacity_match_the_reference() {
     let held = answer(&mut n, "linepack.inventory.get", &[]);
     near(&held, "linepack_kg", number(&day, "start/linepack_kg"), 1e-3);
     near(&held, "linepack_kg", number(&held, "pipes/0/mass_kg") + number(&held, "pipes/1/mass_kg"), 1e-3);
+    assert!(held.get("daily_change").is_none());
+    // With the inlet's pressure free to drift 2 bar, a day's lost gas can't be told from the drift. Within 5 kPa it can.
+    let loose = answer(&mut n, "linepack.inventory.get", &[("unsure", "drift_pa=200000 take_percent=1")]);
+    let change = number(&day, "end/linepack_kg") - number(&day, "start/linepack_kg");
+    near(&loose, "daily_change/change_kg", change, 1e-3);
+    assert_eq!(at(&loose, "daily_change/daily_lauf").as_str(), Some("not_observable"));
+    assert_eq!(at(&loose, "daily_change/reason").as_str(), Some("below_detection"));
+    assert_eq!(at(&loose, "daily_change/from/0/input").as_str(), Some("the drift in the pressure held at inlet"));
+    let (low, high) = (number(&loose, "daily_change/p05_kg"), number(&loose, "daily_change/p95_kg"));
+    near(&loose, "daily_change/p90_width_percent_of_delivered", 100.0 * (high - low) / number(&loose, "daily_change/delivered_kg"), 1e-9);
+    let tight = answer(&mut n, "linepack.inventory.get", &[("unsure", "drift_pa=5000")]);
+    assert_eq!(at(&tight, "daily_change/daily_lauf").as_str(), Some("observable"));
+    assert_eq!(at(&tight, "daily_change/reason"), &J::Null);
 
     let most = answer(&mut n, "linepack.capacity.run", &[("place", "city")]);
     assert_eq!(number(&most, "now_kg_s"), 220.0);
@@ -160,12 +173,17 @@ fn every_refusal_has_its_registered_name_and_exit() {
         ("linepack.contract.explain", vec![("within", "speed=1")]),
         ("linepack.contract.explain", vec![("within", "")]),
         ("linepack.contract.explain", vec![("place", "city")]),
+        ("linepack.inventory.get", vec![("unsure", "")]),
+        ("linepack.inventory.get", vec![("unsure", "drift_pa=0")]),
+        ("linepack.inventory.get", vec![("unsure", "speed=1")]),
     ] {
         assert_eq!(refused(&mut n, verb, &args), unanswered(), "{verb} {args:?}");
     }
     // Nothing here is fine enough to judge a hundredth of a percent by.
     let unproven = law(230, "EvidenceCeilingExceeded");
     assert_eq!(refused(&mut n, "linepack.contract.explain", &[("within", "swing_percent=0.01")]), unproven);
+    // An inlet at less than no pressure is not a day to compare with.
+    assert_eq!(refused(&mut n, "linepack.inventory.get", &[("unsure", "pressure_pa=8e6")]), unproven);
     let mut strict = installed(&TRIP.replace("floor_pa=5.0e6", "floor_pa=6.0e6"));
     assert_eq!(refused(&mut strict, "linepack.inventory.get", &[]), law(131, "InfeasibleBoundary"));
     let mut coarse = installed(&TRIP.replace("run hours=24", "run hours=24 step_s=3600"));
