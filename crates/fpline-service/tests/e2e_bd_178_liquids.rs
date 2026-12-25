@@ -672,7 +672,7 @@ fn a_prepared_apportionment_is_withdrawn_replaced_and_kept_across_a_restart() {
             ("count", "1"),
             ("families/apr/0/effect_id", second),
             ("families/apr/0/generation", "1"),
-            ("families/apr/0/role_required", "Scheduler"),
+            ("families/apr/0/role_required", "scheduler"),
             ("families/apr/0/witness_stale", "false"),
         ],
     );
