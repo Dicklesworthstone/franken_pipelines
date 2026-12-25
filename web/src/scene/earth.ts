@@ -29,6 +29,8 @@ export const lumpy = (x: number, y: number) => crumb(x / 0.52, y / 0.52) + 0.6 *
 /* ---------- Its look ---------- */
 
 const looks = new Map<boolean, THREE.MeshStandardMaterial>();
+/** What the valley's soil colours are multiplied by, for a place whose earth is another colour. */
+export const soilTint = { value: new THREE.Color(1, 1, 1) };
 /**
  * The material of a `Sheet`, or with `lump` of loose clods. `wear` holds how freshly cut the place is, how deep it lies in
  * four-metre units, and how shaded.
@@ -38,7 +40,7 @@ export function earth(lump = false): THREE.MeshStandardMaterial {
   if (had) return had;
   const m: THREE.MeshStandardMaterial & { defines?: Record<string, string> } = new THREE.MeshStandardMaterial({ roughness: 0.97 });
   if (lump) m.defines = { ...m.defines, LUMP: "" };
-  const own = { uStone: { value: null as THREE.Texture | null }, uClod: { value: null as THREE.Texture | null }, uLeaf: { value: null as THREE.Texture | null }, uDirt: { value: null as THREE.Texture | null }, uNoise: { value: noiseTexture() } };
+  const own = { uStone: { value: null as THREE.Texture | null }, uClod: { value: null as THREE.Texture | null }, uLeaf: { value: null as THREE.Texture | null }, uDirt: { value: null as THREE.Texture | null }, uNoise: { value: noiseTexture() }, uTint: soilTint };
   // The tiles belong to whichever renderer draws; the country has had them made before any earth is shown.
   m.onBeforeRender = (renderer) => {
     const { stone, clod, leaf, dirt } = grains(renderer as THREE.WebGLRenderer);
@@ -64,6 +66,7 @@ vMade = position;
         "#include <common>",
         `#include <common>
 uniform sampler2D uNoise;
+uniform vec3 uTint;
 varying vec3 vWear;
 varying vec3 vMade;
 varying vec3 vMadeNormal;
@@ -99,7 +102,7 @@ float mStone = smoothstep(0.0, 0.05, pocket - 0.64) * smoothstep(0.42, 0.6, ston
 mStone = max(mStone, smoothstep(0.84, 0.89, stone.mark) * smoothstep(0.48, 0.62, pocket + 0.25 * (mC.r - 0.5)));
 mSoil = mix(mSoil, mix(vec3(0.075, 0.058, 0.043), vec3(0.315, 0.245, 0.178), stone.light), mStone * 0.85);
 vec3 mSlope3 = mix(dirt.slope * mix(1.0, 0.45, mCut), stone.slope * 0.8, mStone);
-diffuseColor.rgb = mSoil;
+diffuseColor.rgb = mSoil * uTint;
 float mShade = 1.0 - vWear.z;`,
       )
       .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor -= 0.16 * mCut * smoothstep(0.3, 1.5, mDeep);")

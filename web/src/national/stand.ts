@@ -11,10 +11,12 @@ import { unzipped } from "../land/unzip";
 import { Machines } from "../scene/machines";
 import { fetchModel } from "../scene/model";
 import { station as compressors } from "../scene/places/station";
+import { soilTint } from "../scene/earth";
 import { grains } from "../scene/soil";
 import { crewOf } from "../scene/set";
 import { clouds, Stage } from "../scene/stage";
 import type { Layer, Station } from "./data";
+import { beyond, earthworks, type Heap, heap, rounded } from "./earthwork";
 import { flat, type Ground, ground, laid } from "./ground";
 import { drag, gasFlow, lonlat, PRODUCT, PSI, speed, stroll } from "./look";
 import type { Moving } from "./oil";
@@ -49,12 +51,12 @@ export interface Spot {
 const COVER = 0.91;
 const LENGTH = 13;
 /** Room to work beside the pipe, each side. */
-const ROOM = 1.15;
+const ROOM = 1.35;
 
-/** Half the length and half the width of the cut, and the pitch between pipes side by side. */
-function dig(inches: number, strands: number) {
-  const od = outside(inches), pitch = od + 0.9, pipes = Math.min(4, strands);
-  return { od, pitch, pipes, half: [LENGTH / 2, (pitch * (pipes - 1) + od) / 2 + ROOM] as [number, number] };
+/** Half the length and half the width of the cut and its corners' radius, how deep it is, and the pitch between pipes side by side. */
+export function dig(inches: number, strands: number) {
+  const od = outside(inches), pitch = od + 0.9, pipes = Math.min(4, strands), deep = COVER + od + 0.12;
+  return { od, pitch, pipes, deep, round: rounded(deep), half: [LENGTH / 2, (pitch * (pipes - 1) + od) / 2 + ROOM] as [number, number] };
 }
 
 /** Speed at a share `r` of the radius from the middle, over the average: the one-seventh power law for rough flow. */
@@ -71,62 +73,15 @@ function frame(spot: Spot) {
   return { lon, lat, local, turn: Math.atan2(dz, dx) };
 }
 
-/** The open cut: earth walls that meet the ground, the pipe lying in it, and a window through the pipe's near side. */
-function trench(spot: Spot, land: Ground, turn: number, renderer: THREE.WebGLRenderer) {
-  const { od, pitch, pipes, half } = dig(spot.inches, spot.strands), floor = -(COVER + od + 0.12);
+/** The open cut with the pipe lying in it, and a window through the pipe's near side. */
+function trench(spot: Spot, land: Ground, turn: number, spoil: Heap) {
+  const { od, pitch, pipes, deep, round, half } = dig(spot.inches, spot.strands), floor = -deep;
   const group = new THREE.Group();
   group.rotation.y = -turn;
   const top = (x: number, z: number) => land.height(x * Math.cos(turn) - z * Math.sin(turn), x * Math.sin(turn) + z * Math.cos(turn));
   // The pipe and the floor under it keep the slope of the ground along the line.
-  const grade = (top(half[0], 0) - top(-half[0], 0)) / LENGTH, mid = (top(half[0], 0) + top(-half[0], 0)) / 2, bottom = (x: number) => mid + floor + grade * x;
-  const at: number[] = [], uv: number[] = [], tint: number[] = [], index: number[] = [];
-  const layers = [0, 0.12, 0.3, 0.7, 1.2, 2, 4];
-  const wall = (x0: number, z0: number, x1: number, z1: number) => {
-    const n = Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 0.4), first = at.length / 3;
-    for (let i = 0; i <= n; i++) {
-      const x = x0 + ((x1 - x0) * i) / n, z = z0 + ((z1 - z0) * i) / n, y0 = top(x, z), deep = Math.max(0, y0 - bottom(x));
-      layers.forEach((d, j) => {
-        const down = j === layers.length - 1 ? deep : Math.min(d, deep), lean = j && deep - down > 0.01 ? 0.05 * Math.sin(x * 3.1 + z * 4.7 + j * 2.3) * Math.sin((Math.PI * i) / n) : 0;
-        at.push(x + (z0 === z1 ? 0 : lean), y0 - down, z + (z0 === z1 ? lean : 0));
-        uv.push((x + z) / 1.9, down / 1.9);
-        // Topsoil is dark with roots and turns to paler subsoil within a spade's depth.
-        const c = new THREE.Color().lerpColors(new THREE.Color("#4a3a29"), new THREE.Color("#9c7c56"), Math.min(1, down / 0.55));
-        tint.push(c.r, c.g, c.b);
-      });
-    }
-    const m = layers.length;
-    for (let i = 0; i < n; i++) for (let j = 0; j < m - 1; j++) index.push(first + i * m + j, first + (i + 1) * m + j, first + i * m + j + 1, first + (i + 1) * m + j, first + (i + 1) * m + j + 1, first + i * m + j + 1);
-  };
-  const [a, b] = half;
-  wall(-a, -b, a, -b);
-  wall(a, b, -a, b);
-  wall(a, -b, a, b);
-  wall(-a, b, -a, -b);
-  const base = at.length / 3, bed = new THREE.Color("#8f7350");
-  for (const [x, z] of [[-a, -b], [-a, b], [a, b], [a, -b]] as const) {
-    at.push(x, bottom(x), z);
-    uv.push(x / 1.9, z / 1.9);
-    tint.push(bed.r, bed.g, bed.b);
-  }
-  index.push(base, base + 1, base + 2, base, base + 2, base + 3);
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(at, 3));
-  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-  g.setAttribute("color", new THREE.Float32BufferAttribute(tint, 3));
-  g.setIndex(index);
-  g.computeVertexNormals();
-  const dirt = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide, envMapIntensity: 0.5 });
-  dirt.onBeforeCompile = (s) => {
-    s.uniforms.uSoil = { value: grains(renderer).dirt };
-    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec2 vSoil;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvSoil = uv;");
-    s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec2 vSoil;\nuniform sampler2D uSoil;")
-      .replace("#include <color_fragment>", "#include <color_fragment>\nvec4 crumb = 0.5 * texture2D(uSoil, vSoil * 2.3) + 0.5 * texture2D(uSoil, mat2(0.79, 0.61, -0.61, 0.79) * vSoil * 5.7);\ndiffuseColor.rgb *= 0.3 + 1.05 * crumb.b;")
-      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize(normal + vec3(crumb.rg - 0.5, 0.0) * 1.8);");
-  };
-  const earth = new THREE.Mesh(g, dirt);
-  earth.receiveShadow = earth.castShadow = true;
-  group.add(earth);
+  const grade = (top(half[0], 0) - top(-half[0], 0)) / LENGTH, mid = (top(half[0], 0) + top(-half[0], 0)) / 2;
+  group.add(earthworks({ half, round, deep, top, bottom: (x) => mid + floor + grade * x }, spoil));
 
   // Coated steel, with a length of the near side taken out to show the inside.
   const pipe = new THREE.Group(), y = mid + floor + 0.12 + od / 2, window_ = 5.5, thick = (od - spot.bore) / 2;
@@ -202,8 +157,24 @@ class Stream {
   }
 }
 
+/** The earth's own colour, as far as bare ground in the photograph tells it: half of the way there from the valley's brown. */
+export function soilOf(land: Pick<Ground, "colour">): THREE.Color {
+  const sum = new THREE.Color(0, 0, 0), one = new THREE.Color(), brown = [0.243, 0.149, 0.088];
+  let bare = 0;
+  for (let i = 0; i < 400; i++) {
+    const far = 30 * Math.sqrt((i + 0.5) / 400), [r, g, b] = land.colour(Math.cos(i * 2.399963) * far, Math.sin(i * 2.399963) * far);
+    // Where plants stand the photograph says nothing of what is under them.
+    const weight = Math.max(0, 1 - Math.max(0, (g - (r + b) / 2) / Math.max(30, g)) / 0.06);
+    sum.add(one.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace).multiplyScalar(weight));
+    bare += weight;
+  }
+  if (bare < 1) return one.setRGB(1, 1, 1);
+  const share = (0.5 * bare) / 400, to = [sum.r, sum.g, sum.b].map((c, k) => Math.min(2.2, Math.max(0.5, c / bare / brown[k]!)) ** share);
+  return one.setRGB(to[0]!, to[1]!, to[2]!);
+}
+
 /** Grass where the photograph is green, in the photograph's own colours, so that a desert stays bare. */
-function grass(land: Ground, cut: { turn: number; half: [number, number] }) {
+function grass(land: Ground, cut: { turn: number; half: [number, number]; round: number }, spoil: Heap) {
   const reach = 34, count = 26000, blade = new THREE.BufferGeometry();
   blade.setAttribute("position", new THREE.Float32BufferAttribute([-0.012, 0, 0, 0.012, 0, 0, 0.007, 0.55, 0.05, -0.007, 0.55, 0.05, 0, 1, 0.2], 3));
   blade.setAttribute("normal", new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
@@ -214,7 +185,8 @@ function grass(land: Ground, cut: { turn: number; half: [number, number] }) {
   for (let i = 0; i < count * 2 && n < count; i++) {
     const far = reach * Math.sqrt((i * 0.7548776662) % 1) ** 1.35, t = i * 2.399963, x = Math.cos(t) * far, z = Math.sin(t) * far;
     const along = x * Math.cos(cut.turn) + z * Math.sin(cut.turn), over = z * Math.cos(cut.turn) - x * Math.sin(cut.turn);
-    if (Math.abs(along) < cut.half[0] + 0.1 && Math.abs(over) < cut.half[1] + 0.1) continue;
+    // None on soil that has just been thrown out.
+    if (beyond(cut, along, over) < 0.45 || spoil.over(along, over) > 0) continue;
     const [r, g, b] = land.colour(x, z), green = (g - (r + b) / 2) / Math.max(30, g);
     if (green < 0.03 + 0.1 * ((i * 0.3819) % 1)) continue;
     const tall = 0.07 + 0.2 * ((i * 0.6180339) % 1);
@@ -285,17 +257,20 @@ export async function open(spot: Spot): Promise<void> {
   box.setAttribute("aria-label", `${spot.owner} in 3D`);
   const canvas = document.createElement("canvas"), stage = new Stage({ place: "day", clouds: await (sky ??= clouds()), detail: 2048, haze: 0.000028 }, canvas);
   const { renderer, scene, camera } = stage;
-  const { half } = dig(spot.inches, spot.strands), own = spot.lines.find((l) => l.link === spot.link);
+  const hole = dig(spot.inches, spot.strands), { half, round } = hole, spoil = heap(hole, hole.pipes, hole.od), own = spot.lines.find((l) => l.link === spot.link);
   let land: Ground;
   try {
-    land = await ground(renderer, lon, lat, { turn, half }, own && laid(own.points, local));
+    land = await ground(renderer, lon, lat, { turn, half, round }, own && laid(own.points, local));
   } catch (e) {
     renderer.dispose();
     throw e;
   }
   scene.add(land.group);
-  const dug = trench(spot, land, turn, renderer), lines = routes(spot, land, local);
-  scene.add(dug.group, grass(land, { turn, half }), lines.group, posts(spot, land, local));
+  // The soil's tiles are drawn before anything that wears them, and not in the middle of the first frame.
+  grains(renderer);
+  soilTint.value.copy(soilOf(land));
+  const dug = trench(spot, land, turn, spoil), lines = routes(spot, land, local);
+  scene.add(dug.group, grass(land, { turn, half, round }, spoil), lines.group, posts(spot, land, local));
 
   let dirty = true, over = false;
   /* Speed of what is in the pipe, along the way the line is drawn. */
@@ -316,13 +291,13 @@ export async function open(spot: Spot): Promise<void> {
   box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${PRODUCT[spot.layer].colour}"><i></i>${PRODUCT[spot.layer].name}</p><h2>${esc(spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>
 <div class="nat-stand-foot"><dl>${rows.map(([k, v, kind, t]) => `<div><dt>${k}</dt><dd>${v}</dd><span class="flag ${kind}">${t}</span></div>`).join("")}</dl>
 <div class="nat-acts"><button type="button" class="btn sm" data-view="pipe" aria-pressed="true">At the pipe</button><button type="button" class="btn sm" data-view="hill" aria-pressed="false">From a hill</button><button type="button" class="btn sm" data-view="air" aria-pressed="false">From the air</button>${spot.station ? `<button type="button" class="btn sm" data-view="station" aria-pressed="false">${esc(spot.station.name)} station</button>` : ""}</div>
-<p>Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>, real photographs from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>. The line follows EIA’s map, so the pipe itself can lie some way off. The cut, the clearing round it, posts, inspector and any station are drawn in, and so are the trees, which stand where the photograph shows them.${land.whole ? "" : " Some of the photographs didn’t come, and coarser ones stand in for them."}</p></div>`;
+<p>Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>, real photographs from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>. The line follows EIA’s map, so the pipe itself can lie some way off. The dig, the clearing round it, posts, inspector and any station are drawn in, and so are the trees, which stand where the photograph shows them.${land.whole ? "" : " Some of the photographs didn’t come, and coarser ones stand in for them."}</p></div>`;
   box.prepend(canvas);
   document.body.append(box);
 
   // An inspector on the far bank gives the pipe its scale.
   let inspector: { step(seconds: number): void } | undefined;
-  const bank = half[1] + 0.75, [bx, bz] = [-2.1 * Math.cos(turn) + bank * Math.sin(turn), -2.1 * Math.sin(turn) - bank * Math.cos(turn)];
+  const bank = half[1] + 1, [bx, bz] = [-2.1 * Math.cos(turn) + bank * Math.sin(turn), -2.1 * Math.sin(turn) - bank * Math.cos(turn)];
   void crewOf([{ role: "operator", at: [bx, land.height(bx, bz), bz], to: [0, dug.y, 0], work: "tablet", seed: 31 }], scene)
     .then((c) => {
       inspector = c;
@@ -374,19 +349,19 @@ export async function open(spot: Spot): Promise<void> {
   const see = { target: new THREE.Vector3(), yaw: 0, pitch: 0, far: 10 };
   const views: Record<string, () => void> = {
     // The visitor stands on the open side of the cut, which is across +z in its own frame.
-    pipe: () => Object.assign(see, { target: new THREE.Vector3(-0.4, dug.y + 0.75, 0), yaw: Math.PI / 2 + turn - 0.5, pitch: 0.56, far: 6.6 + half[1] * 1.3 }),
+    pipe: () => Object.assign(see, { target: new THREE.Vector3(-0.4, dug.y + 0.75, 0), yaw: Math.PI / 2 + turn - 0.5, pitch: 0.58, far: 7.6 + half[1] * 1.3 }),
     hill: () => Object.assign(see, { target: new THREE.Vector3(0, 2, 0), ...outlook(land, turn, 210), far: 210 }),
     air: () => Object.assign(see, { target: new THREE.Vector3(0, 0, 0), yaw: Math.PI / 2, pitch: 0.82, far: 3400 }),
     station: () => Object.assign(see, { target: stand.clone().add(new THREE.Vector3(0, 3, 0)), yaw: Math.PI / 2 + turn + 0.6, pitch: 0.3, far: 62 }),
   };
   views.pipe!();
-  let last = performance.now(), dash = 0;
+  let last = performance.now(), dash = 0, lift = 0;
   const aim = () => {
     see.pitch = Math.max(0.03, Math.min(1.5, see.pitch));
     see.far = Math.max(2.2, Math.min(24_000, see.far));
     const c = Math.cos(see.pitch), eye = new THREE.Vector3(Math.cos(see.yaw) * c, Math.sin(see.pitch), Math.sin(see.yaw) * c).multiplyScalar(see.far).add(see.target);
     eye.y = Math.max(eye.y, land.height(eye.x, eye.z) + 1.5);
-    stage.aim({ eye: eye.toArray(), look: see.target.toArray(), fov: 46, wide: 1.2 });
+    stage.aim({ eye: eye.toArray(), look: see.target.toArray(), fov: 46, wide: 1.2 }, 0, lift);
     camera.near = Math.max(0.05, Math.min(30, see.far * 0.015));
     camera.far = 140_000;
     camera.updateProjectionMatrix();
@@ -397,6 +372,8 @@ export async function open(spot: Spot): Promise<void> {
   const size = () => {
     const w = box.clientWidth, h = box.clientHeight;
     if (!w || !h) return;
+    // The middle of the picture goes to the middle of what the panels leave clear, which on a phone is its upper half.
+    lift = 0.5 - ($(box, ".nat-stand-top").getBoundingClientRect().bottom + $(box, ".nat-stand-foot").getBoundingClientRect().top) / 2 / h;
     stage.size(w, h, Math.min(2, devicePixelRatio || 1));
     lines.size(w, h);
     dirty = true;

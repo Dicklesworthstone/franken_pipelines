@@ -1,0 +1,108 @@
+/** The dig a pipe lies open in: that it meets the ground with no gap, and leaves the pipe clear. */
+import { expect, test } from "bun:test";
+import { beyond, dug, edge, heap, inside, OUT, type Pit, type Point, rounded } from "./earthwork";
+import { dig, outside, soilOf } from "./stand";
+
+/** Sloping, uneven ground, and a floor that keeps the slope along the line as the view lays it. */
+function pit(inches: number, strands: number): { pit: Pit; at: ReturnType<typeof dig>; low: number } {
+  const at = dig(inches, strands), top = (x: number, z: number) => 0.06 * x - 0.09 * z + 0.04 * Math.sin(x) * Math.cos(z * 1.3), grade = (top(at.half[0], 0) - top(-at.half[0], 0)) / (2 * at.half[0]);
+  return { pit: { half: at.half, round: rounded(at.deep), deep: at.deep, top, bottom: (x) => -at.deep + grade * x }, at, low: grade };
+}
+const SIZES = [[2, 1], [8, 2], [24, 1], [42, 1], [48, 4]] as const;
+const rows = (p: Pit) => edge(p, 700).map((at) => Array.from({ length: OUT }, (_, k) => dug(p, at, k)));
+
+test("the edge goes once round the hole, on it all the way", () => {
+  for (const [inches, strands] of SIZES) {
+    const { pit: p } = pit(inches, strands), round = edge(p, 900);
+    let long = 0, off = 0;
+    round.forEach((at, i) => {
+      // A step out along its own way is a step away from the hole.
+      off = Math.max(off, Math.abs(beyond(p, at.x, at.z)), Math.abs(Math.hypot(...at.out) - 1), Math.abs(beyond(p, at.x + at.out[0] * 0.2, at.z + at.out[1] * 0.2) - 0.2));
+      if (i) long += Math.hypot(at.x - round[i - 1]!.x, at.z - round[i - 1]!.z);
+    });
+    expect(off).toBeLessThan(1e-9);
+    const [a, b] = p.half, r = p.round;
+    expect(long).toBeCloseTo(4 * (a + b - 2 * r) + 2 * Math.PI * r, 2);
+    expect(Math.hypot(round[0]!.x - round.at(-1)!.x, round[0]!.z - round.at(-1)!.z)).toBeLessThan(1e-9);
+  }
+});
+
+test("no daylight shows where the dig meets the ground", () => {
+  for (const [inches, strands] of SIZES) {
+    const { pit: p } = pit(inches, strands), over = (q: Point) => q.y - p.top(q.x, q.z);
+    let least = Infinity, last = -Infinity, back = 0;
+    for (const row of rows(p)) {
+      // The ground is taken away inside the hole. Where its edge is crossed the soil lies on top, and then it goes under.
+      const k = row.findIndex((q) => beyond(p, q.x, q.z) > 0), [a, b] = [row[k - 1]!, row[k]!];
+      const [da, db] = [beyond(p, a.x, a.z), beyond(p, b.x, b.z)], at = da / (da - db);
+      least = Math.min(least, over(a) + at * (over(b) - over(a)));
+      last = Math.max(last, over(row.at(-1)!));
+      back += row.slice(k).filter((q) => beyond(p, q.x, q.z) <= 0).length;
+    }
+    expect(least).toBeGreaterThan(0.005);
+    expect(last).toBeLessThan(-0.05);
+    expect(back).toBe(0);
+  }
+});
+
+test("the walls and the floor leave every pipe clear, and the pipe's ends are in the earth", () => {
+  for (const [inches, strands] of SIZES) {
+    const { pit: p, at, low } = pit(inches, strands), od = outside(inches);
+    const pipes = Array.from({ length: at.pipes }, (_, i) => (i - (at.pipes - 1) / 2) * at.pitch);
+    const all = rows(p);
+    let nearest = Infinity;
+    for (const row of all)
+      for (const q of row)
+        for (const z of pipes) {
+          const axis = -at.deep + 0.12 + od / 2 + low * q.x;
+          if (Math.abs(q.x) < p.half[0] - inside(at.deep) - 0.3) nearest = Math.min(nearest, Math.hypot(q.y - axis, q.z - z) - od / 2);
+        }
+    // Earth touches no pipe, not even with the crumbs at the foot of the wall.
+    expect(nearest).toBeGreaterThan(0);
+    // The end wall at the height of the pipe's top stands inside the pipe's end.
+    const wall = all.flat().filter((q) => q.x > p.half[0] - 1.2 && Math.abs(q.z) < od && q.deep > 0.95 && q.deep < at.deep - 0.1);
+    expect(wall.length).toBeGreaterThan(0);
+    expect(Math.max(...wall.map((q) => q.x))).toBeLessThan(p.half[0]);
+  }
+});
+
+test("the earth takes the colour of bare ground in the photograph, and nothing from plants", () => {
+  const over = (r: number, g: number, b: number) => soilOf({ colour: () => [r, g, b] }).toArray();
+  expect(over(70, 110, 60)).toEqual([1, 1, 1]);
+  // Montana's pale silt: lighter than the valley's brown, and more so in green and blue.
+  const [r, g, b] = over(178, 166, 145) as [number, number, number];
+  expect(r).toBeGreaterThan(1);
+  expect(g).toBeGreaterThan(r);
+  expect(b).toBeGreaterThanOrEqual(g);
+  // Red Oklahoma clay keeps its red.
+  const red = over(150, 84, 56) as [number, number, number];
+  expect(red[0]).toBeGreaterThan(red[1]);
+  // Half in grass, it goes half as far.
+  let i = 0;
+  const half = soilOf({ colour: () => (i++ % 2 ? [178, 166, 145] : [70, 110, 60]) }).toArray();
+  expect(half[1]! ** 2).toBeCloseTo(g, 6);
+  // However bright or dark the picture, never more than half as light again or three tenths darker.
+  for (const c of [over(255, 255, 255), over(4, 4, 4)]) for (const k of c) expect(k > 0.7 && k < 1.5).toBe(true);
+});
+
+test("the heap is what came out, as far as it isn't held down, and stands clear of the lip", () => {
+  for (const [inches, strands] of SIZES) {
+    const { pit: p, at } = pit(inches, strands), spoil = heap(p, at.pipes, outside(inches));
+    const step = 0.1;
+    let soil = 0, near = -Infinity, astray = 0;
+    for (let x = -10; x <= 10; x += step)
+      for (let z = -14; z <= 0; z += step) {
+        const y = Math.max(0, spoil.over(x, z));
+        soil += y * step * step;
+        if (!y) continue;
+        near = Math.max(near, z);
+        if (Math.abs(x) > spoil.half[0] + 0.15 || Math.abs(z - spoil.z) > spoil.half[1] + 0.15) astray++;
+      }
+    expect(astray).toBe(0);
+    // Loose soil must be kept two feet back from the edge: 29 CFR 1926.651(j)(2).
+    expect(-near - p.half[1]).toBeGreaterThan(0.61);
+    const out = (at.deep * (2 * p.half[1] - 0.6 - 0.3 * at.deep) - (at.pipes * Math.PI * outside(inches) ** 2) / 4) * 1.25 * 2 * p.half[0];
+    expect(soil).toBeLessThan(out);
+    if (spoil.high < 1.7) expect(soil).toBeGreaterThan(0.5 * out);
+  }
+});

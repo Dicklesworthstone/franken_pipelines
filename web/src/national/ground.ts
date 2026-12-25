@@ -227,9 +227,10 @@ export function surface(corners: Float32Array, n: number, s: number, t: number) 
 }
 
 export interface Cut {
-  /** Way the cut runs, radians from east towards south, and its half length and half width in metres. */
+  /** Way the cut runs, radians from east towards south, its half length and half width in metres, and its corners' radius. */
   turn: number;
   half: [number, number];
+  round: number;
 }
 export interface Ground {
   group: THREE.Group;
@@ -360,7 +361,7 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
 /** Close to, a pixel of the photograph is two paces wide. The soil's own grain is laid over it there, and the cut taken out. */
 function closer(m: THREE.MeshStandardMaterial, renderer: THREE.WebGLRenderer, cut: Cut) {
   m.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, grainUniforms(renderer), { uCut: { value: new THREE.Vector4(Math.cos(cut.turn), Math.sin(cut.turn), ...cut.half) } });
+    Object.assign(s.uniforms, grainUniforms(renderer), { uCut: { value: new THREE.Vector4(Math.cos(cut.turn), Math.sin(cut.turn), ...cut.half) }, uRound: { value: cut.round } });
     s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vAt;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvAt = position;");
     s.fragmentShader = s.fragmentShader
       .replace(
@@ -368,6 +369,7 @@ function closer(m: THREE.MeshStandardMaterial, renderer: THREE.WebGLRenderer, cu
         `#include <common>
 varying vec3 vAt;
 uniform vec4 uCut;
+uniform float uRound;
 ${GRAINS}
 float speck(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float cloud(vec2 p) {
@@ -379,7 +381,8 @@ float cloud(vec2 p) {
       .replace(
         "#include <map_fragment>",
         `vec2 across_ = vec2(dot(vAt.xz, uCut.xy), dot(vAt.xz, vec2(-uCut.y, uCut.x)));
-if (abs(across_.x) < uCut.z && abs(across_.y) < uCut.w) discard;
+vec2 corner_ = abs(across_) - uCut.zw + uRound;
+if (length(max(corner_, 0.0)) + min(max(corner_.x, corner_.y), 0.0) < uRound) discard;
 float away = length(vViewPosition), mid = 1.0 - smoothstep(400.0, 1100.0, away), fine = 1.0 - smoothstep(25.0, 170.0, away);
 // The photograph has a pixel to two metres. Read a little to one side and the other it loses its squares and keeps its lines.
 vec2 at_ = vAt.xz;
@@ -397,8 +400,10 @@ float earthy = smoothstep(0.05, 0.22, (most_ - least_) / max(most_, 0.001));
 diffuseColor.rgb *= 1.0 + tuft * mix(0.1, 0.6, earthy) * mid * (1.0 - 0.6 * fine);
 Grain soil = grainOf(uDirt, vAt.xz, 0.8, cloud(vAt.xz * 0.12));
 float mottle = 0.72 + 0.56 * (0.6 * cloud(vAt.xz * 0.45) + 0.4 * cloud(vAt.xz * 1.9));
-diffuseColor.rgb *= mix(1.0, mottle * (0.45 + 0.85 * soil.light), fine);`,
+// Within a few paces crumbs and stones stand up from the ground and shade each other.
+float near_ = 1.0 - smoothstep(9.0, 34.0, away);
+diffuseColor.rgb *= mix(1.0, mottle * mix(0.45 + 0.85 * soil.light, 0.2 + 1.25 * soil.light, near_), fine);`,
       )
-      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize(normal + (viewMatrix * vec4(-soil.slope.x, 0.0, -soil.slope.y, 0.0)).xyz * 0.18 * fine);");
+      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize(normal + (viewMatrix * vec4(-soil.slope.x, 0.0, -soil.slope.y, 0.0)).xyz * mix(0.18, 0.62, near_) * fine);");
   };
 }
