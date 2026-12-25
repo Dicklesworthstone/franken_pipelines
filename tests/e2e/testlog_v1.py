@@ -812,6 +812,13 @@ class TestlogWriter:
             expected_bin_digests=self.required_bins,
             log_path=log_path,
         )
+        # The log stays on the machine that ran the driver, often a build worker, so its caller is told which steps
+        # did not pass. What was observed stays in the log: some of it may not be shown elsewhere.
+        lost = [r for r in self.records if r["step"] not in ("run.start", "run.end") and r["verdict"] != "PASS"]
+        for r in lost[:20]:
+            print(f"{r['verdict']} {r['step']}: {r['reason']}", file=sys.stderr)
+        if len(lost) > 20:
+            print(f"and {len(lost) - 20} more steps that did not pass", file=sys.stderr)
         return {
             "bead": self.bead,
             "run_id": self.run_id,
