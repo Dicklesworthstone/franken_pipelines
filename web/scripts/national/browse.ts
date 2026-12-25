@@ -220,18 +220,18 @@ async function corners(browser: Browser, name: string) {
       await page.keyboard.press("Enter");
       await page.click('[data-do="stand"]', { timeout: 5000 });
     };
-    // With Appomattox stopped, the next station on the same line works far harder, and the panel says which it is.
+    // Appomattox gives all it is listed with. With it stopped, the next station on the same line works harder until it does too, and the panel says which it is.
     await page.goto(`${server.url.href}map/#at=-78.874,37.345,120`);
     await page.waitForSelector(settled, { timeout: 90_000 });
     await page.locator(".nat-map").focus();
     await page.keyboard.press("Enter");
     const panel = '[data-slot="side"]:not([hidden])', number = (s: string | undefined) => Number((s ?? "0").replace(/,/g, ""));
-    const works = number(/Power it takes now\s+([\d,]+) hp/.exec(await page.locator(panel).innerText())?.[1]);
-    if (works < 5000) failed.push(`a large station takes ${works} hp`);
+    const works = number(/Power it takes now\s+([\d,]+) hp, all it has/.exec(await page.locator(panel).innerText())?.[1]);
+    if (works < 5000) failed.push(`a large station takes ${works} hp, or isn't said to give all it has`);
     await page.click(`${panel} [data-do="stop"]`);
     await page.waitForFunction(() => parseFloat(document.querySelector('[data-slot="hours"]')?.textContent ?? "") >= 4, undefined, { timeout: 60_000 });
-    const load = /Taking up its load\s+(.+), ([\d,]+) hp more/.exec(await page.locator(panel).innerText());
-    if (!/Chatham/.test(load?.[1] ?? "") || number(load?.[2]) < 5000 || number(load?.[2]) > works) failed.push(`with Appomattox stopped, ${load?.[0] ?? "no station takes up its load"}`);
+    const load = /Taking up its load\s+(.+), ([\d,]+) hp more, all it has/.exec(await page.locator(panel).innerText());
+    if (!/Chatham/.test(load?.[1] ?? "") || number(load?.[2]) < 5000 || number(load?.[2]) > works) failed.push(`with Appomattox stopped, ${load?.[0] ?? "no station takes up its load with all it has"}`);
     // Far out in the Gulf no trench is dug. Under the harbour at Memphis the dig moves along the line to the bank.
     const wet = async (at: string, picture: string) => {
       await stand(at);

@@ -328,14 +328,16 @@ async function start() {
     const st = station(i);
     if (st) rows.push(["Compressor station", `${esc(st.name)}${st.hp ? `, ${fmt(st.hp)} hp` : ""}`, tag("reported", "Listed")]);
     if (place >= 0 && ready) {
+      // One that gives all it is listed with can't bring the pressure back any further.
+      const spent = (at: number) => (flow.arrays.pumping![at]! > 1 && power[at]! > 0.999 * (flow.arrays.pumping![at]! - 1) * HP ? ", all it has" : "");
       if (stopped.has(place)) {
         // The listed station that works the most harder for it. Under 1%, nobody has noticed yet.
-        const next = facts.stations.reduce<{ name: string; more: number }>((best, s) => {
+        const next = facts.stations.reduce<{ name: string; more: number; at: number }>((best, s) => {
           const at = s.link === undefined ? -1 : pumped(s.link), more = at < 0 || stopped.has(at) ? 0 : power[at]! - rested[at]!;
-          return more > Math.max(best.more, 0.01 * rested[at]!) ? { name: s.name, more } : best;
-        }, { name: "", more: 0 });
-        if (next.more) rows.push(["Taking up its load", `${esc(next.name)}, ${fmt(next.more / HP)} hp more`, tag("modelled", "Simulated")]);
-      } else rows.push(["Power it takes now", `${fmt(power[place]! / HP)} hp`, tag("modelled", "Simulated")]);
+          return more > Math.max(best.more, 0.01 * rested[at]!) ? { name: s.name, more, at } : best;
+        }, { name: "", more: 0, at: 0 });
+        if (next.more) rows.push(["Taking up its load", `${esc(next.name)}, ${fmt(next.more / HP)} hp more${spent(next.at)}`, tag("modelled", "Simulated")]);
+      } else rows.push(["Power it takes now", `${fmt(power[place]! / HP)} hp${spent(place)}`, tag("modelled", "Simulated")]);
     }
     const kind = ["", "Interstate line", "Line within one state", "Gathering line"][net.kind[i]!], home = net.states[net.state[i]!]!;
     // A long line crosses many states, and Canada, so the place named is where the reader picked it.
