@@ -115,7 +115,7 @@ impl ServiceNode {
         ])))
     }
 
-    fn no_filing_claim(&self) -> Box<ServiceReply> {
+    fn outside_this_filing(&self) -> Box<ServiceReply> {
         Box::new(self.reply_refusal(REGISTER, 201, "NoClaimInDomain",
             "Supply the original respondent and the canonical filing key for this card.",
             ExitCode::DomainLaw, vec![]))
@@ -139,16 +139,16 @@ impl ServiceNode {
                     && args.get("respondent_id").and_then(JsonValue::as_str) == Some(&row.registration.respondent_id)
                     && args.get("target_start_unix_secs").and_then(super::super::json_u64)
                         == u64::try_from(row.registration.target_start_unix_secs).ok()) {
-                return Err(self.no_filing_claim());
+                return Err(self.outside_this_filing());
             }
             return Ok(());
         }
         let cid = args.get("respondent_id").and_then(JsonValue::as_str)
-            .filter(|s| is_cid(s)).ok_or_else(|| self.no_filing_claim())?;
+            .filter(|s| is_cid(s)).ok_or_else(|| self.outside_this_filing())?;
         if scoped_key.is_none() || prior.is_some_and(|row| row.registration.respondent_id != cid)
             || matches!(args.get("cards"), Some(JsonValue::Array(cards)) if cards.iter().any(|card|
                 card.get("internal_cid").and_then(JsonValue::as_str) != Some(cid))) {
-            return Err(self.no_filing_claim());
+            return Err(self.outside_this_filing());
         }
         Ok(())
     }
@@ -167,9 +167,9 @@ impl ServiceNode {
         raw: Option<&str>, cmp: &Comparison,
     ) -> Result<(), Box<ServiceReply>> {
         let key = raw.and_then(|text| IdempotencyKey::parse(text).ok())
-            .ok_or_else(|| self.no_filing_claim())?;
+            .ok_or_else(|| self.outside_this_filing())?;
         let card = cmp.prepared.card();
-        let anchor = self.anchor_at(&card.anchor_id).ok_or_else(|| self.no_filing_claim())?;
+        let anchor = self.anchor_at(&card.anchor_id).ok_or_else(|| self.outside_this_filing())?;
         let frozen = anchor.contexts.get(&ContextId::CellDec).copied().unwrap_or(ContextHead::GENESIS);
         if self.ledger.is_degraded(ContextId::CellDec).is_some() {
             return Err(Box::new(self.reply_refusal(REGISTER, 542, "ForecastEvidenceUnavailable",
@@ -180,10 +180,10 @@ impl ServiceNode {
             if !self.matches_t1_at(cmp, &key, head).map_err(|_| Box::new(self.reply_refusal(
                 REGISTER, 542, "ForecastEvidenceUnavailable", "Cannot verify the retained filing roster.",
                 ExitCode::Degraded, vec![])))? {
-                return Err(self.no_filing_claim());
+                return Err(self.outside_this_filing());
             }
         }
-        let witness = optional_opt_str_arg(args, "expect_anchor").map_err(|_| self.no_filing_claim())?;
+        let witness = optional_opt_str_arg(args, "expect_anchor").map_err(|_| self.outside_this_filing())?;
         if key.generation() != 0 || witness.is_some_and(|id| self.anchor_at(&id).is_none_or(|a|
             a.contexts.get(&ContextId::CellFcst).copied().unwrap_or(ContextHead::GENESIS)
                 != self.ledger.head(ContextId::CellFcst))) {
@@ -196,7 +196,7 @@ impl ServiceNode {
             && row.registration.respondent_id == card.internal_cid
             && row.comparison.as_ref().is_some_and(|other|
                 other.prepared.card().kind == card.kind && other.prepared.target_start() == cmp.prepared.target_start())) {
-            return Err(self.no_filing_claim());
+            return Err(self.outside_this_filing());
         }
         Ok(())
     }

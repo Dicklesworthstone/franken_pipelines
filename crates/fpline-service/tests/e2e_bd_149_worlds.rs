@@ -73,6 +73,9 @@ fn standalone_flag_decoder_is_exact_and_false_only() {
         let mut absent = fields.clone();
         absent.remove(name);
         assert!(Flags::from_value(JsonValue::Object(absent)).is_err());
+        let mut extra = fields.clone();
+        extra.insert(format!("{name}_claim"), JsonValue::Bool(false));
+        assert!(Flags::from_value(JsonValue::Object(extra)).is_err());
         for invalid in [
             JsonValue::Bool(true),
             JsonValue::Null,
@@ -84,9 +87,6 @@ fn standalone_flag_decoder_is_exact_and_false_only() {
             assert!(Flags::from_value(JsonValue::Object(changed)).is_err());
         }
     }
-    let mut extra = fields.clone();
-    extra.insert("return_to_service_claim".into(), JsonValue::Bool(false));
-    assert!(Flags::from_value(JsonValue::Object(extra)).is_err());
     assert_eq!(
         Flags::from_value(JsonValue::Object(fields)).unwrap(),
         Flags::new()

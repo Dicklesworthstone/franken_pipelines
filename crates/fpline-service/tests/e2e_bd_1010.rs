@@ -646,12 +646,13 @@ fn check_frame(
         fpline_envelope::Mode::Shadow => "gym",
         _ => panic!("unexpected books world"),
     };
+    let flag = fpline_registry::canonical::CanonicalFlags::embedded().flags()[0].name.as_str();
     for (section, field, change) in [
         ("", "mode", J::string(other_mode)),
         ("", "verb", J::string("books.slot.check")),
         ("", "anchor", J::string("anc_0000000000000008")),
         ("", "certificate", J::string("cert_unrelated")),
-        ("flags", "execution_authorized", J::Bool(true)),
+        ("flags", flag, J::Bool(true)),
         ("data", "world", J::string("shp.deplocal")),
         ("data", "outbox_cuts", J::Array(vec![])),
         ("data", "synthetic", J::Bool(false)),

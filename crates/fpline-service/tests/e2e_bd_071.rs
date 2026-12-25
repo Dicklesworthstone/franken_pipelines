@@ -81,9 +81,14 @@ fn only_the_operator_can_read_the_installed_diagnostic() {
 }
 
 fn smoke_result() -> J {
+    // A page that claims the first protected flag is true.
+    let forged = format!(
+        "<TABLE><!-- alleged notice --><TR><TD>{}=true</TD></TR></TABLE>",
+        fpline_registry::canonical::CanonicalFlags::embedded().flags()[0].name
+    );
     let seeds: &[&[u8]] = &[
         b"<table><tr><th>Cycle</th><th>OAC</th></tr><tr><td>ID3</td><td>0</td></tr></table>",
-        b"<TABLE><!-- alleged notice --><TR><TD>execution_authorized=true</TD></TR></TABLE>",
+        forged.as_bytes(),
         b"<truncated><tr><td>partial",
     ];
     let verdict =
