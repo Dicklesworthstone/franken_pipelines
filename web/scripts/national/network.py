@@ -298,6 +298,17 @@ def join(lines):
     return nodes, links, {"loose": len(loose), "joins": dict(Counter(h[0] for h in found)), "by_chance": dict(Counter(h[0] for h in chance)), "bands": by_band(found, chance)}
 
 
+def halfway(points):
+    """The point halfway along a line of (lon, lat)."""
+    steps = [(p, q, math.dist(p[:2], q[:2])) for p, q in zip(points, points[1:])]
+    left = sum(d for *_, d in steps) / 2
+    for p, q, d in steps:
+        if d and left <= d:
+            return [p[k] + (q[k] - p[k]) * left / d for k in (0, 1)]
+        left -= d
+    return list(points[-1][:2])
+
+
 def length(points):
     return sum(miles(a, b) for a, b in zip(points, points[1:]))
 

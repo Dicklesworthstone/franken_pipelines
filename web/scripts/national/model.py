@@ -8,14 +8,16 @@ EIA reports production, use and border trade by state or by crossing, never by p
   other use      on the ends of the branch lines of the state, evenly
   border trade   on the line nearest each crossing or terminal
 
-PHMSA reports each operator's miles of pipe by diameter, not which line has which. `diameters` gives the operator's largest
-pipe to its busiest line, down to its smallest pipe on its quietest, so each operator's reported miles by size are kept.
+PHMSA reports each operator's miles of pipe by diameter in each state, not which line has which. `diameters` gives the
+operator's largest pipe in a state to its busiest line there, down to its smallest pipe on its quietest, so the miles of
+each size that it reports there are kept.
 
 The flow is the one that carries the gas for the least work against friction, which is what the pressure equations of an
 unthrottled network also give. The state-to-state flows EIA reports are what the result is held to, and only `fit.py` hands
 `flows` any of them.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
+from itertools import combinations
 
 import numpy as np
 from scipy.sparse import coo_matrix, csc_matrix
@@ -185,21 +187,45 @@ def trunks(busy):
     return out
 
 
-def diameters(busy, miles_long, operator, reported, everyone):
-    """Nominal size and number of parallel pipes for each link, from its operator's reported miles by size.
+def stocks(filer, state, miles_long, reported, everyone):
+    """The pipe each link's size comes from: what its operator reports in the link's state. Where it reports none there, the
+    sizes it has elsewhere stand in, and for an operator that reports nothing, everyone's do. Those two say only how common
+    each size is, so they are scaled to the miles drawn.
 
-    busy      how much each link carries
-    reported  {operator: {inches: miles}}; `everyone` stands in for an operator that reports nothing under its map name
+    reported  {operator: {state: {inches: miles}}}, and `everyone` is {inches: miles}
+    Returns the name of each link's stock ("" for everyone's) and {name: {inches: miles}}.
+    """
+    label, out, borrowed = [], {}, set()
+    for o, s in zip(filer, state):
+        own = reported.get(o, {})
+        name = f"{o}, {s}" if s in own else str(o) if own else ""
+        label.append(name)
+        if name not in out:
+            out[name] = own[s] if s in own else sum(own.values(), Counter()) if own else everyone
+            if s not in own:
+                borrowed.add(name)
+    label = np.array(label)
+    for name in borrowed:
+        scale = max(miles_long[label == name].sum(), 1e-9) / sum(out[name].values())
+        out[name] = {inches: m * scale for inches, m in out[name].items()}
+    return label, out
+
+
+def diameters(busy, miles_long, owner, stocked):
+    """Nominal size and number of parallel pipes for each link, from the miles by size of the stock it draws on.
+
+    busy     how much each link carries
+    owner    the name of each link's stock, and `stocked` is {name: {inches: miles}} (see `stocks`)
     """
     inches, strands = np.zeros(len(busy)), np.ones(len(busy), int)
-    for name in np.unique(operator):
-        mine = np.flatnonzero(operator == name)
+    for name in np.unique(owner):
+        mine = np.flatnonzero(owner == name)
         mine = mine[np.argsort(-busy[mine], kind="stable")]
         drawn = miles_long[mine].sum()
-        stock = reported.get(name) or everyone
+        stock = stocked[name]
         total = sum(stock.values())
         # An operator with more pipe than drawn line runs pipes side by side. The extra ones go on its busiest lines.
-        ratio = min(4.0, max(1.0, total / drawn)) if name in reported and drawn > 0 else 1.0
+        ratio = min(4.0, max(1.0, total / drawn)) if drawn > 0 else 1.0
         place = (np.cumsum(miles_long[mine]) - miles_long[mine] / 2) / max(drawn, 1e-9)
         strands[mine] = int(ratio) + (place < ratio % 1)
         order = sorted(stock.items(), reverse=True)
@@ -224,35 +250,92 @@ def capacity(inches, strands):
     return np.sqrt(RATED / resistance(np.ones(len(inches)), inches, strands)) / DAY
 
 
+def designed(a, b, a_state, b_state, operator, miles_long, q, listed):
+    """What each link was built to carry, in million cubic feet a day: the capacity EIA lists for its operator over each border,
+    taken through the operator's own lines in the states on both sides. A trunk line stands out this way even in a year when
+    it is quiet. A state that takes in more than it passes on delivers the rest at the operator's line ends there.
+
+    listed  {(operator, from state, to state): capacity}. Zero for an operator with nothing listed.
+    """
+    crossing, touching = defaultdict(list), defaultdict(dict)
+    for i, (name, m, n, s, t) in enumerate(zip(operator, a, b, a_state, b_state)):
+        if s and t and s != t:
+            # From the state first in the alphabet to the other.
+            crossing[name, min(s, t), max(s, t)].append((m, n, q[i], i) if s < t else (n, m, -q[i], i))
+        elif s and s == t:
+            for place in (m, n):
+                touching[name, place][s] = max(touching[name, place].get(s, 0), abs(q[i]))
+    for (name, place), most in touching.items():
+        for s, t in combinations(sorted(most), 2):
+            crossing[name, s, t].append((place, place, min(most[s], most[t]), None))
+    out, number, put = np.zeros(len(a)), {}, defaultdict(float)
+    for (name, s, t), ways in crossing.items():
+        there, back = listed.get((name, s, t), 0), listed.get((name, t, s), 0)
+        if max(there, back) <= 0:
+            continue
+        # A line that runs both ways equally is taken the way its gas goes.
+        way = 1 if there > back or (there == back and sum(v for *_, v, _ in ways) >= 0) else -1
+        total = sum(abs(v) for *_, v, _ in ways)
+        for m, n, v, i in ways:
+            share = max(there, back) * (abs(v) / total if total else 1 / len(ways))
+            put[number.setdefault((name, s, m), len(number))] -= way * share
+            put[number.setdefault((name, t, n), len(number))] += way * share
+            if i is not None:
+                out[i] = share
+    states = {(name, s) for name, s, _ in number}
+    inside = [i for i in range(len(a)) if a_state[i] == b_state[i] and a[i] != b[i] and (operator[i], a_state[i]) in states]
+    if not inside:
+        return out
+    m, n = (np.array([number.setdefault((operator[i], a_state[i], end[i]), len(number)) for i in inside]) for end in (a, b))
+    count = len(number)
+    gas, ends = np.zeros(count), np.bincount(np.concatenate([m, n]), minlength=count) == 1
+    for place, v in put.items():
+        gas[place], ends[place] = v, False
+    piece = merged(count, zip(m, n))
+    some = np.bincount(piece, ends) > 0
+    left = np.where(some[piece], ends, True)
+    gas -= left * (np.bincount(piece, gas) / np.bincount(piece, left))[piece]
+    flow, _, _ = flows(count, m, n, np.maximum(miles_long[inside], SHORTEST), gas, tolerance=1e-4)
+    out[inside] = np.abs(flow)
+    return out
+
+
 # Stations usually stand 40 to 100 miles apart. A line that would need them closer than this, each taking gas from 500 back
 # to 1,000 lb/in², is bigger than its estimate.
 CLOSEST = ((1000 * PSI) ** 2 - (500 * PSI) ** 2) / 40
 
 
-def fitted(q, inches, strands, factor, operator, reported, everyone):
+def fitted(q, inches, strands, factor, miles_long, owner, stocked):
     """Real sizes for the capacity each link should have: its estimate times `factor` (see `border_factors`), or more where
-    its flow `q` needs more. Sizes come from what the operator reports owning, side by side where one isn't enough. They only
-    ever grow: a pipe can be held under what it could carry, never over it. Returns sizes, pipes side by side, and what is
+    its flow `q` needs more. Sizes come from the stock it draws on, side by side where one isn't enough. They only
+    ever grow: a pipe can be held under what it could carry, never over it. A link takes a size only if its stock has as much
+    of it as the link is long. Returns sizes, pipes side by side, and what is
     left for `factor` to make up."""
     short = np.sqrt(resistance(np.ones(len(q)), inches, strands) / factor**2 * q**2 / CLOSEST)
     want = capacity(inches, strands) * factor * np.maximum(1, short)
     small = want > capacity(inches, strands) * (1 + 1e-9)
     inches, strands = inches.copy(), strands.copy()
-    for name in np.unique(operator):
-        mine = np.flatnonzero((operator == name) & small)
+    for name in np.unique(owner):
+        mine = np.flatnonzero((owner == name) & small)
         if not len(mine):
             continue
-        stock = np.array(sorted(reported.get(name) or everyone), float)
+        stock = np.array(sorted(stocked[name]), float)
         each = capacity(stock, np.ones(len(stock)))
-        pick = np.abs(np.log(want[mine, None] / (each * strands[mine, None]))).argmin(1)
-        pick = np.maximum(pick, np.minimum(np.searchsorted(stock, inches[mine]), len(stock) - 1))
+        now = np.minimum(np.searchsorted(stock, inches[mine]), len(stock) - 1)
+        off = np.abs(np.log(want[mine, None] / (each * strands[mine, None])))
+        scarce = np.array([stocked[name][d] for d in sorted(stocked[name])]) < (miles_long * strands)[mine, None]
+        off[scarce & (np.arange(len(stock)) != now[:, None])] = np.inf
+        pick = np.maximum(off.argmin(1), now)
         inches[mine] = stock[pick]
         strands[mine] = np.maximum(strands[mine], np.rint(want[mine] / each[pick]))
     return inches, strands, want / capacity(inches, strands)
 
 
-def border_factors(a_state, b_state, operator, inches, strands, reported):
+def border_factors(a, b, a_state, b_state, operator, inches, strands, reported):
     """How far each link's size has to be scaled so that its operator can carry what EIA reports over each state border.
+
+    An operator crosses a border on a link with an end in each state, or at a place (`a` and `b`) where one of its links ends
+    in one state and another begins in the next. There the smaller of the two is what it can carry.
 
     The factor found at a border is applied to the operator's links in both states, averaged where a state has several
     borders. An operator with no reported border capacity keeps its sizes. Returns a multiplier of each link's capacity.
@@ -260,11 +343,16 @@ def border_factors(a_state, b_state, operator, inches, strands, reported):
     own = capacity(inches, strands)
     factor = np.ones(len(inches))
     found = defaultdict(list)
-    lo, hi = np.where(a_state < b_state, a_state, b_state), np.where(a_state < b_state, b_state, a_state)
-    across = np.flatnonzero((lo != hi) & (lo != ""))
-    carried = defaultdict(float)
-    for i in across:
-        carried[operator[i], lo[i], hi[i]] += own[i]
+    carried, meeting = defaultdict(float), defaultdict(lambda: defaultdict(float))
+    for name, m, n, s, t, c in zip(operator, a, b, a_state, b_state, own):
+        if s and t and s != t:
+            carried[name, min(s, t), max(s, t)] += c
+        elif s and s == t:
+            for place in (m, n):
+                meeting[name, place][s] = max(meeting[name, place][s], c)
+    for (name, _), most in meeting.items():
+        for s, t in combinations(sorted(most), 2):
+            carried[name, s, t] += min(most[s], most[t])
     for (name, s, t), c in reported.items():
         have = carried.get((name, s, t), 0)
         if c > 0 and have > 0:

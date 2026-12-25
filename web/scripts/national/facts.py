@@ -68,20 +68,33 @@ def layer_of(commodity):
     return None
 
 
-def sizes(twin):
-    """Miles of pipe by nominal diameter, for each product and operator: {(layer, operator key): {inches: miles}}."""
-    out = defaultdict(Counter)
-    for archive, member in (("phmsagas_gas_transmission_gathering_2010_present.zip", f"GT AR {YEAR} Part H.csv"), ("phmsagas_hazardous_liquid_2010_present.zip", f"HL AR {YEAR} Part H.csv")):
-        for r in table(f"{twin}/sources/{archive}", member):
-            layer = layer_of(r["PARTA5COMMODITY"])
-            if not layer:
-                continue
-            for inches in PIPE_SIZES:
-                name = {4: "4LESS", 58: "58OVER"}.get(inches, str(inches))
-                m = number(r.get(f"PARTHON{name}")) + number(r.get(f"PARTHOFF{name}"))
-                if m > 0:
-                    out[layer, key(r["PARTA2NAMEOFCOMP"])][inches] += m
+def sizes(twin, names):
+    """Miles of pipe by nominal diameter that each operator reports in each state (PHMSA annual report, Part H). `names` is
+    {state code: name}. Returns {(layer, operator key): {state code: {inches: miles}}}."""
+    gas = table(f"{twin}/sources/phmsagas_gas_transmission_gathering_2010_present.zip", f"GT AR {YEAR} Part H.csv")
+    return pipe(gas + table(f"{twin}/sources/phmsagas_hazardous_liquid_2010_present.zip", f"HL AR {YEAR} Part H.csv"), names)
+
+
+def pipe(rows, names):
+    """Part H's rows added up. Pipe in federal waters ("OCS" and the sea it is in) is under ""."""
+    code = {name.upper(): c for c, name in names.items()} | {"WASHINGTON DC": "DC"}
+    out = defaultdict(lambda: defaultdict(Counter))
+    for r in rows:
+        layer = layer_of(r["PARTA5COMMODITY"])
+        if not layer:
+            continue
+        where = r["STATE_NAME"].strip().upper()
+        for inches in PIPE_SIZES:
+            name = {4: "4LESS", 58: "58OVER"}.get(inches, str(inches))
+            m = number(r.get(f"PARTHON{name}")) + number(r.get(f"PARTHOFF{name}"))
+            if m > 0:
+                out[layer, key(r["PARTA2NAMEOFCOMP"])]["" if where.startswith("OCS") else code[where]][inches] += m
     return out
+
+
+def whole(places):
+    """An operator's pipe by size, over every state."""
+    return sum(places.values(), Counter())
 
 
 def barrel_miles(twin):

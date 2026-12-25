@@ -9,7 +9,7 @@ import facts
 import model
 import network
 import ties
-from names import key
+from names import FILED_BY, key
 
 ROUNDS = 3  # sizes depend on flows and flows on sizes; after three rounds the score moves by less than a point
 
@@ -29,7 +29,11 @@ def build(twin, sources):
     lines, nodes, links, report, drawn, crossed, states, state = joined(twin)
     operator = np.array([key(lines[l[0]].operator) for l in links])
     code = {n: c for c, n in states.names.items()}
-    room = {(o, *sorted((code[s], code[t]))): c for (o, s, t), c in facts.capacities(twin).items() if s in code and t in code and c > 0}
+    listed = {(o, code[s], code[t]): c for (o, s, t), c in facts.capacities(twin).items() if s in code and t in code and c > 0}
+    room = {}
+    for (o, s, t), c in listed.items():
+        pair = (o, min(s, t), max(s, t))
+        room[pair] = max(room.get(pair, 0), c)
     gaps = ties.gaps(nodes, links, operator, state, list(room))
     far = ties.reach(nodes, links, [*crossed, *gaps])
     group = model.merged(len(nodes), [*crossed, *gaps, *far])
@@ -50,10 +54,10 @@ def build(twin, sources):
     stations = facts.stations(sources)
     put, kinds, notes = model.place([nodes[i] for i in first], group_state, degree, group_state != "", account, year.offshore(), year.points(), facts.PLACES, facts.SMALL, facts.plants(twin), stations, set(operator))
 
-    reported = {k: v for (layer, k), v in facts.sizes(twin).items() if layer == "gas"}
-    everyone = Counter()
-    for v in reported.values():
-        everyone.update(v)
+    reported = {k: v for (layer, k), v in facts.sizes(twin, states.names).items() if layer == "gas"}
+    everyone = sum((facts.whole(v) for v in reported.values()), Counter())
+    filer = [FILED_BY.get(o, o) for o in operator]
+    owner, stocked = model.stocks(filer, states.of([network.halfway(points) for *_, points in links]), miles, reported, everyone)
     a_state, b_state = state[[l[1] for l in links]], state[[l[2] for l in links]]
     moving = a != b
     inches, strands, factor, last = np.full(len(links), 24.0), np.ones(len(links), int), np.ones(len(links)), None
@@ -63,7 +67,8 @@ def build(twin, sources):
         q = np.zeros(len(links))
         q[moving] = last
         if r < ROUNDS - 1:
-            inches, strands = model.diameters(np.abs(q), miles, operator, reported, everyone)
-            factor = model.border_factors(a_state, b_state, operator, inches, strands, room)
-            inches, strands, factor = model.fitted(np.abs(q), inches, strands, factor, operator, reported, everyone)
-    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, stations=stations, reported=reported, inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())
+            busy = np.abs(q) / model.DAY + model.designed(a, b, a_state, b_state, operator, miles, q, listed)
+            inches, strands = model.diameters(busy, miles, owner, stocked)
+            factor = model.border_factors(a, b, a_state, b_state, operator, inches, strands, room)
+            inches, strands, factor = model.fitted(np.abs(q), inches, strands, factor, miles, owner, stocked)
+    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, stations=stations, known=owner != "", inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())
