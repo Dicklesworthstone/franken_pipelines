@@ -220,7 +220,8 @@ export async function open(spot: Spot): Promise<void> {
   if (!afloat) scene.add(dug.group, grass(land, cut, spoil, matchMedia("(pointer: coarse)").matches), posts(spot, land, local));
   scene.add(lines.group);
 
-  let dirty = true, over = false;
+  let dirty = true, over = false, finer = false;
+  const gone = new AbortController();
   /* Speed of what is in the pipe, along the way the line is drawn. */
   const gas = spot.layer === "gas";
   const pace = gas ? (spot.pressure && spot.flow ? speed(spot.flow, spot.pressure, spot.inches, spot.strands, spot.gas) * Math.sign(spot.flow) : 0) : (spot.oil?.speed ?? 0);
@@ -340,6 +341,10 @@ export async function open(spot: Spot): Promise<void> {
       woods?.step(dt);
       dirty ||= land.waves(now / 1000) || !!stream || !!lines.run || !!works || !!inspector || !!woods;
     }
+    if (finer && land.sharp.value < 1) {
+      land.sharp.value = reduced ? 1 : Math.min(1, land.sharp.value + dt / 1.5);
+      dirty = true;
+    }
     if (!dirty) return;
     dirty = false;
     aim();
@@ -401,8 +406,14 @@ export async function open(spot: Spot): Promise<void> {
   requestAnimationFrame(tick);
   // Once the view is up, so that the pipe is there to look at while the woods grow.
   requestAnimationFrame(() => setTimeout(() => plant().catch((e) => console.error("The trees didn’t load.", e)), 60));
+  // A sharper photograph takes the service up to a minute. Without it the ground stays as it is.
+  if (land.aerial) land.sharpen(matchMedia("(pointer: coarse)").matches ? 1024 : 2048, gone.signal).then((came) => {
+    finer = came;
+    if (came) box.dataset.sharp = "";
+  }, () => undefined);
   await closed;
   over = true;
+  gone.abort();
   woods?.stop();
   watch.disconnect();
   scene.traverse((o) => {

@@ -6,6 +6,7 @@
 import * as THREE from "three";
 import { GRAINS, grainUniforms } from "../scene/soil";
 import { GRASS } from "./grass";
+import { around, LAY, PARS, sharpen, uniforms } from "./sharp";
 import { Water, wetted } from "./water";
 
 const HEIGHTS = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium";
@@ -354,6 +355,12 @@ export interface Ground {
   grid: { side: number; metre: number; pixel(x: number, z: number): [number, number]; beam: [number, number] };
   /** Takes the shade the trees cast on that grid (`cast` in woods.ts), to lie on the ground where the true shadows end. */
   shadow(cast: Uint8Array<ArrayBuffer>): void;
+  /**
+   * Lays a sharper photograph over the middle, `pixels` to a side, and says whether there was one. It can take a minute.
+   * `sharp` is how much of it shows, 0 to 1, and starts at none.
+   */
+  sharpen(pixels: number, stop: AbortSignal): Promise<boolean>;
+  sharp: { value: number };
   /** How much of that shade is laid, 0 to 1. None once the trees have given way to the photograph, which has its own. */
   shade(share: number): void;
 }
@@ -465,6 +472,7 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     }
   };
   wash(pixels);
+  const before = pixels.slice();
   for (const { photo } of loaded.slice(1)) {
     const wide = photo.pen.getImageData(0, 0, photo.canvas.width, photo.canvas.height);
     wash(wide.data);
@@ -479,6 +487,9 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
       if (found[i]) for (let c = 0; c < 3; c++) pixels[i * 4 + c] = pixels[i * 4 + c]! * (1 - s) + floor[c]! * s;
     }
   near.photo.pen.putImageData(image, 0, 0);
+  // What was painted over here a sharper photograph would show again.
+  const kept = new Uint8Array(side * side), finer = uniforms();
+  for (let i = 0; i < kept.length; i++) if (pixels[i * 4] !== before[i * 4] || pixels[i * 4 + 1] !== before[i * 4 + 1] || pixels[i * 4 + 2] !== before[i * 4 + 2]) kept[i] = 255;
   const about = blur(new Float32Array(found), side, Math.round(30 * metre));
   const bare = new THREE.DataTexture(new Uint8Array(2), 1, 1, THREE.RGFormat);
   bare.needsUpdate = true;
@@ -520,7 +531,7 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     map.anisotropy = 8;
     const dull = 0.55, m = new THREE.MeshStandardMaterial({ map, roughness: 1, metalness: 0, side: THREE.DoubleSide, envMapIntensity: dull }), water = rippled[k] ? wet[k] : undefined;
     m.onBeforeCompile = (s) => {
-      if (!k) closer(s, renderer, cut, trees);
+      if (!k) closer(s, renderer, cut, trees, finer);
       if (water) wetted(s, water, [u0, v0, u1, v1], time, dull);
     };
     m.customProgramCacheKey = () => `ground ${k ? "far" : "near"} ${water ? "wet" : "dry"}`;
@@ -565,6 +576,8 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
       t.needsUpdate = true;
       trees.cast.value = t;
     },
+    sharpen: (pixels_, stop) => sharpen(finer, around(u, v, lat), near.box, pixels, kept, side, pixels_, (image) => blank(points(image)) !== "none", stop),
+    sharp: finer.uCame,
     shade(share) {
       trees.share.value = trees.cast.value === bare ? 0 : share;
     },
@@ -577,8 +590,8 @@ interface Trees {
 }
 const f = (n: number) => n.toFixed(4);
 /** Close to, a pixel of the photograph is two paces wide. The soil's own grain is laid over it there, and the cut taken out. */
-function closer(s: THREE.WebGLProgramParametersWithUniforms, renderer: THREE.WebGLRenderer, cut: Cut, trees: Trees) {
-  Object.assign(s.uniforms, grainUniforms(renderer), { uCut: { value: new THREE.Vector4(Math.cos(cut.turn), Math.sin(cut.turn), ...cut.half) }, uRound: { value: cut.round }, uCast: trees.cast, uShade: trees.share });
+function closer(s: THREE.WebGLProgramParametersWithUniforms, renderer: THREE.WebGLRenderer, cut: Cut, trees: Trees, finer: ReturnType<typeof uniforms>) {
+  Object.assign(s.uniforms, finer, grainUniforms(renderer), { uCut: { value: new THREE.Vector4(Math.cos(cut.turn), Math.sin(cut.turn), ...cut.half) }, uRound: { value: cut.round }, uCast: trees.cast, uShade: trees.share });
   s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vAt;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvAt = position;");
   s.fragmentShader = s.fragmentShader
     .replace(
@@ -589,6 +602,7 @@ uniform vec4 uCut;
 uniform float uRound;
 uniform sampler2D uCast;
 uniform float uShade;
+${PARS}
 ${GRAINS}
 float speck(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float cloud(vec2 p) {
@@ -607,6 +621,7 @@ float away = length(vViewPosition), mid = 1.0 - smoothstep(400.0, 1100.0, away),
 vec2 at_ = vAt.xz;
 vec2 wander = vec2(cloud(at_ * 0.55) + 0.5 * cloud(at_ * 1.7), cloud(at_.yx * 0.55 + 37.0) + 0.5 * cloud(at_.yx * 1.7 + 11.0)) - 0.75;
 vec4 shot = textureGrad(map, vMapUv + wander * mid * ${(0.9 / (RINGS[0].side * 256)).toFixed(7)}, dFdx(vMapUv), dFdy(vMapUv));
+${LAY}
 diffuseColor *= shot;
 // Between tufts of grass the soil is in their shade. The same measure of where they stand is in grass.ts.
 {

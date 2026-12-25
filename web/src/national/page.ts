@@ -48,6 +48,7 @@ const SOURCES: [name: string, what: string, url: string][] = [
   ["HIFLD compressor stations", "Where stations stand, with units and horsepower", "https://catalog-old.data.gov/dataset/natural-gas-compressor-stations"],
   ["Terrain Tiles on AWS", "Ground height. USGS 3DEP, SRTM and others, by Mapzen", "https://registry.opendata.aws/terrain-tiles/"],
   ["USGS National Map", "The ground in photographs: from aeroplanes close in, and from space, by NASA and Landsat, further out", "https://basemap.nationalmap.gov/"],
+  ["USGS and USDA aerial photographs", "The ground close to you in the 3D view, half a metre to a pixel", "https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer"],
   ["National Hydrography Dataset", "Lakes, rivers and shores in the 3D view, by the USGS", "https://www.usgs.gov/national-hydrography/national-hydrography-dataset"],
   ["OpenStreetMap", "Lines in Canada and Mexico, as far as volunteers have drawn them. Open Database License", "https://www.openstreetmap.org/copyright"],
   ["Canada Energy Regulator", `Flow past ${canada.points.length} points on Canada’s pipelines, ${canada.year}. Contains information licensed under the Open Government Licence – Canada`, canada.source],

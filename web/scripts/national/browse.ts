@@ -3,6 +3,9 @@
  *
  * Runs on the built site in out/. Each pass finds a company, picks a line, shuts it, lets the solver run on, puts it back
  * and stands beside it in 3D. Then come the cases a reader seldom meets, photographs that fail among them. With a folder, it leaves a picture of every stage there. Any page error fails the run.
+ *
+ * The sharper photograph of the ground is a drawn one here. The USGS cuts the real one to order, which takes it up to a
+ * minute, and it shouldn't be asked for one at every visit of a test.
  */
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -34,6 +37,21 @@ function downloads(page: Page) {
   };
 }
 
+const SHARPER = "**/USGSNAIPPlus/**";
+/** A picture to stand for the USGS's sharper photograph: stripes, so that a look at the shots tells whether it was laid. */
+async function stripes(page: Page) {
+  const url = await page.evaluate(() => {
+    const canvas = document.createElement("canvas"), pen = canvas.getContext("2d")!;
+    canvas.width = canvas.height = 512;
+    for (let i = 0; i < 64; i++) {
+      pen.fillStyle = i % 2 ? "#5d7a45" : "#8d8a68";
+      pen.fillRect(i * 8, 0, 8, 512);
+    }
+    return canvas.toDataURL("image/jpeg");
+  });
+  return { status: 200, contentType: "image/jpeg", headers: { "access-control-allow-origin": "*" }, body: Buffer.from(url.split(",")[1]!, "base64") };
+}
+
 async function pass(browser: Browser, name: string, width: number, height: number) {
   const failed: string[] = [], phone = width < 600;
   const page = await (await browser.newContext({ viewport: { width, height }, hasTouch: phone })).newPage();
@@ -51,6 +69,8 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
   const text = (slot: string) => page.locator(`[data-slot="${slot}"]`).innerText();
   const share = async () => parseFloat(await text("served"));
   try {
+    const drawn = await stripes(page);
+    await page.route(SHARPER, (route) => route.fulfill(drawn));
     await page.goto(`${server.url.href}map/`);
     await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
     const solved = await page.locator("[data-national]").getAttribute("data-solved");
@@ -134,6 +154,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
       const tick = () => (performance.now() - from < 3000 ? (frames++, requestAnimationFrame(tick)) : done((frames * 1000) / (performance.now() - from)));
       requestAnimationFrame(tick);
     }));
+    need("the sharper photograph came and was not laid", await page.waitForSelector(".nat-stand[data-sharp]", { timeout: 20_000 }).then(() => true, () => false));
     await page.click(".nat-stand [data-view=air]");
     await page.waitForTimeout(1200);
     await shot("6-air");
@@ -183,7 +204,14 @@ async function corners(browser: Browser, name: string) {
     if (!(await plain.locator("#flows table").isVisible())) failed.push("with no WebGL2 the table of flows is missing");
     await plain.close();
 
-    const page = await context.newPage(), come = downloads(page);
+    const page = await context.newPage(), come = downloads(page), drawn = await stripes(page);
+    // The sharper photograph is refused once, refused for good, or never answered. `asks` counts what this visit asked for.
+    let way: "comes" | "late" | "refused" | "silent" = "comes", asks = 0;
+    await page.route(SHARPER, (route) => {
+      asks++;
+      if (way === "silent") return;
+      return route.fulfill(way === "refused" || (way === "late" && asks === 1) ? { status: 502, body: "" } : drawn);
+    });
     const stand = async (at: string) => {
       await page.goto(`${server.url.href}map/#at=${at}`);
       await page.reload();
@@ -248,6 +276,17 @@ async function corners(browser: Browser, name: string) {
       await page.waitForSelector(".nat-stand", { state: "detached" });
       await page.waitForSelector('[data-do="stand"]:not([aria-busy])');
     }
+    for (way of ["late", "refused", "silent"] as const) {
+      asks = 0;
+      await stand("-96.55,38.42,300");
+      await page.waitForSelector(".nat-stand [data-view=pipe]", { timeout: 60_000 });
+      const laid = await page.waitForSelector(".nat-stand[data-sharp]", { timeout: way === "late" ? 20_000 : 7000 }).then(() => true, () => false);
+      if (laid !== (way === "late")) failed.push(`a sharper photograph that was ${way} was ${laid ? "" : "not "}laid`);
+      if (asks !== (way === "silent" ? 1 : 2)) failed.push(`a sharper photograph that was ${way} was asked for ${asks} times`);
+      await page.keyboard.press("Escape");
+      await page.waitForSelector(".nat-stand", { state: "detached" });
+    }
+    way = "comes";
     // Woods north of Houston. Every fifth photograph fails the first time it is asked for, and then one fails every time.
     const asked = new Map<string, number>();
     let broken = "";
