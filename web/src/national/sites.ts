@@ -217,10 +217,12 @@ const ROLES: Record<string, [one: string, what: string]> = {
   store: ["LNG store", "Keeps liquid gas and warms it back into gas where the pipes run short."],
   makes: ["LNG plant", "Chills gas into a liquid, to go by truck or into engines."],
 };
-/** Plants that take in crude and are no ordinary refinery. */
+/** Plants on the lists of refineries that are no ordinary one. */
 const WORKS: Record<string, [one: string, what: string]> = {
   upgrader: ["Oil sands upgrader", "Makes the tar of the oil sands into a light crude that a refinery can take."],
   asphalt: ["Asphalt refinery", "Makes asphalt for roads and roofs of heavy crude."],
+  simple: ["Oil refinery", "Boils crude oil apart, into what fuels, asphalt and lubricants are made from."],
+  finishing: ["Oil products plant", "Finishes oils and fuels that other plants have begun."],
 };
 /** What a gas store is in, in the words the American ones have. */
 const ROCKS: Record<string, string> = { field: "in a worn-out oil or gas field", salt: "in caverns washed out of salt" };

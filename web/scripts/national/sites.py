@@ -302,11 +302,22 @@ def pumps(sources):
     return out
 
 
+# The units that make gasoline and more diesel of what comes off a crude still.
+MAKING = ("Catalytic_Cracking", "Hydro_Cracking", "Thermal_Cracking__Visbreaking", "Catalytic_Reforming", "Alkylates__Isomerization")
+
+
+def works(r):
+    """What a plant on EIA's list of refineries is, if not a whole refinery: five distil no crude oil, and others do nothing more."""
+    if not r["Atmos__Crude_Dist"]:
+        return "finishing"
+    return None if any(float(r[c] or 0) for c in MAKING) else "simple"
+
+
 def refineries(sources):
     """Oil refineries and the crude each can distil, barrels a day (EIA Form 820)."""
     out = Listing("EIA refinery capacity", 2024)
     for r in features(sources, "refineries-us-*.json"):
-        out.keep(called(r["Site"]), called(r["Company"]) or called(r["Corp"]), STATES[r["State"]], (r["Longitude"], r["Latitude"]), size=round(1000 * (r["Atmos__Crude_Dist"] or 0)) or None, cracks=round(1000 * (r["Catalytic_Cracking"] or 0)) or None)
+        out.keep(called(r["Site"]), called(r["Company"]) or called(r["Corp"]), STATES[r["State"]], (r["Longitude"], r["Latitude"]), size=round(1000 * (r["Atmos__Crude_Dist"] or 0)) or None, cracks=round(1000 * (r["Catalytic_Cracking"] or 0)) or None, role=works(r))
 
     def about(r):
         role = {"Upgrader": "upgrader", "Asphalt Refinery": "asphalt"}.get(r["Type"])

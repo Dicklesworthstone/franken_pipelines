@@ -229,6 +229,16 @@ class Shipped(unittest.TestCase):
                 if isinstance(column, list) and name != "also":
                     self.assertEqual(len(column), k["count"], f"{kind} {name}")
 
+    def test_a_plant_is_a_whole_refinery_only_if_it_distils_crude_and_has_a_unit_to_make_fuel_of_it(self):
+        units = dict.fromkeys((*sites.MAKING, "Atmos__Crude_Dist"))
+        self.assertEqual(sites.works({**units, "Hydro_Cracking": 43}), "finishing")
+        self.assertEqual(sites.works({**units, "Atmos__Crude_Dist": 16, "Hydro_Cracking": "0"}), "simple")
+        self.assertIsNone(sites.works({**units, "Atmos__Crude_Dist": 16, "Catalytic_Reforming": 5.2}))
+        k = shipped()["kinds"]["refineries"]
+        home = [(k["role"][i], k["size"][i]) for i, e in enumerate(k["elsewhere"]) if not e]
+        self.assertEqual([sum(r == role for r, _ in home) for role in ("finishing", "simple", None)], [5, 23, 104])
+        self.assertTrue(all((size is None) == (role == "finishing") for role, size in home))
+
     def test_a_gas_store_in_canada_says_what_the_list_does_and_a_nought_is_no_figure(self):
         k = shipped()["kinds"]["stores"]
         at = {name: {c: k[c][i] for c in ("state", "size", "gives", "role", "known")} for i, name in enumerate(k["name"])}

@@ -40,9 +40,15 @@ describe("the plants", () => {
     expect(cushing.reduce((a, s) => a + (s.size ?? 0), 0) / 1e6).toBeCloseTo(88.7, 1);
     expect(of("reserve").reduce((a, s) => a + s.size!, 0)).toBe(713_500_000);
     // EIA's own total for January 2024 is 18.4 million barrels a day in use, and this counts what stands idle too.
-    const ours = of("refineries").filter((s) => !s.elsewhere), crude = ours.reduce((a, s) => a + s.size!, 0) / 1e6;
+    const home = of("refineries").filter((s) => !s.elsewhere), ours = home.filter((s) => s.role !== "finishing"), crude = ours.reduce((a, s) => a + s.size!, 0) / 1e6;
     expect(crude).toBeGreaterThan(18);
     expect(crude).toBeLessThan(20);
+    // Five on EIA's list distil no crude oil, and the page doesn't say that they do.
+    const rest = home.filter((s) => !ours.includes(s));
+    expect(rest.map((s) => s.name).sort()).toEqual(["Channelview", "Mont Belvieu", "Mont Belvieu", "Silsbee", "Westlake"]);
+    for (const s of rest) expect(about(s)).toEqual({ kind: "Oil products plant", what: "Finishes oils and fuels that other plants have begun.", rows: [] });
+    for (const s of home.filter((s) => s.role === "simple")) expect(about(s).what, s.name).not.toMatch(/makes gasoline/);
+    expect(home.filter((s) => s.cracks && s.role)).toEqual([]);
   });
 
   test("Canada's and Mexico's plants say which country they are in and which list they are from", () => {
