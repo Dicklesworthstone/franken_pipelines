@@ -68,3 +68,9 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"
+
+# BD-950, owner decision 2026-12-25: one asupersync for the whole graph, a git revision of main in place of =0.7.0
+# (FD-AS-00, D-27). fsqlite asks for asupersync 0.7.0 from crates.io; this gives it the same revision that
+# fpline-runtime and fpline-lab pin, so INT-AS-001's one-package-id holds.
+[patch.crates-io]
+asupersync = { git = "https://github.com/Dicklesworthstone/asupersync", rev = "08e299202edeef4cbe4b8baf70116d265b4b0825" }
