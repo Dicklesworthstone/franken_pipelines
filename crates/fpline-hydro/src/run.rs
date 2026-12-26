@@ -310,9 +310,11 @@ pub(crate) fn day(net: &Network, start: Option<&State>, events: &[Event], plan: 
             if let Some(m) = moments.last() {
                 watch(&now, m, &cause, &mut excursions);
             }
+            // One that fails below its set pressure isn't lifted, so `watch` doesn't record it.
             if let Change::ReliefFails { place } = events[next].change {
-                for e in excursions.iter_mut().filter(|e| e.end.is_none() && e.place == now.places[place].name) {
-                    e.response.push("relief valve failed".into());
+                let what = "relief valve failed";
+                for e in excursions.iter_mut().filter(|e| e.end.is_none() && e.place == now.places[place].name && !e.response.iter().any(|r| r == what)) {
+                    e.response.push(what.into());
                 }
             }
             next += 1;

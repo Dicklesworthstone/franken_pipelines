@@ -195,6 +195,12 @@ fn a_stuck_regulator_is_recorded_and_never_held_down_to_the_limit() {
     assert_eq!(both.excursions.len(), 1);
     assert_eq!(both.excursions[0].response, ["relief valve failed"]);
     assert!(both.excursions[0].peak > e.peak + 1e5, "{} against {}", both.excursions[0].peak, e.peak);
+    // One that fails while it is lifted is recorded once, after its opening, however often it is said to fail.
+    let fails = |at| Event { at, change: Change::ReliefFails { place: 3 } };
+    let late = day(&net, None, &[stuck, fails(36_000.0), fails(40_000.0)], plan).unwrap();
+    assert_eq!(late.excursions.len(), 1, "{:?}", late.excursions);
+    assert_eq!(late.excursions[0].response, ["relief valve open", "relief valve failed"]);
+    assert!(late.excursions[0].peak > e.peak, "{} against {}", late.excursions[0].peak, e.peak);
 }
 
 #[test]
