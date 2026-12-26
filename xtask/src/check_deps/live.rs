@@ -249,6 +249,17 @@ fn collect_units(units: &[JsonValue], mut pending: Vec<usize>) -> Result<UnitGra
     Ok(graph)
 }
 
+/// What a projected edge carries in `dep_kinds`.
+#[derive(Clone, Copy)]
+enum EdgeTargets {
+    /// One entry per kind, with a null target: the units already chose this target's edges.
+    /// check-stack-lock and check-flags accept only this form.
+    Resolved,
+    /// Cargo's own entries for the kinds the units kept. cargo-deny matches each one to the
+    /// crate's declared dependency, target included, and panics when none matches (krates 0.21.2).
+    Cargo,
+}
+
 /// Keep Cargo's real package records, replacing the resolve graph with the units
 /// reached from the selected binary. Cargo already evaluated target conditions.
 fn project_metadata(
@@ -256,6 +267,7 @@ fn project_metadata(
     graph: &UnitGraph<'_>,
     roots: &BTreeSet<&str>,
     include_dev: bool,
+    targets: EdgeTargets,
 ) -> Result<JsonValue, String> {
     let resolve = raw.get("resolve").ok_or("Cargo metadata missing resolve")?;
     let mut entries = raw
@@ -286,6 +298,7 @@ fn project_metadata(
         for edge in array(node, "deps")? {
             let dep = string(edge, "pkg")?;
             let mut kinds = BTreeSet::new();
+            let mut cargo_kinds = Vec::new();
             for kind in array(edge, "dep_kinds")? {
                 let Some((class, build)) = (match kind.get("kind") {
                     Some(JsonValue::Null) => Some((None, false)),
@@ -298,29 +311,29 @@ fn project_metadata(
                 if graph.edges.contains(&(package, dep, build)) {
                     matched.insert((package, dep, build));
                     kinds.insert(class);
+                    cargo_kinds.push(kind.clone());
                 }
             }
             if kinds.is_empty() {
                 continue;
             }
             ids.insert(dep);
+            let dep_kinds = match targets {
+                EdgeTargets::Cargo => cargo_kinds,
+                EdgeTargets::Resolved => kinds
+                    .into_iter()
+                    .map(|kind| {
+                        jobj(vec![
+                            ("kind", kind.map_or(JsonValue::Null, jstr)),
+                            ("target", JsonValue::Null),
+                        ])
+                    })
+                    .collect(),
+            };
             deps.push(jobj(vec![
                 ("pkg", jstr(dep)),
                 ("name", jstr(string(edge, "name")?)),
-                (
-                    "dep_kinds",
-                    JsonValue::Array(
-                        kinds
-                            .into_iter()
-                            .map(|kind| {
-                                jobj(vec![
-                                    ("kind", kind.map_or(JsonValue::Null, jstr)),
-                                    ("target", JsonValue::Null),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ),
+                ("dep_kinds", JsonValue::Array(dep_kinds)),
             ]));
         }
         nodes.push(jobj(vec![
@@ -458,7 +471,8 @@ pub(crate) fn load_isolated_profile_graph(
     let graph = collect_units(unit_list, roots.clone())?;
     let production_units = production_units(unit_list, roots)?;
     let raw = cargo_json(&metadata_args, repo_root)?;
-    let metadata = project_metadata(&raw, &graph, &ids, include_dev)?.to_canonical_json();
+    let metadata = project_metadata(&raw, &graph, &ids, include_dev, EdgeTargets::Resolved)?
+        .to_canonical_json();
     Ok(IsolatedProfileGraph {
         metadata,
         metadata_invocation: format!("cargo {}", metadata_args.join(" ")),
@@ -593,7 +607,15 @@ impl LiveProfileCheck<'_> {
         for (bin, package, args, units) in binary_units {
             let root = string(package, "id")?;
             let graph = binary_graph(&units, root, bin)?;
-            let projected = project_metadata(&raw, &graph, &BTreeSet::from([root]), false)?.to_canonical_json();
+            // cargo-deny reads this projection too, so its edges keep Cargo's targets.
+            let projected = project_metadata(
+                &raw,
+                &graph,
+                &BTreeSet::from([root]),
+                false,
+                EdgeTargets::Cargo,
+            )?
+            .to_canonical_json();
             let metadata = parse_cargo_metadata_json(&projected, None)?;
             let mut binary_profile = profile.clone();
             binary_profile.binaries.retain(|binary| binary == bin);
@@ -862,5 +884,50 @@ fn verdict(code: u8) -> &'static str {
         0 => "PASS",
         NOT_RUN => "NOT-RUN",
         _ => "FAIL",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `a` reaches libc on unix only, and has dev edges to libc and to `t`.
+    const RAW: &str = r#"{"workspace_members":["a 0.1.0"],
+        "packages":[{"id":"a 0.1.0","name":"a"},{"id":"libc 0.2.0","name":"libc"},{"id":"t 0.1.0","name":"t"}],
+        "resolve":{"root":null,"nodes":[
+            {"id":"a 0.1.0","dependencies":["libc 0.2.0","t 0.1.0"],"features":[],"deps":[
+                {"pkg":"libc 0.2.0","name":"libc","dep_kinds":[{"kind":null,"target":"cfg(unix)"},{"kind":"dev","target":null}]},
+                {"pkg":"t 0.1.0","name":"t","dep_kinds":[{"kind":"dev","target":null}]}]},
+            {"id":"libc 0.2.0","dependencies":[],"features":[],"deps":[]},
+            {"id":"t 0.1.0","dependencies":[],"features":[],"deps":[]}]}}"#;
+
+    fn libc_kinds(targets: EdgeTargets) -> String {
+        let raw = parse_json(RAW).unwrap();
+        let graph = UnitGraph {
+            features: BTreeMap::from([
+                ("a 0.1.0", BTreeSet::new()),
+                ("libc 0.2.0", BTreeSet::new()),
+            ]),
+            edges: BTreeSet::from([("a 0.1.0", "libc 0.2.0", false)]),
+        };
+        let projected =
+            project_metadata(&raw, &graph, &BTreeSet::from(["a 0.1.0"]), false, targets).unwrap();
+        let nodes = array(projected.get("resolve").unwrap(), "nodes").unwrap();
+        let deps = array(&nodes[0], "deps").unwrap();
+        assert_eq!(deps.len(), 1, "the dev-only edge to `t` is dropped");
+        deps[0].get("dep_kinds").unwrap().to_canonical_json()
+    }
+
+    #[test]
+    fn cargo_deny_projection_keeps_cargo_targets_and_the_resolved_one_nulls_them() {
+        // cargo-deny (krates 0.21.2) panics unless an edge's target matches the declaration's.
+        assert_eq!(
+            libc_kinds(EdgeTargets::Cargo),
+            r#"[{"kind":null,"target":"cfg(unix)"}]"#
+        );
+        assert_eq!(
+            libc_kinds(EdgeTargets::Resolved),
+            r#"[{"kind":null,"target":null}]"#
+        );
     }
 }
