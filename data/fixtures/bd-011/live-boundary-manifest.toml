@@ -32,7 +32,7 @@ unsafe_ffi_boundary = "Rust compiler-capability probe and host proc-macro adapte
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 c_compilation = false
 assembly = false
 build_script_compilation = true
@@ -216,7 +216,7 @@ unsafe_ffi_boundary = "Rust compiler-version probe (build/build.rs) for host pro
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 c_compilation = false
 assembly = false
 build_script_compilation = true
@@ -224,11 +224,11 @@ unsafe_ffi_boundary = "Rust cfg and private-module generation (build.rs). Intern
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 c_compilation = false
 assembly = false
 build_script_compilation = true
-unsafe_ffi_boundary = "Rust target arithmetic-width configuration (build.rs). Unsafe Rust UTF-8, byte buffer and raw JSON handling (src/read.rs, src/ser.rs, src/raw.rs)."
+unsafe_ffi_boundary = "Rust target arithmetic-width configuration and generated private modules (build.rs). Unsafe Rust UTF-8, byte buffer and raw JSON handling (src/read.rs, src/ser.rs, src/raw.rs, src/value/mod.rs)."
 
 [[package]]
 name = "signal-hook"
