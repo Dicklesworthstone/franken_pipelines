@@ -595,7 +595,8 @@ fn whatever_is_shut_stopped_or_asked_for_every_step_settles() {
         n.stop(place, false);
         most = most.max(goes_on(&mut n, dt, 12, &what));
     }
-    assert!(most <= 60, "{most} rounds");
+    // Forty rounds, and forty more for each half: none has to be halved twice.
+    assert!(most <= 120, "{most} rounds");
 }
 
 #[test]
