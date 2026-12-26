@@ -12,6 +12,9 @@
 //!    pressure falling downstream, hours before anyone goes short. A station holds its delivery pressure as its suction
 //!    falls, working harder up to its listed horsepower, so stopping one shows first as the next one's work.
 //!
+//! What a station adds, and what a place takes, turn at corners: at its horsepower, at the pressure it holds, at a check valve.
+//! Each round of a step solves for straight lines, which say nothing of what lies past a corner, so no round leaps one.
+//!
 //! The balance solves sparse symmetric systems with FrankenSim's `fs-sparse` factorization, ordered once for the network. A
 //! step's are lopsided, since a station answers the pressure it delivers at and moves gas at both its ends. They are
 //! eliminated here, in the same order, on a pattern that has room for everything the elimination fills in.
@@ -33,7 +36,7 @@ const FREE: f64 = 1.02 * TOP;
 const HELD: f64 = 1.12 * TOP;
 /// How much harder gas finds it to pass a station backwards: the station's check valve.
 const CHECK: f64 = 1e6;
-/// Rounds a step may take to settle. An ordinary one takes under ten.
+/// Rounds a step may take to settle. An ordinary one takes under ten, and the first after a great change up to sixty.
 const ROUNDS: usize = 200;
 /// A step has settled when no flow changes by more than this share of all the gas moving, and no pressure by this share of
 /// [`TOP`]. Every round balances each place on its own, so gas is accounted for far more closely than this.
@@ -43,6 +46,10 @@ const LOST: f64 = 1e-4;
 /// How close what every station adds must come to what its pressures and flow call for, in squared pressure over that of
 /// [`TOP`], before a step has settled.
 const NEAR: f64 = 1e-6;
+/// Rounds a step takes at full stride before it is asked whether they close in.
+const BOLD: usize = 12;
+/// Set on a corner, a pressure is put this share of itself past it, so that the next round takes the law beyond.
+const PAST: f64 = 1e-12;
 /// How much more a station adds within a step for what its delivery sags, both in squared pressure. The next step starts
 /// from what it added in this one, so it soon holds its pressure in full. Holding it in full within each step would leave
 /// two stations that deliver side by side with no one answer.
@@ -646,14 +653,10 @@ impl Net {
         }
         let hold = began + GAIN * (TOP * TOP - down);
         let (limit, part, falls) = if f.watts > 0.0 {
-            let r = ratio(&self.gas, q, f.watts);
-            if r < TOP / BOTTOM {
-                let part = 1.0 - r.powi(-2);
-                (part * down, part, if f.way * q > 0.0 { 2.0 * r.powi(-3) * ratio_falls(r, q) * down } else { 0.0 })
-            } else {
-                let part = 1.0 - (BOTTOM / TOP).powi(2);
-                (part * down, part, 0.0)
-            }
+            // Gas that runs back takes no work, so there the horsepower sets no limit, and the ratio alone does.
+            let r = ratio(&self.gas, (f.way * q).max(0.0), f.watts);
+            let part = self.most(i, q);
+            (part * down, part, if r < TOP / BOTTOM { 2.0 * r.powi(-3) * ratio_falls(r, q) * down } else { 0.0 })
         } else if f.keep * down > f.boost.abs() * (1.0 - 1e-12) {
             (f.boost.abs(), 0.0, 0.0) // squaring a root loses the last digit, and a base state should stay where it is
         } else {
@@ -668,6 +671,77 @@ impl Net {
         }
     }
 
+    /// The largest share of its squared delivery pressure that run `i`'s stations can be the work of, at flow `q`.
+    fn most(&self, i: usize, q: f64) -> f64 {
+        let f = &self.fit[i];
+        if f.watts > 0.0 { 1.0 - ratio(&self.gas, (f.way * q).max(0.0), f.watts).min(TOP / BOTTOM).powi(-2) } else { f.keep }
+    }
+
+    /// The squared delivery pressures between which run `i`'s stations hold: under the first they are at their limit, and over
+    /// the second they add nothing.
+    fn band(&self, i: usize, q: f64, began: f64) -> (f64, f64) {
+        let f = &self.fit[i];
+        let flat = TOP * TOP + (began - f.boost.abs()) / GAIN; // where one with no figure listed does its work in the base state
+        let low = if f.watts == 0.0 && f.keep * flat >= f.boost.abs() { flat } else { (began + GAIN * TOP * TOP) / (GAIN + self.most(i, q)) };
+        (low, TOP * TOP + began / GAIN)
+    }
+
+    /// The flow at which a listed station's horsepower gives just what it would hold at this squared delivery pressure, or the
+    /// highest ratio. Without bound where it would hold nothing, or lists no figure.
+    fn corner(&self, i: usize, down: f64, began: f64) -> f64 {
+        let part = ((began + GAIN * (TOP * TOP - down)) / down).clamp(0.0, 1.0 - (BOTTOM / TOP).powi(2));
+        let watts = self.fit[i].watts;
+        if watts > 0.0 && part > 0.0 { watts / compression(&self.gas, 1.0, 1.0, (1.0 - part).powf(-0.5)) } else { f64::INFINITY }
+    }
+
+    /// Stops each pressure on its way from `p` to `new` at the first corner beyond which its place answers more steeply: where
+    /// a station there begins to hold, coming from either side, and halfway up the ramp of what the place takes or gives. A
+    /// straight line drawn from one side of a corner says nothing of the other, and rounds that leap it can leap back for ever.
+    fn land(&self, p: &[f64], new: &mut [f64], q: &[f64], began: &[f64]) {
+        let mut reach: Vec<(f64, f64)> = vec![(f64::NEG_INFINITY, f64::INFINITY); p.len()];
+        for i in (0..q.len()).filter(|&i| self.fit[i].boost != 0.0 && !self.fit[i].off && !self.fit[i].shut) {
+            let at = self.outlet(i);
+            let (low, high) = self.band(i, q[i], began[i]);
+            let (low, high) = (low.sqrt() * (1.0 + PAST), high.sqrt() * (1.0 - PAST));
+            if p[at] < low && new[at] > low {
+                reach[at].1 = reach[at].1.min(low);
+            }
+            if p[at] > high && new[at] < high {
+                reach[at].0 = reach[at].0.max(high);
+            }
+        }
+        for (i, (least, most)) in reach.into_iter().enumerate() {
+            let (low, high) = if self.put[i] < 0.0 { (NONE, FULL) } else { (FREE, HELD) };
+            let (rises, sinks) = (p[i] < low && new[i] > high, p[i] > high && new[i] < low);
+            let half = 0.5 * (low + high);
+            let most = if self.put[i] != 0.0 && rises { most.min(half) } else { most };
+            let least = if self.put[i] != 0.0 && sinks { least.max(half) } else { least };
+            new[i] = new[i].max(least).min(most);
+        }
+    }
+
+    /// How far run `i`'s flow goes on its way from `q` to `new`, when `push` is the squared pressure at work on it toward b and
+    /// its station's corner lies at `corners`, at the pressures it comes from and those it goes to.
+    fn halt(&self, i: usize, q: f64, new: f64, push: f64, corners: (f64, f64)) -> f64 {
+        let (f, k) = (&self.fit[i], self.runs[i].k * (1.0 + self.fit[i].valve).max(1e-3));
+        let mut new = new;
+        // No more runs back through a check valve than the pressures on it push through.
+        let leak = 2.0 * ((-f.way * push).max(0.0) / (CHECK * k)).sqrt();
+        if f.way * new < -leak {
+            new = -f.way * leak;
+        }
+        // With next to no flow there is next to no friction, and a straight line from there would send any amount through.
+        // Friction is never less than fully rough, so the pressures at its ends can't push more than this.
+        let most = (2.0 * (push.abs() / k).sqrt()).max(2.0 * q.abs());
+        if push * new > 0.0 && new.abs() > most {
+            new = most.copysign(new);
+        }
+        let (from, to) = corners;
+        let (was, now) = (f.way * q, f.way * new);
+        let leaps = (was < from * (1.0 - 1e-9) && now > to) || (was > from * (1.0 + 1e-9) && now < to);
+        if from.is_finite() && to.is_finite() && leaps { f.way * to } else { new }
+    }
+
     /// Gas held at each place at pressures `p`, standard m³, and how fast it grows with the squared pressure. The half of a
     /// run before a station stands at the station's suction, and not at the pressure it delivers.
     fn stored(&self, p: &[f64]) -> (Vec<f64>, Vec<f64>) {
@@ -677,9 +751,10 @@ impl Net {
             let (to, half) = (self.outlet(i), self.runs[i].volume / (self.gas.zrt * self.gas.rho) / 2.0);
             let p = p[to];
             let left = 1.0 - f.now.abs() / (p * p); // of the squared pressure, before the stations
-            let share = left.max(0.01).powf(0.5 / f.count);
+            let least = 0.9 * (BOTTOM / TOP).powf(2.0 * f.count); // a little under what the highest ratio at each would leave
+            let share = left.max(least).powf(0.5 / f.count);
             gas[to] -= half * p * (1.0 - share);
-            let steep = if left > 0.01 { 1.0 + (1.0 - left - f.part) / (left * f.count) } else { 1.0 };
+            let steep = if left > least { 1.0 + (1.0 - left - f.part) / (left * f.count) } else { 1.0 };
             slope[to] += 0.5 * half / p * (share * steep - 1.0);
         }
         (gas, slope)
@@ -717,6 +792,7 @@ impl Net {
         let mut q = self.flow.clone();
         let scale = self.throughput();
         let mut report = Report::default();
+        let (mut stride, mut asked): (f64, f64) = (1.0, f64::INFINITY);
         for round in 1..=ROUNDS {
             let mut across = vec![(0.0, 0.0); q.len()];
             let mut still = vec![0.0; q.len()];
@@ -749,20 +825,32 @@ impl Net {
                 right[i] += want * v + bend * p[i] * p[i] - (gas[i] - grows[i] * p[i] * p[i] - held[i]) / dt;
             }
             let square = self.filled.solve(&self.runs, &across, &extra, &right)?;
-            // Late rounds take shorter strides, for a delivery that flickers at the edge of its pressure.
-            let stride = if round > 20 { 0.5 } else { 1.0 };
+            let flows: Vec<f64> = self.runs.iter().enumerate().map(|(i, r)| still[i] + across[i].0 * square[r.a] + across[i].1 * square[r.b]).collect();
+            let mut new: Vec<f64> = square.iter().map(|s| s.max(floor * floor).sqrt()).collect();
+            // What this round asks for in full, against what a stride of the last one's length should have left of it. Where it
+            // asks for more, rounds are circling, so they shorten by half. They lengthen again more slowly than that, or one
+            // good round after each bad one would keep them circling at the same strides for ever.
+            let asks = flows.iter().zip(&q).map(|(new, q)| (new - q).abs() / scale).chain(new.iter().zip(&p).map(|(new, p)| (new - p).abs() / TOP)).fold(0.0, f64::max);
+            if round > BOLD {
+                stride = if asks > (1.0 - 0.5 * stride) * asked { (0.5 * stride).max(1.0 / 16.0) } else { (1.2 * stride).min(1.0) };
+            }
+            asked = asks;
+            for (new, p) in new.iter_mut().zip(&p) {
+                *new = p + stride * (*new - p);
+            }
             let mut change: f64 = 0.0;
-            for (i, r) in self.runs.iter().enumerate() {
-                let new = still[i] + across[i].0 * square[r.a] + across[i].1 * square[r.b];
-                let new = q[i] + stride * (new - q[i]);
+            self.land(&p, &mut new, &q, &began);
+            for (i, r) in self.runs.iter().enumerate().filter(|(i, _)| !self.fit[*i].shut) {
+                let (f, to) = (&self.fit[i], self.outlet(i));
+                let push = square[r.a] - square[r.b] + f.lift + f.way * (adds[i] + f.part * square[to]).max(0.0);
+                let corners = (self.corner(i, p[to] * p[to], began[i]), self.corner(i, new[to] * new[to], began[i]));
+                let new = self.halt(i, q[i], q[i] + stride * (flows[i] - q[i]), push, corners);
                 change = change.max((new - q[i]).abs() / scale);
                 q[i] = new;
             }
-            for i in 0..n {
-                let new = square[i].max(floor * floor).sqrt();
-                let new = p[i] + stride * (new - p[i]);
-                change = change.max((new - p[i]).abs() / TOP);
-                p[i] = new;
+            for (p, new) in p.iter_mut().zip(new) {
+                change = change.max((new - *p).abs() / TOP);
+                *p = new;
             }
             let mut off: f64 = 0.0; // how far any station is from what these pressures and flows call for
             for i in 0..q.len() {
