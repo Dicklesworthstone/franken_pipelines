@@ -316,22 +316,24 @@ fn stopping_a_station_lowers_what_lies_beyond_it_and_saves_its_power() {
 #[test]
 fn a_station_with_power_to_spare_carries_the_load_of_the_one_before_it() {
     // At 250 m³/s each station works across a ratio of 1.2, and the one at 8 needs 1.65 once the one at 6 is gone.
-    let after = |spare: f64| {
+    let after = |spare: f64, days: usize| {
         let mut n = carrying(250.0, &[2, 4, 6, 8]);
         let base = n.power(7);
         n.listed[8] = spare * base;
         n.pressurise().unwrap();
         n.stop(6, true);
-        let mut most: f64 = 0.0;
-        for _ in 0..48 {
+        let (mut most, mut least) = (0.0_f64, f64::INFINITY);
+        for _ in 0..48 * days {
             n.step(1_800.0).unwrap();
-            most = most.max(n.power(7));
+            (most, least) = (most.max(n.power(7)), least.min(n.pressure[8]));
         }
-        (n.pressure[8], most / base)
+        (n.pressure[8], most / base, least)
     };
     // With no figure listed it keeps its ratio and sags. With plenty it holds, and pays for it. Between, it gives what it has.
-    let ((sags, _), (held, paid), (short, all)) = (after(0.0), after(4.0), after(1.3));
+    let ((sags, ..), (held, paid, dip), (short, all, _)) = (after(0.0, 1), after(4.0, 2), after(1.3, 1));
     assert!(sags < TOP - 200.0 * PSI, "{}", sags / PSI);
+    // It adds more from step to step, so it falls a little behind while the pipe before it draws down, and then makes it up.
+    assert!(dip > TOP - 5.0 * PSI, "{}", dip / PSI);
     close(held, TOP, 1e-6);
     assert!(paid > 2.6 && paid < 2.9, "{paid}");
     assert!(short > sags + 20.0 * PSI && short < TOP - 100.0 * PSI, "{}", short / PSI);
@@ -411,7 +413,11 @@ fn a_long_run_with_several_supposed_stations_settles_when_its_supply_falls() {
         let report = n.step(1_800.0).unwrap();
         assert!(report.rounds <= 60 && report.imbalance < 1e-7, "{report:?}");
     }
-    assert!(n.pack() < pack && n.pressure.iter().all(|p| *p > 0.0 && *p <= TOP * (1.0 + 1e-9)));
+    assert!(n.pack() < pack, "{} against {pack}", n.pack());
+    // Behind the valve the supply packs its own pipe, up to the pressure at which it can push no more. Past it, nothing does.
+    let (behind, past) = n.pressure.split_at(1);
+    assert!(behind[0] > 1.02 * TOP && behind[0] < 1.12 * TOP, "{}", behind[0] / PSI);
+    assert!(past.iter().all(|p| *p > 0.0 && *p <= TOP * (1.0 + 1e-9)), "{past:?}");
 }
 
 #[test]
