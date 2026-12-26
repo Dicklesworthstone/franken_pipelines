@@ -8,7 +8,7 @@ use crate::compressor::Machine;
 use crate::friction::{HIGHEST, reynolds, signed};
 use crate::gas::Gas;
 use crate::network::{Boundary, Device, Network, Pipe, Station};
-use crate::{Binding, GRAVITY, Gap, Refused, linear};
+use crate::{AIR, Binding, GRAVITY, Gap, Refused, linear};
 use std::f64::consts::PI;
 
 /// The most Newton iterations one step may take, and the most times a station may change limits within them.
@@ -22,6 +22,8 @@ pub(crate) const STILL: f64 = 1e-8;
 pub(crate) const MOST_RATIO: f64 = 4.0;
 /// Faster than this share of the speed of sound the dropped convective term matters (G-HYD-2).
 pub(crate) const FASTEST: f64 = 0.3;
+/// The shortest step the search for a steady state tries before it gives up, s.
+const SHORTEST: f64 = 1e-3;
 
 /// Pressures (Pa) and flows (kg/s) everywhere at one instant.
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +216,9 @@ pub(crate) struct Solver<'a> {
     net: &'a Network,
     cells: Vec<Cells>,
     scale: Scale,
+    /// A network with a pressure below this has run down, Pa: the pressure of the air, or half the lowest pressure the
+    /// document names where that is less.
+    dry: f64,
 }
 
 /// One evaluation of every equation at a trial state.
@@ -238,15 +243,20 @@ impl<'a> Solver<'a> {
             Device::Regulator { outlet, .. } => Some(outlet),
             Device::Valve { .. } => None,
         });
-        let pressure = held.chain(set).fold(0.0, f64::max);
+        let named: Vec<f64> = held.chain(set).collect();
+        let pressure = named.iter().copied().fold(0.0, f64::max);
+        let kept = net.links.iter().filter_map(|l| if let Device::Station(s) = l.device { s.inlet } else { None });
+        let least = named.into_iter().chain(kept).chain(net.places.iter().filter_map(|p| p.floor)).fold(f64::MAX, f64::min);
         let moved: f64 = net.places.iter().map(|p| if let Boundary::Flow(q) = p.boundary { q.abs() } else { 0.0 }).sum();
-        // With no demand anywhere, the flow a pipe would carry on a tenth of the pressure sets the size of a small flow.
+        // Held pressures can drive far more gas than anyone takes. So a small flow is never judged on less than a tenth of what
+        // a pipe would carry on a tenth of the pressure: a finer share than that is below what the arithmetic can hold.
         let drawn = net.pipes.iter().map(|p| {
             let rho = net.gas.density(pressure).0;
             area(p) * (0.1 * pressure * rho * p.bore / (0.01 * p.length)).sqrt()
         });
-        let flow = if moved > 0.0 { moved } else { drawn.fold(0.0, f64::max) };
-        Solver { net, cells: net.pipes.iter().map(|p| Cells::of(net, p)).collect(), scale: Scale { pressure, flow } }
+        let flow = moved.max(0.1 * drawn.fold(0.0, f64::max));
+        let cells = net.pipes.iter().map(|p| Cells::of(net, p)).collect();
+        Solver { net, cells, scale: Scale { pressure, flow }, dry: AIR.min(0.5 * least) }
     }
 
     /// Everything at one pressure and nearly at rest: where the search for a steady state starts.
@@ -412,10 +422,21 @@ impl<'a> Solver<'a> {
             a[row * size + row] += law.slope[2] * sm;
             b[row] = -law.value;
         }
-        linear::solve(&mut a, &mut b).map_err(|at| {
-            let name = if at < places { &net.places[at].name } else { &net.links[at - places].name };
-            Refused::NoSolution(vec![Gap { at: name.clone(), off: 1.0 }])
-        })?;
+        if let Err(at) = linear::solve(&mut a, &mut b) {
+            return Err(if a[at * size + at] != 0.0 {
+                Refused::NoSolution(self.worst(gaps))
+            } else if at < places {
+                Refused::Undecided(format!(
+                    "the solver can't find the pressure at {}: every link there is shut, and no open pipe ties it to a held pressure",
+                    net.places[at].name
+                ))
+            } else {
+                Refused::Undecided(format!(
+                    "the solver can't tell how gas divides between {} and the links beside it. Draw links that share a job as one",
+                    net.links[at - places].name
+                ))
+            });
+        }
         let pressure: Vec<f64> = b[..places].iter().map(|v| v * sp).collect();
         let (mut inside, mut flow) = (Vec::with_capacity(net.pipes.len()), Vec::with_capacity(net.pipes.len()));
         for (pipe, (cells, joins, _)) in net.pipes.iter().zip(&folds) {
@@ -592,10 +613,11 @@ impl<'a> Solver<'a> {
                         seconds *= 2.0;
                     }
                 }
-                Err(_) if seconds > 1.0 => seconds *= 0.25,
-                Err(_) => return Err(self.drained(&now)),
+                Err(_) if seconds > SHORTEST => seconds *= 0.25,
+                // Only a pressure that ran down shows that no flow is possible. This shows that none was found.
+                Err(why) => return Err(why),
             }
-            if self.lowest(&now).1 < 0.02 * self.scale.pressure {
+            if self.lowest(&now).1 < self.dry {
                 return Err(self.drained(&now));
             }
         }
@@ -612,7 +634,7 @@ impl<'a> Solver<'a> {
     fn drained(&self, now: &State) -> Refused {
         let (v, p) = self.lowest(now);
         let place = &self.net.places[v];
-        let wants = place.floor.unwrap_or(0.02 * self.scale.pressure);
+        let wants = place.floor.unwrap_or(self.dry);
         Refused::Infeasible(vec![Binding { at: place.name.clone(), limit: "pressure".into(), wants, gets: p }])
     }
 

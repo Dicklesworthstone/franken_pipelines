@@ -7,8 +7,8 @@
 
 use crate::Refused;
 use crate::model::num;
-use crate::network::{Boundary, MOST_CELLS, Network};
-use crate::run::{Day, Event, Plan, day};
+use crate::network::{MOST_CELLS, Network};
+use crate::run::{Day, Event, Plan, customers, day};
 use crate::solve::{STILL, Solver};
 use fpline_core::numeric::CanonicalF64;
 
@@ -165,12 +165,6 @@ fn finer(net: &Network, times: u32) -> Network {
     net
 }
 
-/// Everyone who takes gas at the start or at the end.
-fn customers(start: &Network, end: &Network) -> Vec<usize> {
-    let takes = |net: &Network, i: usize| matches!(net.places[i].boundary, Boundary::Flow(q) if q > 0.0);
-    (0..start.places.len()).filter(|i| takes(start, *i) || takes(end, *i)).collect()
-}
-
 /// Tries every way of working out `events` on `net`, `own` among them, and picks the cheapest that keeps to `allowed`.
 pub(crate) fn choose(net: &Network, events: &[Event], own: Plan, allowed: Off) -> Result<Choice, Refused> {
     net.check()?;
@@ -190,7 +184,7 @@ pub(crate) fn choose(net: &Network, events: &[Event], own: Plan, allowed: Off) -
         )));
     }
     let truth = day(&finer(net, FINER), None, events, plan)?;
-    let who = customers(net, &truth.network);
+    let who = customers(net, events);
     let (seen, taken) = (Seen::of(&truth, &who), truth.receipt.iterations);
     let half = day(&finer(net, FINER / 2), None, events, Plan { step: 2.0 * plan.step, event_step: 2.0 * plan.event_step, ..plan })?;
     let slack = Seen::of(&half, &who).off(&seen);

@@ -221,6 +221,25 @@ fn a_new_operating_limit_changes_no_physics() {
     assert!(a.excursions.len() == 1 && b.excursions.is_empty());
 }
 
+/// The time above a limit runs from the moment the limit bites to the moment it lifts, and not between the solver's steps.
+#[test]
+fn time_above_a_limit_starts_and_ends_on_the_event_that_makes_it() {
+    let mut net = trip_line(4);
+    net.places[3].limit = Some(7.0e6);
+    let limit = |at, pressure| Event { at, change: Change::Limit { place: 3, pressure } };
+    let plan = Plan { length: 7_200.0, ..Plan::default() };
+    let d = day(&net, None, &[limit(2_000.0, 5.0e6), limit(4_100.0, 6.5e6)], plan).unwrap();
+    assert_eq!(d.excursions.len(), 1, "{:?}", d.excursions);
+    let e = &d.excursions[0];
+    assert_eq!((e.start, e.end, e.cause.as_str()), (2_000.0, Some(4_100.0), "a new limit at P003"));
+    // A place that is above its limit before anything happens has been so from the start.
+    net.places[3].limit = Some(5.0e6);
+    let d = day(&net, None, &[], plan).unwrap();
+    assert_eq!(d.excursions.len(), 1, "{:?}", d.excursions);
+    let e = &d.excursions[0];
+    assert_eq!((e.start, e.end, e.cause.as_str()), (0.0, None, "the starting state"));
+}
+
 #[test]
 fn a_station_eases_off_when_its_inlet_reaches_the_floor() {
     let mut net = one_pipe(0.0, 4);
@@ -294,6 +313,71 @@ fn still_gas_on_a_slope_carries_its_own_weight() {
     let want = (0..100_000).fold(7.0e6, |p, _| p - METHANE.density(p).0 * crate::GRAVITY * 0.01);
     assert!((s.pressure[1] - want).abs() < 2.0, "{} against {want}", s.pressure[1]);
     assert!(s.supply[0].abs() < 1e-6);
+}
+
+/// Two stations side by side at one setpoint share the gas in a way nothing here decides. That is the solver's limit, so it
+/// may not come out as a flow no pipeline could carry, nor as a capacity.
+#[test]
+fn links_side_by_side_are_refused_for_what_the_solver_cannot_do() {
+    let mut twins = trip_line(4);
+    twins.links.push(Link { name: "second".into(), ..twins.links[0].clone() });
+    twins.check().unwrap();
+    for why in [Solver::new(&twins).steady(None).unwrap_err(), crate::capacity::most(&twins, 3).unwrap_err(), day(&twins, None, &[], Plan::default()).unwrap_err()] {
+        assert_eq!(why.code(), Some(130), "{why}");
+        assert!(matches!(&why, Refused::Undecided(says) if says.contains("between second and the links beside it")), "{why}");
+    }
+    // One on its own settles, and so does one beside a shut valve.
+    twins.links[1].device = Device::Valve { open: false, loss: 0.0 };
+    let (beside, alone) = (steady(&twins).pressure[3], steady(&trip_line(4)).pressure[3]);
+    assert!((beside - alone).abs() < 1e-2, "{beside} against {alone}");
+}
+
+/// A town takes 0.3 kg/s behind a regulator set just above the pressure of the air, far below the line that feeds it.
+#[test]
+fn a_regulator_far_below_the_line_that_feeds_it_settles() {
+    let mut net = trip_line(4);
+    net.pipes = vec![pipe("feed", 0, 1, 20e3, 0.3, 4), pipe("street", 2, 3, 1e3, 0.3, 2)];
+    net.links = vec![Link { name: "gate".into(), from: 1, to: 2, device: Device::Regulator { outlet: 1.05e5, stuck: false } }];
+    net.places[3].boundary = Boundary::Flow(0.3);
+    net.places[3].floor = Some(1.02e5);
+    let s = steady(&net);
+    assert!((s.pressure[2] - 1.05e5).abs() < 1e-3 && s.pressure[3] > 1.04e5 && s.pressure[3] < 1.05e5, "{:?}", s.pressure);
+    assert!((s.supply[0] - 0.3).abs() < 1e-9);
+    // Thirty times the gas is more than the street can bring, and the refusal says so of a pressure that did fall short.
+    net.places[3].boundary = Boundary::Flow(9.0);
+    let why = Solver::new(&net).steady(None).unwrap_err();
+    assert!(matches!(&why, Refused::Infeasible(all) if all[0].at == "P003" && all[0].wants == 1.02e5 && all[0].gets < 0.5 * 1.05e5), "{why}");
+}
+
+/// Two held pressures drive 217 kg/s past a farm that takes next to nothing. How little it takes may not stop the solver.
+#[test]
+fn a_tiny_tap_on_a_line_between_two_held_pressures_settles() {
+    let mut net = one_pipe(0.0, 8);
+    net.places.push(Place { boundary: Boundary::Pressure(6.0e6), ..Place::junction("far") });
+    net.pipes = vec![pipe("near", 0, 1, 40e3, 0.8763, 8), pipe("on", 1, 2, 40e3, 0.8763, 8)];
+    let still = steady(&net);
+    assert!((still.supply[0] - 217.343).abs() < 1e-2, "{}", still.supply[0]);
+    for tap in [1.0, 1e-2, 1e-3, 1e-4, 1e-6] {
+        net.places[1].boundary = Boundary::Flow(tap);
+        let s = steady(&net);
+        assert!((s.supply[0] + s.supply[2] - tap).abs() < 1e-8, "{tap}: {} in and {} out", s.supply[0], s.supply[2]);
+        assert!((s.supply[0] - still.supply[0] - 0.5 * tap).abs() < 1e-3 * tap + 1e-7, "{tap}: {}", s.supply[0]);
+    }
+}
+
+/// However much too much is asked, the refusal is that the flow can't be had, and names a pressure that did run down.
+#[test]
+fn too_much_by_any_factor_runs_the_network_down() {
+    for net in [one_pipe(200.0, 8), trip_line(4)] {
+        let last = net.places.len() - 1;
+        for times in [2.0, 8.0, 30.0, 60.0, 150.0] {
+            let mut net = net.clone();
+            let Boundary::Flow(q) = net.places[last].boundary else { panic!("the far end takes gas") };
+            net.places[last].boundary = Boundary::Flow(q * times);
+            let why = Solver::new(&net).steady(None).unwrap_err();
+            assert!(matches!(&why, Refused::Infeasible(all) if all[0].at == net.places[last].name && all[0].gets < all[0].wants), "{times} times: {why}");
+        }
+    }
 }
 
 #[test]

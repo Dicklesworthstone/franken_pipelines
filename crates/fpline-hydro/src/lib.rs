@@ -37,6 +37,8 @@ pub use unsure::DailyChange;
 pub const EVIDENCE: &str = "ModelledUncalibrated";
 /// Standard gravity, m/s².
 pub(crate) const GRAVITY: f64 = 9.806_65;
+/// The standard atmosphere, Pa. Every pressure here counts from a vacuum.
+pub(crate) const AIR: f64 = 101_325.0;
 
 /// Something that keeps a boundary from being met, named so that a caller can act on it.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +66,8 @@ pub enum Refused {
     Model(String),
     /// Newton's method did not settle. The elements that are furthest off, worst first.
     NoSolution(Vec<Gap>),
+    /// The equations as they stand leave one element's flow or pressure open, so Newton's method has no next step.
+    Undecided(String),
     /// No steady state meets the boundary conditions.
     Infeasible(Vec<Binding>),
     /// The answer lies outside the range where these equations hold.
@@ -84,7 +88,7 @@ impl Refused {
     pub fn code(&self) -> Option<u16> {
         match self {
             Self::Model(_) => None,
-            Self::NoSolution(_) => Some(130),
+            Self::NoSolution(_) | Self::Undecided(_) => Some(130),
             Self::Infeasible(_) => Some(131),
             Self::OutsideValidity(_) => Some(132),
             Self::StepTooLong(_) => Some(133),
@@ -98,7 +102,7 @@ impl Refused {
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Model(why) | Self::OutsideValidity(why) | Self::StepTooLong(why) | Self::Unvalidated(why) => f.write_str(why),
+            Self::Model(why) | Self::Undecided(why) | Self::OutsideValidity(why) | Self::StepTooLong(why) | Self::Unvalidated(why) => f.write_str(why),
             Self::NoSolution(worst) => {
                 f.write_str("the solver did not settle")?;
                 worst.iter().try_for_each(|g| write!(f, "; {} is off by {:.1e}", g.at, g.off))

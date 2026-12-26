@@ -145,6 +145,13 @@ impl Day {
     }
 }
 
+/// Everyone who takes gas at some time in the run, or has a pressure to keep. One who is cut off during it still counts.
+pub(crate) fn customers(net: &Network, events: &[Event]) -> Vec<usize> {
+    let begins = |i: usize| events.iter().any(|e| matches!(e.change, Change::Demand { place, flow } if place == i && flow > 0.0));
+    let takes = |i: usize| matches!(net.places[i].boundary, Boundary::Flow(q) if q > 0.0) || begins(i);
+    (0..net.places.len()).filter(|i| net.places[*i].floor.is_some() || takes(*i)).collect()
+}
+
 fn unknown(what: &str) -> Refused {
     Refused::Model(format!("an event names {what} this network doesn't have"))
 }
@@ -292,12 +299,17 @@ pub(crate) fn day(net: &Network, start: Option<&State>, events: &[Event], plan: 
     let first = state.clone();
     let mut moments = vec![moment(&Solver::new(net), 0.0, &state)];
     let mut excursions: Vec<Excursion> = Vec::new();
+    watch(net, &moments[0], "the starting state", &mut excursions);
     let mut energy = vec![Exact::default(); net.links.len()];
     let (mut at, mut next, mut cause, mut stride) = (0.0, 0, "the starting state".to_owned(), plan.step);
     while at < plan.length {
         let mut switched = false;
         while next < events.len() && events[next].at <= at {
             cause = apply(&mut now, events[next].change)?;
+            // A new limit holds from this moment, not from the end of the step that follows.
+            if let Some(m) = moments.last() {
+                watch(&now, m, &cause, &mut excursions);
+            }
             if let Change::ReliefFails { place } = events[next].change {
                 for e in excursions.iter_mut().filter(|e| e.end.is_none() && e.place == now.places[place].name) {
                     e.response.push("relief valve failed".into());
@@ -322,7 +334,7 @@ pub(crate) fn day(net: &Network, start: Option<&State>, events: &[Event], plan: 
         let (reached, work) = loop {
             match solver.settle(Some(Step { old: &state, seconds, theta: plan.theta }), &state) {
                 Ok(done) => break done,
-                Err(why @ (Refused::NoSolution(_) | Refused::Chatter { .. })) => {
+                Err(why @ (Refused::NoSolution(_) | Refused::Undecided(_) | Refused::Chatter { .. })) => {
                     if halvings == MOST_HALVINGS {
                         return Err(why);
                     }

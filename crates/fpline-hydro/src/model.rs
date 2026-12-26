@@ -25,7 +25,7 @@ use crate::moc::{Line, Window};
 use crate::network::{Boundary, Device, Link, Network, Pipe, Place, Relief, Station};
 use crate::run::{Change, Plan, day};
 use crate::solve::{Mode, Solver, State};
-use crate::{Binding, Refused, capacity, choice, run, unsure};
+use crate::{AIR, Binding, Refused, capacity, choice, run, unsure};
 use fpline_core::numeric::CanonicalF64;
 use std::collections::BTreeMap;
 
@@ -318,8 +318,8 @@ impl Model {
         let d = day(&self.net, None, &events, self.plan)?;
         let r = &d.receipt;
         let short = d.short();
-        let low = |(i, p): (usize, &Place)| -> Result<Low, Refused> {
-            let (pressure, at) = d.lowest(i);
+        let low = |i: usize| -> Result<Low, Refused> {
+            let (p, (pressure, at)) = (&self.net.places[i], d.lowest(i));
             let below = p.floor.and_then(|floor| d.moments.iter().find(|m| m.pressure[i] < floor * (1.0 - 1e-9)).map(|m| m.at / HOUR));
             Ok(Low {
                 place: p.name.clone(),
@@ -346,7 +346,6 @@ impl Model {
             let burnt = s.machine.burns.map(|(rate, higher)| num(fuel(joules / HOUR, 1.0, rate, higher).1)).transpose();
             Some(num(*joules).and_then(|work_j| Ok(StationDay { name: l.name.clone(), work_j, fuel_dth: burnt? })))
         };
-        let customer = |(_, p): &(usize, &Place)| matches!(p.boundary, Boundary::Flow(q) if q > 0.0);
         let through = |(i, p): (usize, &Place)| -> Result<(String, Vec<CanonicalF64>), Refused> {
             Ok((p.name.clone(), d.moments.iter().map(|m| num(m.pressure[i])).collect::<Result<_, _>>()?))
         };
@@ -357,7 +356,7 @@ impl Model {
             swing_kg: num(d.swing())?,
             linepack_kg: d.moments.iter().map(|m| Ok((num(m.at / HOUR)?, num(m.linepack)?))).collect::<Result<_, Refused>>()?,
             pressures_pa: d.network.places.iter().enumerate().map(through).collect::<Result<_, _>>()?,
-            lows: d.network.places.iter().enumerate().filter(customer).map(low).collect::<Result<_, _>>()?,
+            lows: run::customers(&self.net, &events).into_iter().map(low).collect::<Result<_, _>>()?,
             all_met: short.is_empty(),
             stations: d.network.links.iter().zip(&d.energy).filter_map(work).collect::<Result<_, _>>()?,
             excursions: d.excursions.iter().map(excursion).collect::<Result<_, _>>()?,
@@ -646,7 +645,6 @@ impl Surge {
     /// can pass any peak found here.
     pub fn check(&self) -> Result<SurgeReport, Refused> {
         const CELLS: u32 = 200;
-        const AIR: f64 = 101_325.0;
         let line = &self.line;
         let echo = 2.0 * line.length / line.wave;
         // The pressure peaks while the valve closes or within the next echo.

@@ -73,6 +73,19 @@ fn an_added_event_lands_in_its_place_and_the_rest_stands() {
     assert!(matches!(late.day(), Err(Refused::Model(_))));
 }
 
+/// Whoever took gas at any time in the day is in its report, with the shortfall they had before they were cut off.
+#[test]
+fn a_customer_cut_off_during_the_day_is_still_in_its_report() {
+    let mut model = Model::read(TRIP).unwrap();
+    for event in ["at 1 take outlet 5", "at 2 take outlet 0", "at 5 take city 0"] {
+        model.add(event).unwrap();
+    }
+    let d = model.day().unwrap();
+    assert_eq!(d.lows.iter().map(|l| l.place.as_str()).collect::<Vec<_>>(), ["outlet", "city"]);
+    let below = d.lows[1].below_from_hour.expect("the city fell short before it was cut off").get();
+    assert!(!d.all_met && (3.0..4.0).contains(&below), "{below}");
+}
+
 #[test]
 fn a_steady_state_below_a_customers_floor_names_the_customer() {
     let text = TRIP.replace("floor_pa=5.0e6", "floor_pa=6.0e6");

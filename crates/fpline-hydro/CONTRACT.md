@@ -47,8 +47,9 @@ and the worst gain or loss of gas in any step.
 
 The plan's §7.6 defines each code. This crate answers with:
 
-- Newton's method did not settle (`FPLINE-REF-130`);
-- no steady flow meets the conditions, or a customer falls below their floor; the places are named (`FPLINE-REF-131`);
+- Newton's method did not settle, or links side by side leave open how the gas divides between them (`FPLINE-REF-130`);
+- no steady flow meets the conditions, because a pressure ran down below that of the air or below half the lowest pressure
+  the document names, or a customer falls below their floor; the places are named (`FPLINE-REF-131`);
 - gas faster than 0.3 of the speed of sound, or a Reynolds number above 1e8 (`FPLINE-REF-132`);
 - a step within a day above 30 minutes, or a wave that crosses more than one cell in a step (`FPLINE-REF-133`);
 - a station that keeps switching between two limits within one step (`FPLINE-REF-134`);
@@ -91,7 +92,8 @@ tests in `src/tests/` compare against them. The wave check is Joukowsky's ρ·a�
 ## Known gaps
 
 - Temperature along the pipe, gas composition and quality tracking.
-- Compressor maps with surge, choke and speed limits (refusal 135), and units run in parallel or in series.
+- Compressor maps with surge, choke and speed limits (refusal 135), and units run in parallel or in series. Links side by side
+  that hold the same pressure are refused (130); draw them as one.
 - The compiled route graph of `alignment` as the only way in (INV-HYD-06). Documents are written by hand for now.
 - `Model::daily_change` gives the range that unsure inputs put on a day's change in stored gas. It leaves out what the
   model gets wrong, and it has no second equation of state (GERG-2008 or DETAIL) to give §13.9's `eos_model_gap`.
