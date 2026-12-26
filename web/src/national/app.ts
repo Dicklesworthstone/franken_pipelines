@@ -471,7 +471,7 @@ async function start() {
     const s = year!.stores[storeOn]!, net = month < 0 ? 0 : s.net[month]!, state = esc(facts.states[s.state]!), share = month < 0 ? undefined : full(year!, s.state, month);
     const [lon, lat] = lonlat(s.x, s.y);
     const rows: [string, string, string][] = [["Holds when full", s.holds < 1000 ? `${fmt(s.holds)} million cubic feet` : `${fmt(s.holds / 1000, s.holds < 20_000 ? 1 : 0)} billion cubic feet`, tag("reported", "Reported")]];
-    if (month >= 0) rows.push([`${net < 0 ? "Takes in" : "Gives back"} in ${MONTHS[month]}`, Math.abs(net) < 0.5 ? "Next to nothing" : gasFlow(net * MMCFD), tag("modelled", "Worked out")]);
+    if (month >= 0) rows.push([`${net < 0 ? "Takes in during" : "Gives back in"} ${MONTHS[month]}`, Math.abs(net) < 0.5 ? "Next to nothing" : gasFlow(net * MMCFD), tag("modelled", "Worked out")]);
     if (share !== undefined) rows.push([`${state}’s stores at the end of ${MONTHS[month]}`, `${fmt(share * 100)}% full`, tag("reported", "Reported")]);
     if (s.feet) rows.push(["How deep", `${s.feet[0] === s.feet[1] ? "" : `${fmt(s.feet[0])} to `}${fmt(s.feet[1])} feet`, tag("reported", "Reported")]);
     if (s.since) rows.push(["In use since", String(s.since), tag("reported", "Reported")]);

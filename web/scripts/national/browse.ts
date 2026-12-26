@@ -242,6 +242,21 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await shot("7-slam");
     await page.click('[data-do="slam"]');
     need("the valve opens again", !/Rise at the valve/.test(await text("side")));
+
+    // Leidy in Pennsylvania, one of the country's largest gas stores.
+    await page.goto(`${server.url.href}map/#at=-77.858,41.448,60`);
+    await page.reload();
+    await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
+    await page.waitForSelector('[data-slot="year"]:not([hidden])', { timeout: 20_000 });
+    for (const [m, reads] of [[6, /Takes in during July\s+[\d.]+ million/], [0, /Gives back in January\s+[\d.]+ million/]] as const) {
+      if (await page.locator('[data-slot="side"]').isVisible()) await page.click('[data-slot="side"] [data-do="close"]');
+      await page.click(`[data-month="${m}"]`);
+      need(`month ${m + 1} is solved beside the store`, await dated(m));
+      await page.locator(".nat-map").click();
+      const store = await text("side");
+      need(`the store at Leidy reads ${store.replace(/\s+/g, " ").slice(0, 300)}`, /Underground store\s+Leidy/.test(store) && reads.test(store) && /Pennsylvania’s stores at the end of \w+\s+\d+% full/.test(store));
+    }
+    await shot("8-store");
     console.log(`${name}: ${failed.length ? "FAILED" : "passed"}, solved in ${solved} ms, ${held}% delivered after two hours shut, 3D open in ${opened} ms at ${rate.toFixed(0)} frames a second, a rise of ${rise} psi on an oil line`);
   } catch (e) {
     failed.push(told(e));
