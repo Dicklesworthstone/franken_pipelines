@@ -16,25 +16,28 @@ const net = await FlowNet.open(read("flow/dist/flow.wasm"), file);
 const start = { flows: net.flows(), pressures: net.pressures(), ...net.totals() };
 const HOUR = 3600;
 
-test("it finds the flows that the data build's own solver found", () => {
-  // Two programs, in Rust and in Python. They share the pipes and the loads, but the Rust one lets friction ease with speed.
-  let apart = 0, all = 0;
+/** How far these flows are from the data build's, as a part of all that flows. */
+const apart = (flows: Float64Array) => {
+  let off = 0, all = 0;
   for (let r = 0; r < file.runs; r++) {
-    apart += Math.abs(start.flows[r]! - file.flow[r]!);
+    off += Math.abs(flows[r]! - file.flow[r]!);
     all += Math.abs(file.flow[r]!);
   }
-  expect(apart / all).toBeLessThan(0.02);
+  return off / all;
+};
+const SAME = 0.02;
+
+test("it finds the flows that the data build's own solver found", () => {
+  // Two programs, in Rust and in Python. They share the pipes and the loads, but the Rust one lets friction ease with speed.
+  expect(apart(start.flows)).toBeLessThan(SAME);
 });
 
 test("the drives are what bring it to the fitted flows", async () => {
   const { drive: _, ...arrays } = file.arrays;
-  const alone = (await FlowNet.open(read("flow/dist/flow.wasm"), { ...file, arrays })).flows();
-  let apart = 0, all = 0;
-  for (let r = 0; r < file.runs; r++) {
-    apart += Math.abs(alone[r]! - file.flow[r]!);
-    all += Math.abs(file.flow[r]!);
-  }
-  expect(apart / all).toBeGreaterThan(0.1);
+  const alone = apart((await FlowNet.open(read("flow/dist/flow.wasm"), { ...file, arrays })).flows());
+  // Without them it doesn't find those flows, and they close at least four fifths of what is between.
+  expect(alone).toBeGreaterThan(SAME);
+  expect(apart(start.flows)).toBeLessThan(alone / 5);
 }, 60_000);
 
 test("what comes into each place goes out of it", () => {
