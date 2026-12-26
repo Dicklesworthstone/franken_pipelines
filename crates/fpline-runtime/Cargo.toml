@@ -11,8 +11,9 @@ description = "Admitted M0 Trench structured-concurrency runtime on asupersync =
 m0 = []
 
 [dependencies]
-# FD-AS-00: single pinned asupersync runtime identity (D-27, INT-AS-001).
-asupersync = { version = "=0.7.0", default-features = false }
+# FD-AS-00: single pinned asupersync runtime identity (D-27, INT-AS-001): a git revision of main, owner decision
+# 2026-12-25 (BD-950). lab, supervision and net are behind full-runtime and native-runtime on main.
+asupersync = { git = "https://github.com/Dicklesworthstone/asupersync", rev = "08e299202edeef4cbe4b8baf70116d265b4b0825", default-features = false, features = ["full-runtime", "native-runtime"] }
 fpline-core = { path = "../fpline-core" }
 
 [lints]
