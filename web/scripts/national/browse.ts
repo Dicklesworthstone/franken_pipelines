@@ -327,24 +327,50 @@ async function corners(browser: Browser, name: string) {
       await page.waitForSelector(".nat-stand", { state: "detached" });
       return { foot, digs };
     };
+    // The page waits eight seconds for the USGS to draw the water, and some days that isn't enough. So its real pictures are
+    // fetched on a first look, with a minute to come, and the page is then given those: it is the page that is tested here.
+    const pictures = new Map<string, Promise<Buffer | undefined>>(), tries = new Map<string, number>();
+    let water: "given" | "at the second ask" | "never" = "given";
+    const picture = (url: string) => {
+      if (!pictures.has(url)) pictures.set(url, page.request.get(url, { timeout: 60_000 }).then((r) => (r.ok() ? r.body() : undefined)).catch(() => undefined));
+      return pictures.get(url)!;
+    };
+    await page.route("**/hydro.nationalmap.gov/**", async (route) => {
+      const url = route.request().url(), times = (tries.get(url) ?? 0) + 1;
+      tries.set(url, times);
+      if (water === "never") return route.abort();
+      // Of the first requests one fails and the next is never answered.
+      if (water === "at the second ask" && times === 1) return [...tries.keys()].indexOf(url) % 2 ? undefined : route.abort();
+      const body = await picture(url);
+      // By now the page may have given up on it.
+      await (body ? route.fulfill({ body, contentType: "image/png", headers: { "access-control-allow-origin": "*" } }) : route.abort()).catch(() => undefined);
+    });
+    const look = async (at: string) => {
+      water = "given";
+      // Where the dig moves, the page asks for more, but only once the first have come in time. So it looks until nothing new is asked for.
+      for (let had = -1; had !== pictures.size; ) {
+        had = pictures.size;
+        await stand(at);
+        await page.waitForSelector(".nat-stand [data-view=hill]", { timeout: 60_000 });
+        await Promise.all(pictures.values());
+      }
+      const came = await Promise.all(pictures.values());
+      if (!came.length || came.includes(undefined)) failed.push(`the USGS did not draw the water at ${at} in a minute, so what the page makes of it was not checked`);
+      tries.clear();
+    };
+    await look("-93.1996,28.9129,60");
     const sea = await wet("-93.1996,28.9129,60", "sea");
     if (!/No aerial photograph covers this place/.test(sea.foot)) failed.push("the view does not say that no aerial photograph shows the open sea");
     if (!/on the bottom, under open water/.test(sea.foot) || sea.digs) failed.push(`a line under the open sea is shown with a trench: ${sea.foot.slice(-200)}`);
-    // The first time each picture of the water is asked for, one fails and the next is never answered. On the second visit all fail.
-    const waters = new Set<string>();
-    let dry = false;
-    await page.route("**/hydro.nationalmap.gov/**", async (route) => {
-      const url = route.request().url(), fresh = !waters.has(url);
-      waters.add(url);
-      if (dry || (fresh && waters.size % 2)) await route.abort();
-      else if (!fresh) await route.continue();
-    });
+    await look("-90.0927,35.0987,60");
+    water = "at the second ask";
     const river = await wet("-90.0927,35.0987,60", "river");
-    dry = true;
+    if (tries.size < 2 || [...tries.values()].some((times) => times < 2)) failed.push(`pictures of the water that failed were asked for ${[...tries.values()].join(" and ")} times`);
+    water = "never";
     const unknown = await wet("-90.0927,35.0987,60", "unknown");
-    dry = false;
+    await page.unroute("**/hydro.nationalmap.gov/**");
     if (!/The shores didn’t come this time/.test(unknown.foot) || /and shores from/.test(unknown.foot)) failed.push(`the view does not say that the shores are missing: ${unknown.foot.slice(-500)}`);
-    if (/shores didn’t come/.test(river.foot) || !/and shores from/.test(river.foot)) failed.push("shores that failed once were not asked for again");
+    if (/shores didn’t come/.test(river.foot) || !/and shores from/.test(river.foot)) failed.push(`shores that came at the second ask are not shown: ${river.foot.slice(-300)}`);
     if (/No aerial photograph/.test(river.foot)) failed.push("the view says that Memphis has no aerial photograph");
     if (!/nearest dry ground on it, \d+ feet along/.test(river.foot) || !river.digs) failed.push(`a dig under a river did not move to its bank: ${river.foot.slice(-400, -200)}`);
     await come();
