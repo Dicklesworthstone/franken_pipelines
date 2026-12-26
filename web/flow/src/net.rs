@@ -1044,9 +1044,9 @@ mod tests {
         let net = Net::new(gas, vec![Run::pipe(&gas, 0, 1, 1e5, 0.8, 1.0)], vec![0.0; 2], put.to_vec(), vec![false; 2]).unwrap();
         let accounted = |q: f64| net.accounted(&[q], &put, 100.0);
         assert_eq!(accounted(100.0), Ok(0.0));
-        // One part in 20,000 is within the limit, and one in 5,000 is not.
-        assert!(accounted(99.995).is_ok());
-        assert!(accounted(99.98).is_err());
+        // A hundredth inside the limit and a hundredth past it, so that neither a looser nor a tighter one passes.
+        assert!(accounted(100.0 - 0.0099).is_ok());
+        assert!(accounted(100.0 - 0.0101).is_err());
         assert!(accounted(f64::NAN).is_err());
     }
 }
