@@ -59,7 +59,7 @@ python3 -B scripts/national/canada.py TWIN                   # rebuild data/nati
 python3 -B scripts/national/sites.py TWIN SOURCES            # rebuild data/national/sites.json.gz, the plants on the map
 python3 -B scripts/national/tanks.py SOURCES                 # then rebuild data/openstreetmap/tanks.bin.gz, which counts tanks by plant
 python3 -B scripts/national/overhead.py                      # then cut the ground for any plant abroad that has none, needs Pillow
-python3 -B scripts/national/photos.py                        # which photographs the USGS has, if its coverage changes: data/national/photos.json
+python3 -B scripts/national/photos.py SOURCES                # which photographs the USGS has, if its coverage changes: data/national/photos.json
 python3 -B scripts/national/check.py TWIN SOURCES 2025 2024  # score the flows
 python3 -B -m unittest discover -s scripts/national          # test the build. With NATIONAL_TWIN and NATIONAL_SOURCES set, also hold the plants to their sources
 bun scripts/national/browse.ts [FOLDER]                      # use the built page in Chrome, Safari and Firefox, and keep pictures

@@ -66,6 +66,10 @@ test("no photograph is asked for where the USGS has none", () => {
   expect(zooms(-149.9, 61.2)).toEqual([true, false, true, true, true]); // Anchorage
   expect(zooms(-99.28, 20.05).slice(3)).toEqual([false, false]); // Tula
   expect(zooms(-113.37, 53.55).slice(3)).toEqual([false, false]); // Edmonton
+  // Close by the edge of what it has: Empress and Kitimat in Canada, and Laredo with a place forty miles over the river.
+  expect(zooms(-128.68, 54.02).slice(3)).toEqual([false, false]);
+  expect([at(16, -99.5, 27.52), at(16, -99.8, 26.9)]).toEqual([true, false]);
+  expect([at(12, -110, 50.95), at(13, -110, 50.95)]).toEqual([true, false]);
   expect(zooms(2.35, 48.86)).toEqual([true, false, false, false, false]); // Paris
   expect(photographed(14, -1, 5000)).toBe(false);
 });

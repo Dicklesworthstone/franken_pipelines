@@ -64,7 +64,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
   const come = downloads(page);
   page.on("pageerror", (e) => failed.push(`page error: ${e.message}`));
   page.on("console", (m) => {
-    if (m.type() === "error") failed.push(`console: ${m.text().slice(0, 200)}`);
+    if (m.type() === "error") failed.push(`console: ${m.text().slice(0, 200)} ${m.location().url.slice(0, 200)}`);
   });
   const need = (what: string, ok: boolean) => {
     if (!ok) failed.push(what);
