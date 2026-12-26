@@ -535,7 +535,7 @@ test("Canada's points: in Canada or on its border, and a border flow agrees with
 test("gas runs east out of the Rockies on Rockies Express, and out of the Permian", () => {
   // Gas once came in beyond the Cheyenne hub, which left this line empty there, and none of Texas's came in out west.
   const BCF = 28316846.592 / 86400;
-  const lon = (k: number) => lonlat(net.points[k * 2]! * net.unit, net.points[k * 2 + 1]! * net.unit)[0];
+  const lon = (k: number) => lonlat(net.points[k * 2]!, net.points[k * 2 + 1]!)[0];
   const eastward = (west: number, east: number) => {
     let sum = 0, all = 0;
     for (let i = 0; i < net.gas; i++) {
@@ -545,6 +545,8 @@ test("gas runs east out of the Rockies on Rockies Express, and out of the Permia
       sum += now.flow[i]! * (b - a);
       all += Math.abs(b - a);
     }
+    // Most of the stretch is really there to be read.
+    expect(all).toBeGreaterThan((east - west) * 0.7);
     return sum / all / BCF;
   };
   // From the hub to Peetz, on to the Nebraska line, and across Nebraska. Billion cubic feet a day.
