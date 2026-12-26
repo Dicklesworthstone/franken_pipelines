@@ -85,14 +85,23 @@
 .nat-side .nat-at { margin-top: 0.7rem; color: var(--faint); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 .nat-tip { position: absolute; left: 0; top: 0; max-width: 15.5rem; padding: 0.45rem 0.65rem; border-radius: 9px; background: rgb(4 11 13 / 0.94); border: 1px solid var(--line-2); font-size: 0.8125rem; line-height: 1.35; pointer-events: none; color: var(--soft); }
 .nat-tip b { display: block; color: var(--text); }
-.nat-clock { position: absolute; left: 50%; bottom: 6.6rem; translate: -50% 0; display: flex; align-items: center; gap: 1rem; padding: 0.55rem 0.7rem; }
+.nat-low { position: absolute; inset: auto 1rem 1rem; display: grid; gap: 0.6rem; pointer-events: none; }
+.nat-clock { justify-self: center; pointer-events: auto; display: flex; align-items: center; gap: 1rem; padding: 0.55rem 0.7rem; }
 .nat-clock dl { display: flex; gap: 1.2rem; }
 .nat-clock dt { color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
 .nat-clock dd { font-weight: 650; font-variant-numeric: tabular-nums; min-width: 4.4rem; }
 .nat-clock .ico { width: 1.1rem; height: 1.1rem; }
-.nat-foot { position: absolute; left: 1rem; right: 1rem; bottom: 1rem; display: flex; align-items: flex-end; gap: 0.6rem; pointer-events: none; }
+.nat-foot { position: relative; display: flex; align-items: flex-end; gap: 0.6rem; }
+/* The panel stops above the foot where the two would meet, and above the clock as well where that is as wide. */
+@media (min-width: 47.51rem) and (max-width: 82rem) {
+  .nat-clock { justify-self: start; }
+  .nat .nat-side { max-height: calc(100% - 13rem); }
+}
+@media (min-width: 47.51rem) and (max-width: 58rem) {
+  .nat:has(.nat-clock:not([hidden])) .nat-side { max-height: calc(100% - 17.6rem); }
+}
 .nat-foot > * { pointer-events: auto; }
-.nat-legend { padding: 0.6rem 0.8rem; font-size: 0.8125rem; line-height: 1.4; max-width: 24rem; }
+.nat-legend { min-width: 7rem; padding: 0.6rem 0.8rem; font-size: 0.8125rem; line-height: 1.4; max-width: 24rem; }
 .nat-legend ul { display: flex; flex-wrap: wrap; gap: 0.1rem 0.9rem; }
 .nat-legend li { display: flex; align-items: center; gap: 0.4rem; }
 .nat-legend li::before { content: ""; width: 0.9rem; height: 0.25rem; border-radius: 2px; background: var(--c); }
@@ -100,12 +109,12 @@
 .nat-ramp { height: 0.45rem; border-radius: 3px; margin: 0.35rem 0 0.15rem; width: 17rem; max-width: 100%; }
 .nat-marks { position: relative; height: 1.2rem; width: 17rem; max-width: 100%; color: var(--soft); }
 .nat-marks span { position: absolute; left: calc(var(--x) * 100%); translate: calc(var(--x) * -100%) 0; white-space: nowrap; }
-.nat-need { padding: 0.55rem 0.8rem; font-size: 0.8125rem; display: grid; gap: 0.2rem; width: 11rem; }
-.nat-need label { display: flex; justify-content: space-between; }
+.nat-need { min-width: 9rem; padding: 0.55rem 0.8rem; font-size: 0.8125rem; display: grid; gap: 0.2rem; width: 11rem; }
+.nat-need label { display: flex; justify-content: space-between; gap: 0.5rem; }
 .nat-need output { font-weight: 650; }
 .nat-need input { width: 100%; accent-color: var(--marker); }
 .nat-still .nat-need, .nat-still .nat-year { display: none; }
-.nat-year { padding: 0.5rem 0.7rem; font-size: 0.8125rem; width: 21rem; }
+.nat-year { min-width: 16rem; padding: 0.5rem 0.7rem; font-size: 0.8125rem; width: 21rem; }
 .nat-year[hidden] { display: none; }
 .nat-year > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
 .nat-year .btn { padding: 0.2rem 0.6rem; min-height: 0; font-size: 0.75rem; }
@@ -189,13 +198,14 @@
   .nat-side { left: 0.5rem; right: 0.5rem; top: auto; bottom: 0.5rem; width: auto; max-height: 46%; z-index: 3; }
   .nat-side dl { grid-template-columns: 1fr 1fr; gap: 0 1rem; }
   .nat-side dl > div { grid-template-columns: 1fr; justify-items: start; align-content: start; }
-  .nat-foot { left: 0.5rem; right: 0.5rem; bottom: 1.35rem; flex-wrap: wrap; gap: 0.4rem; }
+  .nat-low { display: contents; }
+  .nat-foot { position: absolute; left: 0.5rem; right: 0.5rem; bottom: 1.35rem; flex-wrap: wrap; gap: 0.4rem; pointer-events: none; }
   .nat-legend { order: 3; width: 100%; max-width: none; padding: 0.45rem 0.7rem; }
   .nat-need { flex: 1; }
   .nat-year { order: 2; width: 100%; }
   .nat-months i { height: 1.7rem; }
   .nat-scale { bottom: auto; top: -1.6rem; }
-  .nat-clock { bottom: auto; top: 14.8rem; width: calc(100% - 1rem); justify-content: space-between; gap: 0.5rem; }
+  .nat-clock { position: absolute; left: 0.5rem; top: 14.8rem; width: calc(100% - 1rem); justify-content: space-between; gap: 0.5rem; }
   .nat-clock dl { gap: 0.6rem; align-items: end; }
   .nat-clock dt { white-space: normal; font-size: 0.6875rem; line-height: 1.2; }
   .nat-clock .btn { flex: none; padding-inline: 0.7rem; }

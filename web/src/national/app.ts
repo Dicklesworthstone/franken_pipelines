@@ -263,7 +263,7 @@ async function start() {
       rested = power;
     }
     if (data.because === "month") {
-      el.dataset.month = String(month);
+      el.dataset.dated = String(month);
       if (touring) touring = window.setTimeout(() => (month < 11 ? to(month + 1) : tour(false)), LINGER);
     }
     if (data.because === "open") {

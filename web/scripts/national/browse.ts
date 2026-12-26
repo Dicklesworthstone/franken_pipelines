@@ -13,6 +13,12 @@ import { type Browser, type BrowserType, chromium, firefox, type Page, webkit } 
 import { serve } from "../../src/serve";
 
 const root = resolve(import.meta.dir, "../..");
+/** What went wrong, with the button it was about and what lay over it. */
+const told = (e: unknown) => {
+  if (!(e instanceof Error)) return String(e);
+  const lines = e.message.replace(/\x1b\[\d+m/g, "").split("\n");
+  return [lines[0], ...new Set(lines.filter((l) => /waiting for|intercepts/.test(l)).map((l) => l.trim()))].join(" ").slice(0, 400);
+};
 const folder = process.argv[2], only = process.env.ONLY?.split(",");
 if (folder) mkdirSync(folder, { recursive: true });
 const server = serve(join(root, "out"), 0, "127.0.0.1");
@@ -120,12 +126,31 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
       }, where);
     const squeezed = await crowded('[data-slot="side"]');
     need(`words on the map run into each other: ${squeezed}`, !squeezed);
+    // Cards that lie on one another hide each other's buttons. On a phone the panel is meant to cover the foot until it is closed.
+    const piled = () =>
+      page.evaluate((small) => {
+        const cards = [...document.querySelectorAll<HTMLElement>(".nat > .nat-card, .nat-low > .nat-card, .nat-foot > *")].filter((c) => c.getClientRects().length && !(small && c.matches(".nat-side, .nat-scale")));
+        const over = (a: DOMRect, b: DOMRect) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+        return cards.flatMap((a, i) => cards.slice(i + 1).filter((b) => over(a.getBoundingClientRect(), b.getBoundingClientRect())).map((b) => `${a.className} and ${b.className}`)).join("; ");
+      }, phone);
+    // What lies under a phone's open panel is reached by closing it. The line is picked again afterwards.
+    const under = async (act: () => Promise<unknown>) => {
+      if (phone) await page.click('[data-slot="side"] [data-do="close"]');
+      await act();
+      if (!phone) return;
+      await page.locator(".nat-map").focus();
+      await page.keyboard.press("Enter");
+      await page.waitForSelector('[data-slot="side"]:not([hidden]) [data-do="shut"]', { timeout: 5000 });
+    };
     await shot("3-picked");
     await page.click('[data-do="shut"]');
     await page.locator('[data-do="shut"]').evaluate((b) => (b as HTMLElement).focus());
     const button = await page.locator('[data-do="shut"]').elementHandle();
     await page.waitForFunction(() => /(\d+ d )?[\d.]+ h/.test(document.querySelector('[data-slot="hours"]')?.textContent ?? "") && parseFloat(document.querySelector('[data-slot="hours"]')!.textContent!) >= 2, undefined, { timeout: 90_000 });
     need("the shut line says so", /None: shut/.test(await text("side")));
+    await page.waitForSelector('[data-slot="year"]:not([hidden])', { timeout: 20_000 });
+    const pile = await piled();
+    need(`cards lie on one another: ${pile}`, !pile);
     // A panel rebuilt with every step loses clicks and the keyboard's place.
     need("the buttons stay put while the network runs", await button!.evaluate((b) => b.isConnected && document.activeElement === b));
     const held = await share();
@@ -136,25 +161,33 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     need("the line opens again", !/None: shut/.test(await text("side")));
     // The year: January takes gas from storage, May puts it in, and the same button leads back to the year.
     const moving = async () => (await text("side")).match(/Gas moving\s+([\d.,]+ [a-z]+)/)?.[1];
-    const dated = (m: number) => page.waitForFunction((v) => document.querySelector<HTMLElement>("[data-national]")!.dataset.month === v, String(m), { timeout: 60_000 }).then(() => true, () => false);
-    await page.waitForSelector('[data-slot="year"]:not([hidden])', { timeout: 20_000 });
+    const dated = (m: number) => page.waitForFunction((v) => document.querySelector<HTMLElement>("[data-national]")!.dataset.dated === v, String(m), { timeout: 60_000 }).then(() => true, () => false);
     const [average, whole] = [await moving(), await text("weather")];
-    await page.click('[data-month="0"]');
-    need("January is solved", await dated(0));
+    await under(async () => {
+      await page.click('[data-month="0"]');
+      need("January is solved", await dated(0));
+    });
     need(`January says ${await text("when")}, ${await text("weather")}`, /^January 2025$/.test(await text("when")) && /\d+ from storage/.test(await text("weather")) && (await text("weather")) !== whole);
     need(`the picked line moves ${await moving()} in January and ${average} over the year`, !!average && (await moving()) !== average);
     await shot("4-january");
-    await page.click('[data-month="4"]');
-    need("May is solved", await dated(4));
+    await under(async () => {
+      await page.click('[data-month="4"]');
+      need("May is solved", await dated(4));
+    });
     need(`May says ${await text("weather")}`, /\d+ into storage/.test(await text("weather")));
     await shot("4-may");
-    await page.click('[data-month="4"]');
+    await under(async () => {
+      await page.click('[data-month="4"]');
+      await dated(-1);
+    });
     need("the year comes back", (await dated(-1)) && (await moving()) === average && (await text("weather")) === whole);
-    await page.click('[data-do="tour"]');
-    need("the year plays on by itself", await dated(2));
-    await page.click('[data-do="tour"]');
-    await page.click('[data-month][aria-pressed="true"]');
-    need("and stops", await dated(-1));
+    await under(async () => {
+      await page.click('[data-do="tour"]');
+      need("the year plays on by itself", await dated(2));
+      await page.click('[data-do="tour"]');
+      await page.click('[data-month][aria-pressed="true"]');
+      need("and stops", await dated(-1));
+    });
 
     // The slider's two ends ask the most of the network.
     for (const [to, reads] of [["60", "−40%"], ["160", "+60%"]] as const) {
@@ -211,7 +244,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     need("the valve opens again", !/Rise at the valve/.test(await text("side")));
     console.log(`${name}: ${failed.length ? "FAILED" : "passed"}, solved in ${solved} ms, ${held}% delivered after two hours shut, 3D open in ${opened} ms at ${rate.toFixed(0)} frames a second, a rise of ${rise} psi on an oil line`);
   } catch (e) {
-    failed.push(e instanceof Error ? e.message.split("\n")[0]! : String(e));
+    failed.push(told(e));
     await shot("failed").catch(() => undefined);
     console.log(`${name}: FAILED`);
   }
@@ -349,7 +382,7 @@ async function corners(browser: Browser, name: string) {
     await page.waitForSelector(".nat-stand", { state: "detached" });
     if (await page.evaluate(() => (document.querySelector(".nat-map") as HTMLCanvasElement).getContext("webgl2")!.isContextLost())) failed.push("opening the 3D view 17 times cost the map its graphics");
   } catch (e) {
-    failed.push(e instanceof Error ? e.message.split("\n")[0]! : String(e));
+    failed.push(told(e));
   }
   console.log(`${name}: ${failed.length ? "FAILED" : "passed"} with no WebGL2, under the sea and a river, 17 visits to the 3D view, and photographs that failed`);
   for (const f of failed) console.log(`  ${f}`);
