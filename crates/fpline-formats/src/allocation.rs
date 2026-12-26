@@ -131,7 +131,8 @@ impl GasDayKey {
             1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
             4 | 6 | 9 | 11 => 30,
             2 => {
-                let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+                let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100))
+                    || year.is_multiple_of(400);
                 if leap { 29 } else { 28 }
             }
             _ => return Err(AllocationError::InvalidField("gas_day")),
@@ -354,8 +355,8 @@ impl CurtailmentCitation {
 }
 
 /// 1. `ScheduledQuantity` (`sch_`, §17.2).
-/// Wire `v2` (N) carries `curtailment_ref`; wire `v1` (N-1 legacy) carries no `curt_`
-/// citation and decodes with `curtailment_ref = None` while preserving `receipt_scope`.
+///    Wire `v2` (N) carries `curtailment_ref`; wire `v1` (N-1 legacy) carries no `curt_`
+///    citation and decodes with `curtailment_ref = None` while preserving `receipt_scope`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScheduledQuantity {
     pub id: ScheduledQuantityId,
@@ -851,7 +852,7 @@ pub fn decode_allocation(bytes: &[u8]) -> Result<Allocation, AllocationError> {
 }
 
 /// 4. `CurtailmentEvent` (`curt_`, `FMT-CURTAIL-1`, §17.2, §17.3.2, §39).
-/// Canonicalized set fields make arrival/insertion order irrelevant (`canonical_set`).
+///    Canonicalized set fields make arrival/insertion order irrelevant (`canonical_set`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CurtailmentEvent {
     pub id: CurtailmentEventId,
@@ -1221,7 +1222,7 @@ pub fn decode_curtailment_event(bytes: &[u8]) -> Result<CurtailmentEvent, Alloca
 }
 
 /// 5. Neutral curtailment service-credit citation (`bil_`) used to verify cross-record
-/// `curt_` stability across schedules, covered allocation, and billing/credit (`BD-816` AC #3).
+///    `curt_` stability across schedules, covered allocation, and billing/credit (`BD-816` AC #3).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServiceCreditCitation {
     pub billing_id: RuntimeId,
