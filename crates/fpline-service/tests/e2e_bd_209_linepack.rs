@@ -16,6 +16,7 @@ use std::{
 };
 
 const TRIP: &str = include_str!("../../../fixtures/linepack/trip-line.net");
+const Y: &str = include_str!("../../../fixtures/linepack/y-network.net");
 const VERBS: &str = include_str!("../../fpline-cli/catalog/verbs.toml");
 const OUTPUTS: &[u8] = include_bytes!("../../fpline-cli/catalog/outputs.json");
 const WORLD: &str = "sim.wabcdef.0123abcd";
@@ -190,6 +191,30 @@ fn every_refusal_has_its_registered_name_and_exit() {
     assert_eq!(refused(&mut coarse, "linepack.solve.run", &[]), law(133, "StepAboveRungLimit"));
     let mut empty = node(WORLD);
     assert_eq!(refused(&mut empty, "linepack.solve.run", &[]), unanswered());
+}
+
+/// Cutting one customer off and starting another leaves every other customer's figures beside their own name.
+#[test]
+fn a_what_if_that_cuts_a_customer_off_compares_each_customer_with_themselves() {
+    let mut n = installed(Y);
+    let plan = answer(&mut n, "linepack.solve.run", &[]);
+    let changed = answer(&mut n, "linepack.whatif.run", &[("events", "2 take P002 0; 3 take P010 4")]);
+    let rows = |root: &J, key: &str| -> Vec<J> {
+        let J::Array(rows) = at(root, key) else { panic!("{key} is a list") };
+        rows.clone()
+    };
+    let named = |rows: &[J], name: &str| rows.iter().find(|r| at(r, "place").as_str() == Some(name)).map(|r| number(r, "lowest_pressure_pa"));
+    let (before, after, pairs) = (rows(&plan, "customers"), rows(&changed, "customers"), rows(&changed, "against_plan"));
+    let names: Vec<&str> = pairs.iter().map(|r| at(r, "place").as_str().unwrap()).collect();
+    assert_eq!(names, ["P002", "P007", "P010", "P011", "P015", "P019", "P020", "P023", "P024", "P025"]);
+    for (row, name) in pairs.iter().zip(names) {
+        assert_eq!(Some(number(row, "changed_lowest_pa")), named(&after, name), "{name}");
+        let planned = number(row, "planned_lowest_pa");
+        match named(&before, name) {
+            Some(want) => assert_eq!(planned, want, "{name}"),
+            None => assert!(name == "P010" && planned > 3.8e6, "{name}: {planned}"),
+        }
+    }
 }
 
 #[test]

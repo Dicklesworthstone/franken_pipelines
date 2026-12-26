@@ -237,18 +237,21 @@ impl Linepack {
                     return Err(Stop::Question("Give at least one event, such as `2 stop midway`.".into()));
                 }
                 let (planned, d) = (self.model.day()?, changed.day()?);
-                let change = |(a, b): (&fpline_hydro::Low, &fpline_hydro::Low)| {
+                // By name: the events may bring in a customer the plan doesn't have.
+                let change = |b: &fpline_hydro::Low| {
+                    let a = planned.lows.iter().find(|a| a.place == b.place);
+                    let there = planned.pressures_pa.iter().filter(|(place, _)| *place == b.place).flat_map(|(_, all)| all);
                     object([
-                        ("place", J::string(&a.place)),
-                        ("planned_lowest_pa", n(a.pressure_pa)),
+                        ("place", J::string(&b.place)),
+                        ("planned_lowest_pa", maybe(there.copied().min_by(|x, y| x.get().total_cmp(&y.get())))),
                         ("changed_lowest_pa", n(b.pressure_pa)),
-                        ("planned_below_floor_from_hour", maybe(a.below_from_hour)),
+                        ("planned_below_floor_from_hour", maybe(a.and_then(|a| a.below_from_hour))),
                         ("changed_below_floor_from_hour", maybe(b.below_from_hour)),
                     ])
                 };
                 let mut data = day(&d);
                 data.insert("events".into(), list(changed.events(), |e| object([("hour", n(e.hour)), ("event", J::string(&e.what))])));
-                data.insert("against_plan".into(), J::Array(planned.lows.iter().zip(&d.lows).map(change).collect()));
+                data.insert("against_plan".into(), list(&d.lows, change));
                 (data, format!("{system} with {events}: {}", customers(&d)))
             }
             "linepack.inventory.get" => {
