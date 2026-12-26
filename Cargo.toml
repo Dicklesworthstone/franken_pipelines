@@ -63,6 +63,11 @@ opt-level = 2
 [profile.dev.package.blake3]
 opt-level = 3
 
+# The BD-007 and BD-011 drivers give xtask 60 s to walk the whole tree (check-flags --live, the secrets scan).
+# Unoptimized, both ran out of time in one run on a busy worker (x950h, 2026-12-26).
+[profile.dev.package.xtask]
+opt-level = 2
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
