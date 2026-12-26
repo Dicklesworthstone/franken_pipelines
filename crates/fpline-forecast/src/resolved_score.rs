@@ -107,7 +107,7 @@ impl ForecastResolutionRule {
 
     fn decode(binding: &str) -> Result<Self, LedgerForecastError> {
         let hex = binding.strip_prefix(RESOLUTION_RULE_PREFIX).ok_or_else(bad_policy)?;
-        if hex.len() > MAX_POLICY_BYTES * 2 || hex.len() % 2 != 0 {
+        if hex.len() > MAX_POLICY_BYTES * 2 || !hex.len().is_multiple_of(2) {
             return Err(bad_policy());
         }
         let bytes = hex.as_bytes().chunks_exact(2).map(|pair| {

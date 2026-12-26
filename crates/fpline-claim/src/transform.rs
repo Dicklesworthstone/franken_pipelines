@@ -578,6 +578,7 @@ pub fn compose(
 ///   whole or dropped whole (fewer subjects, or separate runs), never cut;
 /// - the output lies inside every such input's declared domain, so an Integrate
 ///   window cannot attach a daily label to time the input never declared.
+///
 /// Anything else is a sub-daily slice of daily data: Intraday output under the
 /// public intraday cap, so a daily label is refused. Joining a contiguous daily
 /// series with a shorter one therefore needs matching input spans or an

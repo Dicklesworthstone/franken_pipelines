@@ -212,7 +212,7 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 fn unhex(value: &str) -> Option<Vec<u8>> {
-    if value.is_empty() || value.len() > MAX_EVIDENCE_BYTES * 2 || value.len() % 2 != 0 { return None; }
+    if value.is_empty() || value.len() > MAX_EVIDENCE_BYTES * 2 || !value.len().is_multiple_of(2) { return None; }
     let digit = |byte| match byte { b'0'..=b'9' => Some(byte - b'0'), b'a'..=b'f' => Some(byte - b'a' + 10), _ => None };
     value.as_bytes().chunks_exact(2).map(|pair| Some((digit(pair[0])? << 4) | digit(pair[1])?)).collect()
 }

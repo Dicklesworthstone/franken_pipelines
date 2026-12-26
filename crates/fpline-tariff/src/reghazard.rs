@@ -10,8 +10,8 @@
 //!   `RetroactivityKind::ProspectiveOnly` with exact zero retroactive refund; §4 effective
 //!   subject-to-refund cases carry an exact `i128` range over `r_final × billing determinants`;
 //!   unsupported cases explicitly withhold numeric claims).
-//! - Cause-specific hazard intensity `λ_i,c(t) = λ₀,c(t) · exp(β₁·x_excess + β₂·x_shipper
-//!   + β₃·x_regime(t)) · (1 − M_i,c(t))` evaluated in exact pure-integer `1e-8` fixed-point
+//! - Cause-specific hazard intensity `λ_i,c(t) = λ₀,c(t) · exp(β₁·x_excess + β₂·x_shipper +
+//!   β₃·x_regime(t)) · (1 − M_i,c(t))` evaluated in exact pure-integer `1e-8` fixed-point
 //!   arithmetic (`INV-CORE-13`: zero bare floats in Layer K) strictly as an interval
 //!   (`Elicited` or `ModelledUncalibrated` in M1 — never a point estimate, never
 //!   silently calibrated before M2 `GATE-TRF-02`, inheriting `screen-only` when resting on an

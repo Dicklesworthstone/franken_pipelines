@@ -75,7 +75,7 @@ fn has_edition_date(citation: &str) -> bool {
             let Ok(day) = part[8..].parse::<u32>() else {
                 return false;
             };
-            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+            let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
             let days = match month {
                 2 if leap => 29,
                 2 => 28,

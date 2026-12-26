@@ -63,7 +63,7 @@ fn date_valid(text: &str) -> bool {
     let Ok(d) = text[8..].parse::<u8>() else { return false; };
     let maximum = match m {
         4 | 6 | 9 | 11 => 30,
-        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 if y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)) => 29,
         2 => 28,
         _ => 31,
     };

@@ -45,7 +45,7 @@ impl Balance for Compound {
 
     fn interest(self, daily: Q) -> Result<Self> {
         // Refuse any rate or horizon that would discard even a single digit.
-        if self.0[0] != 0 || BASE % daily.denominator() != 0 {
+        if self.0[0] != 0 || !BASE.is_multiple_of(daily.denominator()) {
             return Err(Refusal(103));
         }
         let bps = daily

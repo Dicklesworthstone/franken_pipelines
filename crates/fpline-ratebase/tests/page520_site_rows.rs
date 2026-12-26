@@ -10,6 +10,7 @@
 //! - the latest filing per company, year and system published at or before the cut;
 //! - tolerance max(1 Dth, receipts / 1e6);
 //! - complete means lines 30 and 32 are both present.
+//!
 //! This is not KA-RB-04, which BD-083's `ka_rb_04_real_filings` covers on the filed XBRL itself.
 
 use fpline_claim::{FilingDimensionValue, ScopeId, SourceSha256};

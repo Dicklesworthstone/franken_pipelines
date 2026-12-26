@@ -1863,7 +1863,7 @@ impl ServiceNode {
         let raw_bytes = match (args.get("raw_hex"), args.get("raw_text")) {
             (Some(JsonValue::String(hx)), None | Some(JsonValue::Null)) => {
                 let t = hx.trim();
-                if t.is_empty() || t.len() % 2 != 0 || t.len() / 2 > json::MAX_BYTES { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex must be non-empty even-length hex within 1 MiB.", ExitCode::Usage, vec![]); }
+                if t.is_empty() || !t.len().is_multiple_of(2) || t.len() / 2 > json::MAX_BYTES { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex must be non-empty even-length hex within 1 MiB.", ExitCode::Usage, vec![]); }
                 let mut out = Vec::with_capacity(t.len() / 2);
                 for ch in t.as_bytes().chunks_exact(2) {
                     if !ch[0].is_ascii_hexdigit() || !ch[1].is_ascii_hexdigit() { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex contains invalid ASCII hex digit.", ExitCode::Usage, vec![]); }

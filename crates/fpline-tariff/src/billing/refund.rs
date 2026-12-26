@@ -165,7 +165,7 @@ fn accrue_unpaid<A: Balance>(
         }
         let daily = rate.checked_div(Q::from_integer(365))?;
         accrued = accrued.plus(balance.interest(daily)?)?;
-        let quarter_end = day.month() % 3 == 0
+        let quarter_end = day.month().is_multiple_of(3)
             && day.day()
                 == fpline_time::Month::new(day.year(), day.month())
                     .map_err(|_| Refusal(103))?

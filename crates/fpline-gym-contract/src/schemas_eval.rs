@@ -83,7 +83,7 @@ impl SeedsPerCell {
             return Err(GymError::invalid("seeds_per_cell", "paired windows must be > 0"));
         }
         if lane == Lane::Confirmation {
-            if self.confirmation_paired_windows < 24 || self.confirmation_paired_windows % 2 != 0 {
+            if self.confirmation_paired_windows < 24 || !self.confirmation_paired_windows.is_multiple_of(2) {
                 return Err(GymError::invalid(
                     "seeds_per_cell.confirmation_paired_windows",
                     "confirmation lane requires >= 24 even paired windows",

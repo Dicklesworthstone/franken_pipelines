@@ -257,7 +257,7 @@ pub fn decode_dbf_with_limits<'a>(
     let record_length = u16::from_le_bytes([base[10], base[11]]);
     let header_size = usize::from(header_length);
     let fixed = if dialect == Dialect::VisualFoxPro { 296 } else { 33 };
-    if header_size < fixed || (header_size - fixed) % 32 != 0 {
+    if header_size < fixed || !(header_size - fixed).is_multiple_of(32) {
         return Err(dbf(8, E::BadHeader("header length does not fit its dialect")));
     }
     let field_count = (header_size - fixed) / 32;
@@ -483,7 +483,7 @@ fn decode_memo<'a>(
         .map_err(|_| fpt(0, E::ResourceLimit(Resource::AddressSpace)))?;
     if block_number >= header.next_free_block
         || offset < 512
-        || (header.block_size > 1 && header.block_size % 2 == 0 && offset % 2 != 0)
+        || (header.block_size > 1 && header.block_size.is_multiple_of(2) && !offset.is_multiple_of(2))
     {
         return Err(fpt(offset, E::InvalidMemoReference));
     }

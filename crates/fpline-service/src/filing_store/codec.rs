@@ -185,7 +185,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event,FilingStoreError> {
 }
 
 fn read_binding(value: &JsonValue) -> Result<Vec<u8>,FilingStoreError> {
-    let text = value.as_str().filter(|s| !s.is_empty() && s.len() <= 512 * 1024 && s.len() % 2 == 0).ok_or_else(bad)?;
+    let text = value.as_str().filter(|s| !s.is_empty() && s.len() <= 512 * 1024 && s.len().is_multiple_of(2)).ok_or_else(bad)?;
     if !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return Err(bad()); }
     text.as_bytes().chunks_exact(2).map(|pair| {
         let digit = |b: u8| if b.is_ascii_digit() { b - b'0' } else { b - b'a' + 10 };
