@@ -53,6 +53,8 @@ for (const [font, pkg, file] of [
 
 for (const file of ["lines.bin.gz", "flow.bin.gz", "months.bin.gz", "facts.json", "states.json", "canada.json", "sites.json.gz"]) emit(`data/national/${file}`, readFileSync(join(root, "data/national", file)));
 for (const file of ["canada-mexico.geojson.gz", "tanks.bin.gz"]) emit(`data/openstreetmap/${file}`, readFileSync(join(root, "data/openstreetmap", file)));
+const overhead = readdirSync(join(root, "data/overhead")).filter((f) => f.endsWith(".webp"));
+for (const file of overhead) emit(`data/overhead/${file}`, readFileSync(join(root, "data/overhead", file)));
 
 const styles = join(root, "src/styles");
 emit("site.css", walk(styles).sort().map((f) => readFileSync(join(styles, f), "utf8")).join("\n"));
@@ -95,6 +97,7 @@ const bundle = await Bun.build({
     STATES_URL: JSON.stringify(version("/data/national/states.json")),
     SITES_URL: JSON.stringify(version("/data/national/sites.json.gz")),
     TANKS_URL: JSON.stringify(version("/data/openstreetmap/tanks.bin.gz")),
+    OVERHEAD: JSON.stringify(Object.fromEntries(overhead.map((f) => [f.replace(".webp", ""), version(`/data/overhead/${f}`)]))),
     CANADA_URL: JSON.stringify(version("/data/national/canada.json")),
     ABROAD_URL: JSON.stringify(version("/data/openstreetmap/canada-mexico.geojson.gz")),
     FILINGS: JSON.stringify(Object.fromEntries(filings.map((f) => [f.replace(/\.\w+$/, ""), version(`/filings/${f}`)]))),

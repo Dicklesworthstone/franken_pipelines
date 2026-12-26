@@ -47,6 +47,7 @@ FERC filings are public records. Values are as filed. Each pipeline carries the 
 | `scripts/national/` | Builds the map's files in Python with numpy and scipy. `network.py` joins the lines, `facts.py` reads the public sources, `model.py` sizes the pipes from what each operator reports in each state and balances the flows, `check.py` scores the flows against EIA, `fit.py` fits them to EIA's border reports |
 | `data/national/` | What the page downloads: `lines.bin.gz`, `flow.bin.gz`, `months.bin.gz` (each month's gas at every place, and the underground stores), `facts.json`, `states.json`, `canada.json`, the flows Canada's pipelines report, and `sites.json.gz`, the plants |
 | `data/openstreetmap/` | Lines in Canada and Mexico, and `tanks.bin.gz`, the storage tanks beside the plants. Both are under the Open Database License, so keep them in files of their own |
+| `data/overhead/` | The ground round each plant abroad that has a 3D view, from space: ESA WorldCover's picture of 2021, under CC BY 4.0 (`credit.json`) |
 | `flow/` | The network solver, in Rust. FrankenSim's sparse factorization finds the starting flows and the order that `net.rs` eliminates each time step in. `bun run wasm flow` builds it |
 | `src/national/` | The page: the WebGL2 map, the solver's worker and the 3D view |
 
@@ -57,6 +58,8 @@ python3 -B scripts/national/abroad.py TWIN SOURCES           # rebuild data/open
 python3 -B scripts/national/canada.py TWIN                   # rebuild data/national/canada.json
 python3 -B scripts/national/sites.py TWIN SOURCES            # rebuild data/national/sites.json.gz, the plants on the map
 python3 -B scripts/national/tanks.py SOURCES                 # then rebuild data/openstreetmap/tanks.bin.gz, which counts tanks by plant
+python3 -B scripts/national/overhead.py                      # then cut the ground for any plant abroad that has none, needs Pillow
+python3 -B scripts/national/photos.py                        # which photographs the USGS has, if its coverage changes: data/national/photos.json
 python3 -B scripts/national/check.py TWIN SOURCES 2025 2024  # score the flows
 python3 -B -m unittest discover -s scripts/national          # test the build. With NATIONAL_TWIN and NATIONAL_SOURCES set, also hold the plants to their sources
 bun scripts/national/browse.ts [FOLDER]                      # use the built page in Chrome, Safari and Firefox, and keep pictures

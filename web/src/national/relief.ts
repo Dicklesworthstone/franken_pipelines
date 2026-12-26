@@ -6,6 +6,7 @@
 import { blank, mercator, points, unmercator } from "./ground";
 import { albers, lonlat } from "./look";
 import { linked, type Box, type View } from "./map";
+import { photographed } from "./photos";
 
 type Kind = "terrain" | "photo";
 const URLS: Record<Kind, (z: number, x: number, y: number) => string> = {
@@ -230,7 +231,7 @@ export class Relief {
   private tile(kind: Kind, z: number, x: number, y: number) {
     const key = `${kind}/${z}/${x}/${y}`, had = this.tiles.get(key);
     if (had) return had;
-    const t: Tile = { kind, z, x, y, used: 0 };
+    const t: Tile = { kind, z, x, y, used: 0, lost: kind === "photo" && !photographed(z, x, y) };
     this.tiles.set(key, t);
     return t;
   }

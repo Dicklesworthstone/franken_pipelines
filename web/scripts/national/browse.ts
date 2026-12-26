@@ -124,7 +124,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.click('[data-do="yard"]', { timeout: 20_000 });
     await page.waitForSelector(".nat-stand [data-view=tanks]", { timeout: 60_000 });
     const tula = (await page.locator(".nat-stand-foot").innerText()).replace(/\s+/g, " ");
-    need(`the 3D view of Tula reads ${tula}`, /Tanks nearest its mark \d{3}, up to \d+ feet wide Mapped/.test(tula));
+    need(`the 3D view of Tula reads ${tula}`, /Tanks nearest its mark \d{3}, up to \d+ feet wide Mapped/.test(tula) && /ESA WorldCover project 2021/.test(tula) && !/USGS/.test(tula));
     await page.waitForTimeout(3000);
     await shot("1-tula");
     await page.keyboard.press("Escape");

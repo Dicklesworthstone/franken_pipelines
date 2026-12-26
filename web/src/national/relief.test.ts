@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { blank, mercator } from "./ground";
 import { albers, lonlat } from "./look";
+import { photographed } from "./photos";
 import { bright, Relief, shade, VIEW } from "./relief";
 
 const SCREENS = { phone: [390, 844], laptop: [1440, 900], "2560 wide": [2560, 1440], "4K": [3840, 2160] } as const;
@@ -55,4 +56,16 @@ test("the shade of the hills fades out as the photographs come close enough to s
   for (const [far, near] of [[300, 150], [150, 80], [80, 50]] as const) expect(shade(1 / near)).toBeLessThan(shade(1 / far) + 1e-9);
   // Dimmed at every zoom, so that a line over them is always the brighter.
   for (let z = 3; z <= 16; z++) expect(bright(z)).toBeLessThanOrEqual(0.62);
+});
+
+test("no photograph is asked for where the USGS has none", () => {
+  const at = (z: number, lon: number, lat: number) => photographed(z, ...(mercator(lon, lat).map((s) => Math.floor(s * 2 ** z)) as [number, number]));
+  const zooms = (lon: number, lat: number) => [8, 9, 12, 14, 16].map((z) => at(z, lon, lat));
+  expect(zooms(-96.77, 35.99)).toEqual([true, true, true, true, true]); // Cushing
+  expect(zooms(-66.1, 18.45)).toEqual([true, false, true, true, true]); // San Juan
+  expect(zooms(-149.9, 61.2)).toEqual([true, false, true, true, true]); // Anchorage
+  expect(zooms(-99.28, 20.05).slice(3)).toEqual([false, false]); // Tula
+  expect(zooms(-113.37, 53.55).slice(3)).toEqual([false, false]); // Edmonton
+  expect(zooms(2.35, 48.86)).toEqual([true, false, false, false, false]); // Paris
+  expect(photographed(14, -1, 5000)).toBe(false);
 });

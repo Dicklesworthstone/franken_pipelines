@@ -6,9 +6,13 @@
 import * as THREE from "three";
 import { GRAINS, grainUniforms } from "../scene/soil";
 import { GRASS } from "./grass";
+import { photographed } from "./photos";
 import { around, LAY, PARS, sharpen, uniforms } from "./sharp";
 import { Water, wetted } from "./water";
 
+/** The pictures from space that the site has of its own, for places in Canada and Mexico: zoom-x-y of the first tile → where it is. */
+declare const OVERHEAD: Record<string, string>;
+const OWN = typeof OVERHEAD === "undefined" ? {} : OVERHEAD;
 const HEIGHTS = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium";
 const PHOTOS = "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile";
 /** Zoom of the photograph, how many of its tiles make a side, and the zoom of the heights under it. */
@@ -91,12 +95,14 @@ function rub(pen: OffscreenCanvasRenderingContext2D, left: number, top: number) 
 /** A block of tiles as one picture, and how many failed. A tile that doesn't come leaves its square empty; none at
  *  all is an error. A photograph can also come with parts of it, or all, left out: then the picture is `bare` there, and
  *  `none` says that nothing of it is there. */
-async function mosaic(url: (x: number, y: number) => string, x0: number, y0: number, w: number, h: number, photos = false) {
+async function mosaic(url: (x: number, y: number) => string | undefined, x0: number, y0: number, w: number, h: number, photos = false) {
   let bare = false;
   const canvas = new OffscreenCanvas(w * 256, h * 256), pen = canvas.getContext("2d", { willReadFrequently: true })!;
   const came = await Promise.allSettled(
     Array.from({ length: w * h }, async (_, i) => {
-      const image = await picture(url(x0 + (i % w), y0 + Math.floor(i / w)));
+      const from = url(x0 + (i % w), y0 + Math.floor(i / w));
+      if (!from) throw new Nothing();
+      const image = await picture(from);
       const holes = photos ? blank(points(image)) : "none", at = [(i % w) * 256, Math.floor(i / w) * 256] as const;
       if (holes !== "all") pen.drawImage(image, ...at);
       image.close();
@@ -336,6 +342,8 @@ export interface Ground {
   whole: boolean;
   /** Whether an aerial photograph shows any of the closest square. Out at sea and past a border there is none. */
   aerial: boolean;
+  /** Whether the ground is the site's own picture from space, as it is in Canada and Mexico. */
+  orbit: boolean;
   /** Metres from the chosen point to beyond the farthest corner of the closest photograph. */
   reach: number;
   /** How much of the ground round about is under trees, 0 to 1, where a crown stands at this very place; 0 where none does. */
@@ -394,8 +402,22 @@ function onward(pen: OffscreenCanvasRenderingContext2D, seen: Uint8ClampedArray,
   pen.putImageData(top, 0, 0);
 }
 
+/** The site's own picture, five tiles across, made as large as a mosaic of them. */
+async function owned(url: string) {
+  const image = await picture(url), canvas = new OffscreenCanvas(1280, 1280), pen = canvas.getContext("2d", { willReadFrequently: true })!;
+  pen.imageSmoothingQuality = "high";
+  pen.drawImage(image, 0, 0, 1280, 1280);
+  image.close();
+  return { canvas, pen, failed: 0, bare: false, none: false };
+}
+/** The site's own pictures of the two outer squares about a place, if it has them. scripts/national/overhead.py makes them. */
+export const overhead = (tiles: { x0: number; y0: number }[], own = OWN): [near: string, far: string] | undefined => {
+  const [near, far] = [1, 2].map((k) => own[`${RINGS[k]!.photo}-${tiles[k]!.x0}-${tiles[k]!.y0}`]);
+  return near && far ? [near, far] : undefined;
+};
+
 /** The squares of the web's map that the rings take in about a place. */
-const squares = (lon: number, lat: number) => {
+export const squares = (lon: number, lat: number) => {
   const [u, v] = mercator(lon, lat);
   return RINGS.map((ring) => {
     const n = 2 ** ring.photo, x0 = Math.floor(u * n) - (ring.side >> 1), y0 = Math.floor(v * n) - (ring.side >> 1);
@@ -416,11 +438,18 @@ export async function shores(lon: number, lat: number) {
 /** The ground about a point, with the sun the way `sun` points. `line` is the way the pipe runs through it, in metres, which is kept clear of trees. */
 export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: number, cut: Cut, sun: THREE.Vector3, line: readonly (readonly [number, number])[] = [], asked = shores(lon, lat)): Promise<Ground> {
   const [u, v] = mercator(lon, lat), plane = flat(lon, lat);
-  const tiles = squares(lon, lat);
+  const tiles = squares(lon, lat), own = overhead(tiles), [mid, far] = own?.map(owned) ?? [];
+  /** The closest square, out of the middle of the next one's picture. */
+  const inner = async () => {
+    const [a, b] = [tiles[0]!.box, tiles[1]!.box], { canvas } = await mid!, scale = canvas.width / (b[2] - b[0]), made = new OffscreenCanvas(1280, 1280), pen = made.getContext("2d", { willReadFrequently: true })!;
+    pen.imageSmoothingQuality = "high";
+    pen.drawImage(canvas, (a[0] - b[0]) * scale, (a[1] - b[1]) * scale, (a[2] - a[0]) * scale, (a[3] - a[1]) * scale, 0, 0, 1280, 1280);
+    return { canvas: made, pen, failed: 0, bare: false, none: false };
+  };
   const loaded = await Promise.all(
     RINGS.map(async (ring, k) => {
       const { x0, y0, box } = tiles[k]!;
-      const [photo, heights] = await Promise.all([mosaic((x, y) => `${PHOTOS}/${ring.photo}/${y}/${x}`, x0, y0, ring.side, ring.side, true), Heights.over(ring.heights, ...box)]);
+      const [photo, heights] = await Promise.all([own ? [inner, () => mid!, () => far!][k]!() : mosaic((x, y) => (photographed(ring.photo, x, y) ? `${PHOTOS}/${ring.photo}/${y}/${x}` : undefined), x0, y0, ring.side, ring.side, true), Heights.over(ring.heights, ...box)]);
       return { ring, box, photo, heights, corners: new Float32Array((ring.cells + 1) ** 2) };
     }),
   );
@@ -558,8 +587,10 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     group,
     sea,
     whole: loaded.every((l) => !l.photo.failed),
-    aerial: !loaded[0]!.photo.none,
-    shored: !!close && !!wide,
+    aerial: !own && !loaded[0]!.photo.none,
+    orbit: !!own,
+    // Outside the United States the service mostly answers with a blank picture, which shows no shores.
+    shored: !!close && !!wide && (!own || close.any || wide.any),
     reach: Math.max(...pixel(0, 0).flatMap((p) => [p, side - p])) * (Math.SQRT2 / metre),
     woods(x, z) {
       const i = spot(x, z);

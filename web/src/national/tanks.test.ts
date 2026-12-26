@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Packed, unpack } from "./data";
 import { CLEAR, farm, foot, footprints, settle, stairs, type Stood } from "./farm";
+import { overhead, squares } from "./ground";
+import { lonlat } from "./look";
 import { facts } from "./page";
 import { type Site, sites, type SitesFile } from "./sites";
 import { BARREL, holds, spread, tall, type Tank, Tanks } from "./tanks";
@@ -47,6 +49,19 @@ describe("the tanks", () => {
     expect(given.length).toBeGreaterThan(500);
     for (const t of every) if (!t.measured && t.roof !== "dome") expect(t.high).toBe(tall(t.wide));
     expect([tall(3), tall(20), tall(80)].map((h) => +h.toFixed(2))).toEqual([5.77, 10.7, 14.6]);
+  });
+
+  test("the site has the ground of every plant abroad that can be stood in, and asks nobody else for it", () => {
+    const own = Object.fromEntries(readdirSync(join(import.meta.dir, "../../data/overhead")).map((f) => [f.replace(".webp", ""), f]));
+    const ground = (i: number) => {
+      const { x, y } = spread(yards.of(i));
+      return overhead(squares(...lonlat(x, y)), own);
+    };
+    const abroad = plants.flatMap((p, i) => (p.elsewhere && yards.count(i) ? [i] : []));
+    expect(abroad.length).toBe(73);
+    expect(abroad.filter((i) => !ground(i)).map((i) => plants[i]!.name)).toEqual([]);
+    // The United States has better, by the USGS.
+    expect(ground(plants.findIndex((p) => p.name === "Sabine Pass LNG Terminal"))).toBeUndefined();
   });
 
   test("an LNG terminal's great tanks are high enough to hold what it reports, and have domes", () => {
