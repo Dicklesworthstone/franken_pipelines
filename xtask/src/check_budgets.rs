@@ -2220,12 +2220,13 @@ mod tests {
         // Keep this test focused on the amendment. The live active-set test also validates contracts.
         let reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).unwrap();
         let amendments = reconcile_against_crate_map(&reg, &map, true, &root).expect("approved amendment");
-        // In §42.3 order. BUDGET-AMEND-002 to 005 are the owner's raises of 2026-12-26 (BD-008).
+        // In §42.3 order. BUDGET-AMEND-002 to 006 are the owner's raises of 2026-12-26 (BD-008).
         let expected: Vec<ApprovedBudgetAmendment> = [
             ("fpline-registry", "BUDGET-AMEND-002", 6.0, 8.0),
             ("fpline-ratebase", "BUDGET-AMEND-003", 8.0, 12.0),
             ("fpline-harvest", "BUDGET-AMEND-004", 16.0, 24.0),
             ("fpline-service", "BUDGET-AMEND-005", 12.0, 110.0),
+            ("fpline-coupon", "BUDGET-AMEND-006", 10.0, 15.0),
             ("xtask", "BUDGET-AMEND-001", 8.0, 32.0),
         ].into_iter().map(|(crate_name, adr, canonical_kloc, governing_kloc)| ApprovedBudgetAmendment {
             crate_name: crate_name.into(), adr: adr.into(), canonical_kloc, governing_kloc,

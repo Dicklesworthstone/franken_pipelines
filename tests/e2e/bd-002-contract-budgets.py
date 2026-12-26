@@ -156,12 +156,13 @@ amend_digest = tl.blake3_file(fpath(amend_rel))
 # only for its own reason.
 with open(fpath("registries/budgets.toml"), "rb") as fh:
     amend_rels = sorted(f"docs/adr/{row['budget_amend']}.md" for row in tomllib.load(fh)["crate"] if "budget_amend" in row)
-# In §42.3 order. BUDGET-AMEND-002 to 005 are the owner's raises of 2026-12-26 (BD-008).
+# In §42.3 order. BUDGET-AMEND-002 to 006 are the owner's raises of 2026-12-26 (BD-008).
 expected_amendments = [
     {"crate": "fpline-registry", "adr": "BUDGET-AMEND-002", "canonical_kloc": 6, "governing_kloc": 8},
     {"crate": "fpline-ratebase", "adr": "BUDGET-AMEND-003", "canonical_kloc": 8, "governing_kloc": 12},
     {"crate": "fpline-harvest", "adr": "BUDGET-AMEND-004", "canonical_kloc": 16, "governing_kloc": 24},
     {"crate": "fpline-service", "adr": "BUDGET-AMEND-005", "canonical_kloc": 12, "governing_kloc": 110},
+    {"crate": "fpline-coupon", "adr": "BUDGET-AMEND-006", "canonical_kloc": 10, "governing_kloc": 15},
     {"crate": "xtask", "adr": "BUDGET-AMEND-001", "canonical_kloc": 8, "governing_kloc": 32},
 ]
 argv = [

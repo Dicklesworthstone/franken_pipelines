@@ -220,6 +220,6 @@
   "data/fixtures/bd-009/seeds/bad_flag.md": "blake3:09056f63dc5094f6228a827d40cd1366f5a2c7b42c6b431ba0a2fb281395e95a",
   "data/fixtures/bd-009/seeds/bad_refusal.md": "blake3:291d90bfe969d275a891c53f86dfd60c71fe49c6cf02b9d274f10c1ffe028678",
   "data/fixtures/bd-009/seeds/bad_verb.md": "blake3:1a135dc60583443ea63810b389dc551793173f1f888322f32a28e6e1d750166a",
-  "data/golden/bd-002/digests.blake3": "blake3:d63271defb0a57c872af721ba5bc1593a63c01311ccb6b2793f38e7ba2df3a8d",
+  "data/golden/bd-002/digests.blake3": "blake3:a36f11bea2dc89c81ebaa59d4b05ec8271166c49a53979a28df3a411812b6d4d",
   "data/golden/bd-006/crosswalk-42.1.toml": "blake3:714db3dc7adcf19eeec3881e85eb509d753bf1446152786cc5e279c0913fd7ff"
 }

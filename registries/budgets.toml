@@ -750,11 +750,12 @@ crate = "fpline-coupon"
 layer = "T"
 subsystem = "Coupon (KA, conformance, metamorphic)"
 main_deps = ["all, behind milestone-profile features (§42.2)"]
-kloc_target = 10.0
+kloc_target = 15.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
 status = "active"
 contract = "crates/fpline-coupon/CONTRACT.md"
+budget_amend = "BUDGET-AMEND-006"
 
 [[crate]]
 crate = "fpline-matdb-pack"
