@@ -1,18 +1,24 @@
 # Manual terms reading for elibrary.ferc.gov (BD-232, §46.3, §47.2, INV-DATA-02).
-# Honest initial posture: `automated_access = "unknown"` fails closed with 340 (TermsUnresolved)
-# until the operator completes a live manual reading and records exact `terms_sha256`,
-# `robots_sha256`, `read_at`, and verified `automated_access` before starting week-1 capture.
+# Reading: the owner's, given in a question dialog on 2026-12-26 (recorded on fpl-bd-232-ze8): automated access silent.
+# FERC's site-wide privacy policy (https://www.ferc.gov/about/what-ferc/privacy-policy) answers scripts with a Cloudflare
+# challenge (403, `cf-mitigated: challenge`, 2026-12-26T04:55:00Z), and the Wayback Machine holds no readable copy of it.
+# On 2026-12-26 the owner ordered the capture to go ahead without browser bytes of that page.
+# Bytes: so this record pins what this host serves, fetched by NobleForest with the client string below. terms_url answered
+# 200 at 2026-12-26T04:57:39Z (22,640 bytes, text/html, Last-Modified 2025-08-23): the eLibrary app's entry page. Neither
+# it nor the app's script bundle (1,409,350 bytes, sha256:278698ce3d446ba6fe72d3e5fdcc3a1cde32a8a0ea36e8c3a2107734fed6f243,
+# fetched the same day) names terms of use or says anything about automated access.
+# https://elibrary.ferc.gov/robots.txt answered 404 with a 1,245-byte IIS error page, so no path is disallowed.
 
 schema = 1
 host = "elibrary.ferc.gov"
-reader_role = "operator_pending_manual_reading"
-read_at = "2026-11-29T22:00:00Z"
-terms_url = "https://www.ferc.gov/about/what-ferc/privacy-policy"
-terms_sha256 = ""
-robots_sha256 = ""
+reader_role = "owner"
+read_at = "2026-12-26T04:58:00Z"
+terms_url = "https://elibrary.ferc.gov/eLibrary/search"
+terms_sha256 = "sha256:b5ef82297672203f08065257b9fbd46c2c093956ded42874e9cc8c5d19574ec8"
+robots_sha256 = "sha256:dc1d54dab6ec8c00f70137927504e4f222c8395f10760b6beecfcfa94e08249f"
 client_string = "franken-pipelines-bootstrap/0.1 (+https://github.com/Dicklesworthstone/franken_pipelines)"
 robots_disallow = []
-automated_access = "unknown"
+automated_access = "silent"
 licence_class = "L0"
 requires_key = false
 is_ebb = false

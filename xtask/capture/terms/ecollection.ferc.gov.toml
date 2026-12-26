@@ -1,18 +1,24 @@
 # Manual terms reading for ecollection.ferc.gov (BD-232, §46.3, §47.2, INV-DATA-02).
-# Honest initial posture: `automated_access = "unknown"` fails closed with 340 (TermsUnresolved)
-# until the operator completes a live manual reading and records exact `terms_sha256`,
-# `robots_sha256`, `read_at`, and verified `automated_access` before starting week-1 capture.
+# Reading: the owner's, given in a question dialog on 2026-12-26 (recorded on fpl-bd-232-ze8): automated access silent.
+# FERC's site-wide privacy policy (https://www.ferc.gov/about/what-ferc/privacy-policy) answers scripts with a Cloudflare
+# challenge (403, `cf-mitigated: challenge`, 2026-12-26T04:55:00Z), and the Wayback Machine holds no readable copy of it.
+# On 2026-12-26 the owner ordered the capture to go ahead without browser bytes of that page.
+# Bytes: so this record pins what this host serves, fetched by NobleForest with the client string below. The host has no
+# terms page; its root answered scripts with the same challenge (403, 04:57:42Z). terms_url answered 200 at
+# 2026-12-26T04:58:03Z with the FERC eForms app shell (1,120 bytes, text/html), the same bytes as at 01:53Z. It names no
+# terms of use and says nothing about automated access, and as robots.txt it holds no rules, so no path is disallowed.
+# It is therefore both the terms bytes and the robots bytes here.
 
 schema = 1
 host = "ecollection.ferc.gov"
-reader_role = "operator_pending_manual_reading"
-read_at = "2026-11-29T22:00:00Z"
-terms_url = "https://www.ferc.gov/about/what-ferc/privacy-policy"
-terms_sha256 = ""
-robots_sha256 = ""
+reader_role = "owner"
+read_at = "2026-12-26T04:58:00Z"
+terms_url = "https://ecollection.ferc.gov/robots.txt"
+terms_sha256 = "sha256:e6d185bfb12421dd161900ea374ce5e8e5491b92f6a61ee5ba311b3cc0ffda44"
+robots_sha256 = "sha256:e6d185bfb12421dd161900ea374ce5e8e5491b92f6a61ee5ba311b3cc0ffda44"
 client_string = "franken-pipelines-bootstrap/0.1 (+https://github.com/Dicklesworthstone/franken_pipelines)"
 robots_disallow = []
-automated_access = "unknown"
+automated_access = "silent"
 licence_class = "L0"
 requires_key = false
 is_ebb = false
