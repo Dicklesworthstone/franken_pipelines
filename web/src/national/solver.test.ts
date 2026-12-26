@@ -69,17 +69,17 @@ test("compressors burn less than the country's pipelines report burning, and no 
 });
 
 /** Steps the network on and gives the gas that came from nowhere, over the most that moves in a step. */
-function made(hours: number, need = 1) {
+function made(steps: number, need = 1, step = HOUR) {
   const put = Array.from(file.arrays.put!);
-  const through = put.reduce((s, v) => s + Math.max(0, v), 0) * HOUR;
+  const through = put.reduce((s, v) => s + Math.max(0, v), 0) * step;
   let worst = 0;
-  for (let h = 0; h < hours; h++) {
+  for (let h = 0; h < steps; h++) {
     const was = net.totals().pack;
-    net.step(HOUR);
+    net.step(step);
     const got = net.served();
     let moved = 0;
     for (let i = 0; i < file.places; i++) moved += put[i]! * got[i]! * (put[i]! < 0 ? need : 1);
-    worst = Math.max(worst, Math.abs(net.totals().pack - was - moved * HOUR) / through);
+    worst = Math.max(worst, Math.abs(net.totals().pack - was - moved * step) / through);
   }
   return worst;
 }
@@ -122,6 +122,17 @@ test("a cold day draws the pipes down", () => {
   expect(net.totals().pack).toBeLessThan(start.pack);
   net.reset();
 }, 60_000);
+
+test("the Demand slider moves the day wherever it is put, by the half hour the page steps", () => {
+  // Its two ends, the places between where the network once couldn't settle, and an ordinary one on each side.
+  for (const need of [0.6, 0.65, 0.7, 0.85, 1.15, 1.25, 1.45, 1.6]) {
+    net.need(need);
+    expect(made(4, need, HOUR / 2)).toBeLessThan(1e-4);
+    // Less asked for packs the pipes, and more draws them down.
+    expect(Math.sign(net.totals().pack - start.pack)).toBe(Math.sign(1 - need));
+    net.reset();
+  }
+}, 900_000);
 
 test("friction on oil is Darcy's, with Colebrook's factor", () => {
   // Main lines and a small branch, for each liquid. Colebrook's equation is solved here by itself, by repeating it.

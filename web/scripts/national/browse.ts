@@ -134,6 +134,17 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.click('[data-do="reset"]');
     await page.waitForFunction(() => document.querySelector<HTMLElement>('[data-slot="clock"]')!.hidden);
     need("the line opens again", !/None: shut/.test(await text("side")));
+    // The slider's two ends ask the most of the network.
+    for (const [to, reads] of [["60", "−40%"], ["160", "+60%"]] as const) {
+      await page.locator("#nat-need").evaluate((e, v) => {
+        (e as HTMLInputElement).value = v;
+        e.dispatchEvent(new Event("input", { bubbles: true }));
+      }, to);
+      const goes = await page.waitForFunction(() => parseFloat(document.querySelector('[data-slot="hours"]')?.textContent ?? "") >= 2, undefined, { timeout: 90_000 }).then(() => true, () => false);
+      need(`with demand at ${reads} the day goes on: it reads ${await text("need")} after ${await text("hours")}`, goes && (await text("need")) === reads);
+      await page.click('[data-do="reset"]');
+      await page.waitForFunction(() => document.querySelector<HTMLElement>('[data-slot="clock"]')!.hidden);
+    }
 
     const asked = Date.now();
     await page.click('[data-do="stand"]');

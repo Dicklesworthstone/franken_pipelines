@@ -487,6 +487,117 @@ fn a_side_stream_that_arrives_too_low_needs_a_station_and_it_is_counted() {
     assert_eq!(n.supposed, 0);
 }
 
+/// A network from its pipes (from, to, miles, bore) and each place's height, gas put in and listed power, W: 0 for no station.
+fn laid(pipes: &[(usize, usize, f64, f64)], height: &[f64], put: &[f64], listed: &[f64]) -> Net {
+    let runs = pipes.iter().map(|&(a, b, miles, bore)| Run::pipe(&GAS, a, b, miles * MILE, bore, 1.0)).collect();
+    let mut n = Net::new(GAS, runs, height.to_vec(), put.to_vec(), listed.iter().map(|w| *w > 0.0).collect()).unwrap();
+    n.listed.copy_from_slice(listed);
+    n.balance().unwrap();
+    n.pressurise().unwrap();
+    n
+}
+/// Steps on, and checks from outside the solver that all the gas in the pipes came in and hasn't gone out. Returns the most
+/// rounds a step took.
+fn goes_on(n: &mut Net, dt: f64, steps: usize, what: &str) -> usize {
+    let through = n.put.iter().map(|v| v.max(0.0)).sum::<f64>().max(1.0);
+    let mut most = 0;
+    for i in 0..steps {
+        let was = n.pack();
+        let report = n.step(dt).unwrap_or_else(|why| panic!("{what}, step {}: {why}", i + 1));
+        let need = |v: f64| if v < 0.0 { v * n.need } else { v };
+        let moved: f64 = (0..n.put.len()).map(|i| need(n.put[i]) * n.served[i]).sum::<f64>() * dt;
+        let extra = (n.pack() - was - moved) / (through * dt);
+        assert!(extra.abs() < 1e-5, "{what}, step {}: {extra:e} of the gas came from nowhere", i + 1);
+        assert!(n.pressure.iter().all(|p| *p > 0.0 && p.is_finite()), "{what}, step {}: {:?}", i + 1, n.pressure);
+        most = most.max(report.rounds);
+    }
+    most
+}
+
+#[test]
+fn the_plainest_lines_settle_after_a_cut_and_after_its_mending() {
+    // Each is the smallest network on which rounds once went in a circle for ever, between one side of a station's limits and
+    // the other, or stopped with gas unaccounted for.
+    let mut one = laid(&[(0, 1, 50.0, 0.5)], &[0.0, 197.0], &[24.0, -24.0], &[0.0, 1.5e9]);
+    one.shut(0, true);
+    goes_on(&mut one, 3_600.0, 3, "a line shut");
+    one.shut(0, false);
+    goes_on(&mut one, 3_600.0, 12, "the line opened");
+    close(one.delivered(), 1.0, 1e-6);
+
+    let mut two = laid(&[(0, 1, 20.0, 0.3), (1, 2, 20.0, 0.6)], &[0.0, 0.0, 596.0], &[40.0, 0.0, -40.0], &[0.0, 0.0, 2.2e7]);
+    two.stop(2, true);
+    goes_on(&mut two, 1_800.0, 1, "a station stopped");
+    two.stop(2, false);
+    goes_on(&mut two, 1_800.0, 12, "the station started");
+
+    let mut three = laid(&[(0, 1, 50.0, 0.5), (1, 2, 40.0, 0.7), (2, 3, 10.0, 0.5)], &[0.0; 4], &[113.0, 0.0, -3.0, -110.0], &[0.0; 4]);
+    three.shut(2, true);
+    goes_on(&mut three, 1_800.0, 24, "the last stretch shut");
+
+    let mut still = laid(&[(0, 1, 50.0, 0.6)], &[98.0, 410.0], &[0.0; 2], &[0.0; 2]);
+    let before = still.pressure.clone();
+    goes_on(&mut still, 1_800.0, 6, "gas at rest up a hill");
+    for (a, b) in still.pressure.iter().zip(&before) {
+        close(*a, *b, 1e-6);
+    }
+}
+
+#[test]
+fn whatever_is_shut_stopped_or_asked_for_every_step_settles() {
+    // Networks drawn at random, with loops, hills and stations of every size, and random things done to them and undone.
+    let mut state: u64 = 20_261_225;
+    let mut draw = |below: usize| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) as usize) % below
+    };
+    let (mut tried, mut most) = (0, 0);
+    while tried < 300 {
+        let places = 4 + draw(9);
+        let mut pipes: Vec<(usize, usize, f64, f64)> = Vec::new();
+        for b in 1..places {
+            let a = if draw(5) > 0 { b - 1 } else { draw(b) };
+            pipes.push((a, b, 1.0 + draw(60) as f64, 0.3 + 0.1 * draw(8) as f64));
+        }
+        for _ in 0..draw(4) {
+            let (a, b) = (draw(places), draw(places));
+            if a != b {
+                pipes.push((a, b, 1.0 + draw(60) as f64, 0.3 + 0.1 * draw(8) as f64));
+            }
+        }
+        let mut put: Vec<f64> = (0..places).map(|i| if i > 0 && draw(5) < 3 { -(1.0 + draw(60) as f64) } else { 0.0 }).collect();
+        put[places - 1] -= 20.0;
+        let (all, second) = (-put.iter().sum::<f64>(), 1 + draw(places - 1));
+        put[0] = all;
+        if draw(2) == 0 {
+            put[0] -= (all / 3.0).round();
+            put[second] += (all / 3.0).round();
+        }
+        let height: Vec<f64> = (0..places).map(|_| draw(600) as f64).collect();
+        // Half the places have a station, of a hundred to fifty thousand horsepower.
+        let listed: Vec<f64> = (0..places).map(|_| if draw(2) == 0 { 745.7 * 10f64.powf(2.0 + 0.27 * draw(11) as f64) } else { 0.0 }).collect();
+        let mut n = laid(&pipes, &height, &put, &listed);
+        // None is wilder than a pipeline: friction takes no more on any run than two stations in a row give back. A longer row
+        // down a steep hill would draw on an empty pipe, which is refused. No row on the national map is steep enough.
+        if n.runs.iter().zip(&n.flow).any(|(r, q)| r.k * q * q > TOP * TOP) {
+            continue;
+        }
+        tried += 1;
+        let (run, place, dt) = (draw(pipes.len()), draw(places), [900.0, 1_800.0, 3_600.0][draw(3)]);
+        let (cut, off, need) = (draw(5) < 2, draw(5) < 2, [0.4, 0.6, 0.7, 1.0, 1.0, 1.25, 1.5][draw(7)]);
+        let what = format!("network {tried}: {pipes:?} {height:?} {put:?} {listed:?}, run {run} shut {cut}, place {place} stopped {off}, need {need}, {dt} s");
+        n.need = need;
+        n.shut(run, cut);
+        n.stop(place, off);
+        most = most.max(goes_on(&mut n, dt, 12, &what));
+        n.need = 1.0;
+        n.shut(run, false);
+        n.stop(place, false);
+        most = most.max(goes_on(&mut n, dt, 12, &what));
+    }
+    assert!(most <= 60, "{most} rounds");
+}
+
 #[test]
 fn what_cannot_be_is_refused() {
     let run = Run::pipe(&GAS, 0, 1, 1e5, 0.6, 1.0);
