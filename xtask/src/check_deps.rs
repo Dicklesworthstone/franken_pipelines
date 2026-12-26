@@ -693,6 +693,8 @@ pub fn parse_profile_receipt_json(src: &str) -> Result<ProfileReceipt, String> {
 #[derive(Debug, Clone)]
 pub struct DenyPolicy {
     pub graph_all_features: Option<bool>,
+    /// `[graph].targets`: the triples cargo-deny resolves the graph for (strings, or tables with a `triple`).
+    pub graph_targets: Vec<String>,
     pub allowed_licenses: BTreeSet<String>,
     pub clarified_rider_crates: BTreeSet<String>,
     pub rider_exception_crates: BTreeSet<String>,
@@ -716,6 +718,20 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
         .and_then(TomlValue::as_table)
         .and_then(|g| g.get("all-features"))
         .and_then(TomlValue::as_bool);
+    let graph_targets = root
+        .get("graph")
+        .and_then(TomlValue::as_table)
+        .and_then(|g| g.get("targets"))
+        .and_then(TomlValue::as_array)
+        .unwrap_or_default()
+        .iter()
+        .map(|t| {
+            t.as_str()
+                .or_else(|| t.as_table().and_then(|table| table.get("triple")).and_then(TomlValue::as_str))
+                .map(str::to_string)
+                .ok_or_else(|| "deny.toml [graph].targets: each entry must be a triple or a table with `triple`".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     let mut allowed_licenses = BTreeSet::new();
     let mut clarified_rider_crates = BTreeSet::new();
@@ -856,6 +872,7 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
 
     Ok(DenyPolicy {
         graph_all_features,
+        graph_targets,
         allowed_licenses,
         clarified_rider_crates,
         rider_exception_crates,
@@ -4942,7 +4959,10 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
     } else {
-        match invoke_live_cargo_metadata() {
+        match invoke_live_cargo_metadata(&live_workspace_platforms(
+            &deny_policy,
+            &profiles_manifest,
+        )) {
             Ok(m) => m,
             Err(e) => {
                 eprintln!("check-deps: live cargo metadata failed: {e}");
@@ -5103,9 +5123,27 @@ pub fn run(args: &[String]) -> ExitCode {
     ExitCode::from(report.exit_code())
 }
 
-fn invoke_live_cargo_metadata() -> Result<CargoMetadata, String> {
+/// The platforms the bare live workspace check resolves its graph for (BD-950, owner decision 2026-12-26,
+/// `docs/delivery/decisions/odr_bd950_chrono_and_shipped_targets_20261226_01.md`): deny.toml's `[graph].targets`,
+/// which cargo-deny checks, and every BuildProfile's `target_triple`, so that narrowing deny.toml cannot drop a
+/// profile's platform. Sorted and unique. Empty means every platform's edges count, as before.
+pub fn live_workspace_platforms(
+    policy: &DenyPolicy,
+    profiles: &BuildProfilesManifest,
+) -> Vec<String> {
+    let mut platforms: BTreeSet<String> = policy.graph_targets.iter().cloned().collect();
+    platforms.extend(profiles.profiles.values().map(|p| p.target_triple.clone()));
+    platforms.into_iter().collect()
+}
+
+fn invoke_live_cargo_metadata(platforms: &[String]) -> Result<CargoMetadata, String> {
+    let mut command = Command::new("cargo");
+    command.args(["metadata", "--format-version", "1", "--offline"]);
+    for triple in platforms {
+        command.args(["--filter-platform", triple.as_str()]);
+    }
     let output = timed_output(
-        Command::new("cargo").args(["metadata", "--format-version", "1", "--offline"]),
+        &mut command,
         CARGO_METADATA_OFFLINE_TIMEOUT,
         ProcessIo::Capture,
     )
@@ -7316,6 +7354,38 @@ fpline-service = ["projection-fsqlite", "m0"]
         let mut d = Vec::new();
         validate_deny_policy_baseline(&p_af, &mut d);
         assert_exact_diag_vec(&d, &["deny_policy_all_features_enabled"]);
+    }
+
+    #[test]
+    fn live_workspace_resolves_deny_targets_and_every_profile_triple() {
+        // BD-950, owner decision 2026-12-26: the bare live workspace check resolves its graph for the shipped
+        // platforms, deny.toml's `[graph].targets` and each BuildProfile's triple, rather than for every platform.
+        let deny = load_repo_deny_policy();
+        assert_eq!(
+            deny.graph_targets,
+            ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
+        );
+        let profiles = load_repo_build_profiles();
+        let shipped = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"];
+        assert_eq!(live_workspace_platforms(&deny, &profiles), shipped);
+        // Dropping a profile's platform from deny.toml does not drop it from the walk.
+        let mut narrowed = deny.clone();
+        narrowed.graph_targets = vec!["aarch64-apple-darwin".to_string()];
+        assert_eq!(live_workspace_platforms(&narrowed, &profiles), shipped);
+        // With no targets and no profiles nothing is filtered, and every platform's edges count.
+        let mut none = deny.clone();
+        none.graph_targets.clear();
+        let empty = BuildProfilesManifest {
+            profiles: BTreeMap::new(),
+            canonical_digest: String::new(),
+        };
+        assert!(live_workspace_platforms(&none, &empty).is_empty());
+        // A table entry gives its `triple`; any other entry is refused.
+        let table =
+            parse_deny_toml("[graph]\ntargets = [{ triple = \"x86_64-unknown-linux-gnu\" }]\n")
+                .unwrap();
+        assert_eq!(table.graph_targets, ["x86_64-unknown-linux-gnu"]);
+        assert!(parse_deny_toml("[graph]\ntargets = [1]\n").is_err());
     }
 
     #[test]

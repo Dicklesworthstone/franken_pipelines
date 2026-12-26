@@ -20,7 +20,13 @@ feature-depth = 1
 
 [advisories]
 yanked = "deny"
-ignore = []
+# BD-950, owner decision 2026-12-26 (docs/delivery/decisions/odr_bd950_chrono_and_shipped_targets_20261226_01.md).
+# RUSTSEC-2026-0543 says only that chrono is unmaintained. chrono reaches the m0 closure only through fsqlite-func's
+# SQL date and time functions, and fpline crates may not depend on it (L-4 direct ban). Any other chrono advisory,
+# a vulnerability among them, carries its own id and still fails.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained notice; reached only via fsqlite-func (FD-FSQL-00); BD-950 owner decision 2026-12-26" },
+]
 
 [licenses]
 # Explicitly allowed SPDX licences. The unmodified sibling rider
