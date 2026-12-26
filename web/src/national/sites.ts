@@ -43,8 +43,8 @@ const DRAWN: Kind[] = ["compressors", "pumps", "power", "rail", "tanks", "proces
 interface Listed {
   source: string;
   year: number;
-  /** Where the plants outside that source's reach are from. */
-  also?: { source: string; year: number };
+  /** Where the plants outside that source's reach are from. Each of those has its source's place here, from 1, as `elsewhere`. */
+  also?: { source: string; year: number }[];
   /** Records in the source, and how many of them were left out, by reason. */
   listed: number;
   left: Record<string, number>;
@@ -67,9 +67,9 @@ export interface Site {
   x: number;
   y: number;
   company: string;
-  /** A state's code, or for a few the country and province written out. */
+  /** A state's code, or for one that is `elsewhere` the province and country written out. */
   state?: string;
-  elsewhere?: boolean;
+  elsewhere?: number;
   town?: string;
   /** 0 when it stands where it's drawn, 1 within about a mile, 2 when only its town or ZIP code is known. */
   known: number;
@@ -107,7 +107,7 @@ export function sites(file: SitesFile, stations: Station[]): Site[] {
         const v = (columns[n] as unknown[])[i];
         if (v !== null && v !== undefined && v !== "" && v !== false) site[n] = v;
       }
-      if (site.elsewhere) Object.assign(site, also);
+      if (site.elsewhere) Object.assign(site, also![(site.elsewhere as number) - 1]);
       site.x = list.x[i]! * file.unit;
       site.y = list.y[i]! * file.unit;
       out.push(site as unknown as Site);
@@ -118,14 +118,20 @@ export function sites(file: SitesFile, stations: Station[]): Site[] {
 
 /** The map's scales, pixels to a metre, at which a desk's screen shows the country, a few states and about one. */
 export const COUNTRY = 1 / 6500, FEW = 1 / 2200, ONE = 1 / 700;
+/**
+ * How big a plant is, to draw it by. Outside the United States no list says how much gas a power plant burns, and of a few LNG
+ * terminals not what they hold. Each counts as the middle one of the country's own does: 0.048 million cubic feet a day for
+ * each megawatt, and 1,000 barrels held for each million cubic feet it can move in a day.
+ */
+const bulk = (s: Site) => s.size ?? (s.kind === "power" ? 0.048 * (s.mw ?? 0) : s.kind === "lng" ? 1000 * Math.max(s.makes ?? 0, s.sends ?? 0) : 0);
 /** The scale from which a plant shows: 0 for the ones that always do. */
 export function since(s: Site): number {
-  const k = KINDS[s.kind], size = s.size ?? 0;
+  const k = KINDS[s.kind], size = bulk(s);
   // The pump stations and rail terminals all come in together, between the two.
   return size >= k.full ? 0 : size >= k.far ? COUNTRY : size >= k.near ? FEW : ONE * 0.8;
 }
 /** How wide a plant's mark is at the scale where one state fills the screen, pixels. */
-export const wideness = (s: Site) => 9 + 10 * Math.sqrt(Math.min(1, (s.size ?? 0) / KINDS[s.kind].full));
+export const wideness = (s: Site) => 9 + 10 * Math.sqrt(Math.min(1, bulk(s) / KINDS[s.kind].full));
 /** How much of that width is drawn at a scale. The shader in `signs.ts` works out the same. */
 export const growth = (scale: number) => Math.max(0.48, Math.min(2, 1 + 0.26 * Math.log2(scale / ONE)));
 
@@ -199,6 +205,11 @@ const ROLES: Record<string, [one: string, what: string]> = {
   store: ["LNG store", "Keeps liquid gas and warms it back into gas where the pipes run short."],
   makes: ["LNG plant", "Chills gas into a liquid, to go by truck or into engines."],
 };
+/** Plants that take in crude and are no ordinary refinery. */
+const WORKS: Record<string, [one: string, what: string]> = {
+  upgrader: ["Oil sands upgrader", "Makes the tar of the oil sands into a light crude that a refinery can take."],
+  asphalt: ["Asphalt refinery", "Makes asphalt for roads and roofs of heavy crude."],
+};
 const WHAT: Partial<Record<Kind, string>> = {
   compressors: "Squeezes the gas back up to pressure, so that it can go on down the line.",
   processing: "Takes the liquids and water out of raw gas, and sends dry gas on to the pipelines.",
@@ -221,7 +232,7 @@ export function about(s: Site): About {
     [kind, what] = ROLES[s.role!]!;
     add("Can turn gas to liquid", s.makes && cubic(s.makes));
     add("Can turn liquid to gas", s.sends && cubic(s.sends));
-    add(s.tanks && s.tanks > 1 ? `Its ${s.tanks} tanks hold` : "Its tank holds", s.size && barrels(s.size));
+    add(s.tanks ? (s.tanks > 1 ? `Its ${s.tanks} tanks hold` : "Its tank holds") : "It can hold", s.size && barrels(s.size));
     add("In use since", s.since && String(s.since));
   } else if (s.kind === "tanks") {
     if (s.cave) kind = "Storage caverns";
@@ -230,6 +241,7 @@ export function about(s: Site): About {
     add("Goes in and out by", s.ways && upper(letters(s.ways, WAYS)));
   } else if (s.kind === "pumps") what = `Pushes ${letters(s.holds, HOLDS) || "oil or fuel"} on down the line.`;
   else if (s.kind === "refineries") {
+    if (s.role) [kind, what] = WORKS[s.role]!;
     add("Can take in", s.size && `${n(s.size)} barrels a day`);
     add("Can crack", s.cracks && `${n(s.cracks)} barrels a day`);
   } else if (s.kind === "processing") {
@@ -250,7 +262,7 @@ export function about(s: Site): About {
 /** The one figure that goes in a tip beside the pointer. */
 export function brief(s: Site): string {
   const { kind, rows } = about(s);
-  return rows[0] && s.size ? `${kind} · ${rows.find(([k]) => /hold|Can|Burns/.test(k))?.[1] ?? rows[0][1]}` : kind;
+  return rows[0] && bulk(s) ? `${kind} · ${rows.find(([k]) => /hold|Can|Burns/.test(k))?.[1] ?? rows[0][1]}` : kind;
 }
 /** Where a plant is, in words. */
 export function whereabouts(s: Site, states: Record<string, string>): string {

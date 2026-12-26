@@ -118,6 +118,17 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
       await page.waitForTimeout(1500);
       return (await text("side")).replace(/\s+/g, " ");
     };
+    const abroad = [await choose("empress", /Gas processing plant.*Medicine Hat/), await choose("lng canada", /LNG export terminal/), await choose("tula", /Oil refinery/)];
+    need(`plants in Mexico and Canada read ${abroad.join(" / ")}`, /Medicine Hat, Alberta, Canada, run by Plains Midstream Canada\. Can handle [\d.]+ billion/.test(abroad[0]!) && /Kitimat, British Columbia, Canada, .* 1\.84 billion ft³ a day .* Wikipedia, 2026\./.test(abroad[1]!) && /Tula de Allende, Hidalgo, Mexico, run by Pemex\. Can take in 315,000 barrels a day .* NACEI .*, 2017\./.test(abroad[2]!));
+    // Tula is over 500 km from any line on the map of the United States.
+    await page.click('[data-do="yard"]', { timeout: 20_000 });
+    await page.waitForSelector(".nat-stand [data-view=tanks]", { timeout: 60_000 });
+    const tula = (await page.locator(".nat-stand-foot").innerText()).replace(/\s+/g, " ");
+    need(`the 3D view of Tula reads ${tula}`, /Tanks nearest its mark \d{3}, up to \d+ feet wide Mapped/.test(tula));
+    await page.waitForTimeout(3000);
+    await shot("1-tula");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".nat-stand", { state: "detached" });
     const sabine = await choose("sabine pass lng", /LNG terminal/);
     need(`Sabine Pass reads ${sabine}`, /LNG terminal Sabine Pass LNG Terminal .* In Louisiana, run by .* Can turn gas to liquid 5\.1 billion ft³ a day .* PHMSA LNG annual reports, 2025\./.test(sabine));
     await page.click('[data-do="closer"]');

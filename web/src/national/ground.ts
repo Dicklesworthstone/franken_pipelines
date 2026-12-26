@@ -516,10 +516,20 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
         index.push(a, a + n + 1, a + 1, a + 1, a + n + 1, a + n + 2);
       }
     // A skirt hangs from the rim, so that no gap shows where a finer square meets a coarser one.
+    const skirt = (a: [number, number], b: [number, number]) => {
+      const p = put(...a), r = put(...b), pd = put(...a, 60 * 4 ** k), rd = put(...b, 60 * 4 ** k);
+      index.push(p, r, pd, r, rd, pd);
+    };
     for (const [a, b] of [[(k: number) => [k, 0], (k: number) => [k + 1, 0]], [(k: number) => [k + 1, n], (k: number) => [k, n]], [(k: number) => [0, k + 1], (k: number) => [0, k]], [(k: number) => [n, k], (k: number) => [n, k + 1]]] as ((k: number) => [number, number])[][])
-      for (let q = 0; q < n; q++) {
-        const p = put(...a!(q)), r = put(...b!(q)), pd = put(...a!(q), 60 * 4 ** k), rd = put(...b!(q), 60 * 4 ** k);
-        index.push(p, r, pd, r, rd, pd);
+      for (let q = 0; q < n; q++) skirt(a!(q), b!(q));
+    // The coarser one has one round the hole it leaves for the finer, which may lie lower there.
+    for (let j = 0; inner && j < n; j++)
+      for (let i = 0; i < n; i++) {
+        if (inside(i, j)) continue;
+        if (inside(i + 1, j)) skirt([i + 1, j], [i + 1, j + 1]);
+        if (inside(i - 1, j)) skirt([i, j + 1], [i, j]);
+        if (inside(i, j + 1)) skirt([i, j + 1], [i + 1, j + 1]);
+        if (inside(i, j - 1)) skirt([i + 1, j], [i, j]);
       }
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(at, 3));

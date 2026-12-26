@@ -31,6 +31,24 @@ class Folder(unittest.TestCase):
         self.addCleanup(home.cleanup)
         self.home = home.name
 
+    def workbook(self, name, head, *rows):
+        """A workbook in the joint list's form: a title, the names of the columns, then the records. Words are kept apart, by number."""
+        words, lines = [], []
+        for i, row in enumerate((["A title"], head, *rows), 1):
+            cells = []
+            for letter, v in zip("ABCDEFGHIJKLMNOP", row):
+                if isinstance(v, str):
+                    cells.append(f'<c r="{letter}{i}" t="s"><v>{len(words)}</v></c>')
+                    words.append(f"<si><r><t>{v[:2]}</t></r><r><t>{v[2:]}</t></r></si>")
+                elif v is not None:
+                    cells.append(f'<c r="{letter}{i}"><v>{v}</v></c>')
+            lines.append(f'<row r="{i}">{"".join(cells)}</row>')
+        os.makedirs(f"{self.home}/nacei", exist_ok=True)
+        space = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+        with zipfile.ZipFile(f"{self.home}/nacei/{name}_NorthAmerica_201708.xlsx", "w") as z:
+            z.writestr("xl/sharedStrings.xml", f"<sst {space}>{''.join(words)}</sst>")
+            z.writestr("xl/worksheets/sheet1.xml", f"<worksheet {space}><sheetData>{''.join(lines)}</sheetData></worksheet>")
+
     def write(self, name, *records):
         with open(f"{self.home}/{name}", "w") as f:
             json.dump({"features": [{"attributes": r} for r in records]}, f)
@@ -54,6 +72,25 @@ class Names(unittest.TestCase):
             (None, ""),
         ):
             self.assertEqual(sites.called(source), said)
+
+
+    def test_a_name_from_the_joint_list_is_too(self):
+        for source, spanish, company, said in (
+            ("Canadian Natural Resources Limited", False, True, "Canadian Natural Resources"),
+            ("Vopak LNG Holding México, B.V. (60%)\nEnagas, S.A. (40%)", True, True, "Vopak LNG Holding México"),
+            ("Repsol (75%) / Irving Oil (25%)", False, True, "Repsol"),
+            ("ENERGÍA SAN LUIS DE LA PAZ, S. A. DE C. V.", True, True, "Energía San Luis de la Paz"),
+            ("Energía Azteca Viii, S. De R. L. De C. V.", True, True, "Energía Azteca VIII"),
+            ("Energia De Bc, S. De R.l. De C. V.", True, True, "Energia de BC"),
+            ("Dow Chemical Canada ULC (Fort Saskatchewan)", False, True, "Dow Chemical Canada"),
+            ("981405 Doris", False, False, "Doris"),
+            ("1195714 Alberta Ltd.", False, True, "1195714 Alberta"),
+            ("CPG Cd. Pemex", True, False, "CPG Ciudad Pemex"),
+            ("Canaport", False, False, "Saint John LNG"),
+            ("AEC Suffeild A2 Solution   Facility", False, False, "AEC Suffeild A2 Solution Facility"),
+            (None, False, True, ""),
+        ):
+            self.assertEqual(sites.abroad(source, spanish, company), said)
 
 
 class Kinds(Folder):
@@ -98,6 +135,41 @@ class Kinds(Folder):
         self.assertEqual(list(companies), ["One"])
 
 
+class Joint(Folder):
+    """The list that Canada, Mexico and the United States keep together."""
+
+    HEAD = ["Country", "Facility Name", "Owner Name (Company)", "Operator Name", "Address", "Zip Code", "Latitude", "Longitude", "City (Site Name)", "State / Province / Territory"]
+
+    def plant(self, *more, country="Canada", name="Example", at=(55, -118), company="Example Energy Ltd."):
+        return [country, name, "Someone Else Inc.", company, "12 Example Street", "T0H 0A0", *at, "Hythe", {"Mexico": "Tabasco"}.get(country, "Alberta"), *more]
+
+    def test_only_the_other_two_countries_are_read_and_never_an_address(self):
+        self.workbook("NaturalGasProcessingPlants", [*self.HEAD, "Capacity (MMcf/d)"], self.plant(20.5), self.plant(20.5, country="United States"), self.plant(9, country="Mexico"))
+        got = list(sites.joint(self.home, "NaturalGasProcessingPlants"))
+        self.assertEqual([(r["Country"], r["Operator Name"], r["Capacity (MMcf/d)"]) for r in got], [("Canada", "Example Energy Ltd.", "20.5"), ("Mexico", "Example Energy Ltd.", "9")])
+        self.assertNotRegex(json.dumps(got), "Street|T0H|Address|Zip")
+        with self.assertRaises(FileNotFoundError):
+            list(sites.joint(self.home, "Refineries"))
+
+    def test_a_plant_says_its_country_and_source_and_one_listed_twice_is_kept_once(self):
+        self.write("processing-us-0.json")
+        self.workbook("NaturalGasProcessingPlants", [*self.HEAD, "Capacity (MMcf/d)"], self.plant(20.5), self.plant(20.5, at=(55.02, -118)), self.plant(20.5, at=(56, -118)), self.plant(99, at=(55.02, -118)))
+        got = sites.beyond(sites.Listing("A list", 2024), self.home, "NaturalGasProcessingPlants", lambda r: {"size": float(r["Capacity (MMcf/d)"])})
+        x, y = albers(-118, 55)
+        self.assertEqual(got.kept[0], {"name": "Example", "company": "Example Energy", "state": "Alberta, Canada", "x": round(x / 10), "y": round(y / 10), "known": sites.MILE, "elsewhere": 1, "town": "Hythe", "size": 20.5})
+        self.assertEqual(([k["size"] for k in got.kept], dict(got.left)), ([20.5, 20.5, 99], {"listed twice": 1}))
+        self.assertEqual(got.columns({})["also"], [sites.JOINT])
+
+    def test_what_makes_no_gasoline_is_called_what_it_is(self):
+        self.write("refineries-us-0.json")
+        head = [*self.HEAD, "Type", "Atmospheric Distillation (Mb/d)", "Catalytic Disintegration (Mb/d)"]
+        self.workbook("Refineries", head, self.plant("Refinery", 142, 40), self.plant("Upgrader", 240.3, 0, name="Tar"), self.plant("Asphalt Refinery", 15.9, None, name="Road"), self.plant("Refinery", 115, 0, name=next(iter(sites.CONVERTED))))
+        got = sites.refineries(self.home)
+        self.assertEqual([(k["role"], k["size"], k["cracks"]) for k in got.kept[:3]], [(None, 142_000, 40_000), ("upgrader", 240_300, None), ("asphalt", 15_900, None)])
+        self.assertEqual([k["name"] for k in got.kept[3:]], [name for name, *_ in sites.OPENED["refineries"]])
+        self.assertEqual(sum(got.left.values()), 1)
+
+
 class Chilled(Folder):
     """LNG plants, whose reports give a ZIP code and no position."""
 
@@ -116,6 +188,7 @@ class Chilled(Folder):
         db.execute("INSERT INTO plants VALUES (?, 'Elm Road Generating Station', '-87.8', '42.8')", (facts.YEAR,))
         db.commit()
         db.close()
+        self.workbook("LNG_ImportExportTerminals", ["Country", "Terminal Name", "Owner Name (Company)", "Operator Name", "Latitude", "Longitude", "City (Site Name)", "State / Province / Territory", "Import / Export", "Regasification Capacity (Bcf/d)", "Storage Capacity (Mm³)"], ["Canada", "Canaport", "", "Repsol", 45.21, -65.98, "Saint John", "New Brunswick", "Import", 1.2, 0.46])
 
     def gazetteer(self, name, head, rows):
         with zipfile.ZipFile(f"{self.home}/{name}", "w") as z:
@@ -139,7 +212,9 @@ class Chilled(Folder):
         marine = {"LNG_FACILITY_ID": "10721", "FUNCTION_OF_FACILITY": "Marine Terminal - Import", "TYPE_OF_FACILITY": "Base Load"}
         got = self.made({**marine, "LIQUEFACTION_RATE": "0"}, {**marine, "TOTAL_CAPACITY_MMCF": "0"}, {"LNG_FACILITY_ID": "10394", "TYPE_OF_FACILITY": "Base Load"}, {"TYPE_OF_FACILITY": "Satellite", "LIQUEFACTION_RATE": "0"}, {"TYPE_OF_FACILITY": "Other"})
         self.assertEqual([k["role"] for k in got.kept[:5]], ["import", "export", "both", "store", "makes"])
-        self.assertEqual([k["name"] for k in got.kept[5:]], [said for said, *_ in sites.BEYOND.values()])
+        self.assertEqual([k["name"] for k in got.kept[5:]], ["Northeast Gateway", "Saint John LNG", "LNG Canada"])
+        self.assertEqual({k: got.kept[6][k] for k in ("role", "sends", "size", "tanks", "elsewhere")}, {"role": "import", "sends": 1200, "size": 2_890_000, "tanks": 3, "elsewhere": 2})
+        self.assertEqual([a["source"] for a in got.also], ["HIFLD LNG terminals", sites.JOINT["source"], sites.LATER["source"]])
 
     def test_what_is_shut_or_on_wheels_is_left_out_and_counted(self):
         got = self.made({"FACILITY_STATUS": "Retired"}, {"TYPE_OF_FACILITY": "Mobile/Temporary"}, {"FACILITY_NAME": " "})
@@ -151,7 +226,7 @@ class Shipped(unittest.TestCase):
         for kind, k in shipped()["kinds"].items():
             self.assertEqual(k["count"], k["listed"] - sum(k["left"].values()), kind)
             for name, column in k.items():
-                if isinstance(column, list):
+                if isinstance(column, list) and name != "also":
                     self.assertEqual(len(column), k["count"], f"{kind} {name}")
 
     @unittest.skipUnless(TWIN and SOURCES, "NATIONAL_TWIN and NATIONAL_SOURCES don't say where the sources are")
@@ -162,12 +237,24 @@ class Shipped(unittest.TestCase):
                 self.assertEqual(json.load(f), shipped())
         kinds = shipped()["kinds"]
         records = {kind: list(sites.features(SOURCES, pattern)) for kind, pattern in (("tanks", "terminals-us-*.json"), ("pumps", "pumps-us-*.json"), ("refineries", "refineries-us-*.json"), ("processing", "gas-plants-*.json"), ("crackers", "crackers-*.json"), ("rail", "crude-rail-0*.json"), ("reserve", "spr-*.json"))}
+        # The joint list, record by record: each kept plant is at the place of one, and together they can do what the records say.
+        books = {"refineries": ("Refineries", "Atmospheric Distillation (Mb/d)", 1000, "size"), "processing": ("NaturalGasProcessingPlants", "Capacity (MMcf/d)", 1, "size"), "power": ("PowerPlantsAllGE100MW", "Natural Gas (MW)", 1, "mw"), "lng": ("LNG_ImportExportTerminals", "Regasification Capacity (Bcf/d)", 1000, "sends")}
+        joint = {kind: list(sites.joint(SOURCES, name)) for kind, (name, *_) in books.items()}
+        dropped = {"refineries": 115_000, "processing": 8.83, "power": 0, "lng": 0}
+        for kind, (_, column, unit, ours) in books.items():
+            k, n = kinds[kind], kinds[kind]["also"].index(sites.JOINT) + 1
+            here = [i for i, e in enumerate(k["elsewhere"]) if e == n]
+            places = {tuple(round(v / 10) for v in albers(float(r["Longitude"]), float(r["Latitude"]))) for r in joint[kind]}
+            self.assertLessEqual({(k["x"][i], k["y"][i]) for i in here}, places, kind)
+            total = sum(float(r[column] or 0) for r in joint[kind] if r.get("Facility Name") not in sites.ASTRAY) * unit
+            self.assertAlmostEqual(sum(k[ours][i] or 0 for i in here), total - dropped[kind], delta=0.001 * total, msg=kind)
+        self.assertEqual({kind: sum(e == kinds[kind]["also"].index(sites.JOINT) + 1 for e in kinds[kind]["elsewhere"] if e) for kind in books}, {"refineries": 26, "processing": 726, "power": 109, "lng": 4})
         for kind, found in records.items():
-            self.assertEqual(kinds[kind]["listed"], len(found), kind)
+            self.assertEqual(kinds[kind]["listed"], len(found) + len(joint.get(kind, [])) + len(sites.OPENED.get(kind, [])), kind)
         with sqlite3.connect(f"file:{TWIN}/study/Power.sqlite?mode=ro&immutable=1", uri=True) as db:
-            self.assertEqual(kinds["power"]["listed"], db.execute("SELECT count(*) FROM sites WHERE year = ? AND gas_mcf > 0", (facts.YEAR,)).fetchone()[0])
+            self.assertEqual(kinds["power"]["listed"] - len(joint["power"]), db.execute("SELECT count(*) FROM sites WHERE year = ? AND gas_mcf > 0", (facts.YEAR,)).fetchone()[0])
         reported = [r for r in facts.table(f"{TWIN}/sources/phmsagas_liquefied_natural_gas_2010_present.zip", f"LNG AR {facts.YEAR} Part B.csv") if r["FACILITY_NAME"].strip()]
-        self.assertEqual(kinds["lng"]["listed"], len(reported) + len(sites.BEYOND))
+        self.assertEqual(kinds["lng"]["listed"], len(reported) + len(sites.BEYOND) + len(joint["lng"]) + len(sites.OPENED["lng"]))
         # The two kinds that the map had before are counted in its own files.
         with open(f"{HERE}/../../data/national/facts.json") as f:
             self.assertEqual(len(json.load(f)["stations"]), len(facts.stations(SOURCES)))
@@ -175,6 +262,11 @@ class Shipped(unittest.TestCase):
         self.assertEqual(len(head["stores"]), sum(s["state"] != "AK" and s["holds"] > 0 for s in facts.stores(TWIN)))
         # The addresses, telephone numbers and web sites the federal lists give, looked for anywhere in the text.
         text = json.dumps(shipped(), ensure_ascii=False).upper()
+        with patch.object(sites, "UNREAD", re.compile("(?!)")):
+            whole = [r for name, *_ in books.values() for r in sites.joint(SOURCES, name)]
+        written = {v.strip().upper() for r in whole for k, v in r.items() if re.search("Address|Zip", k) and re.search(r"\d", v) and len(v) > 5}
+        self.assertGreater(len(written), 50)
+        self.assertEqual([v for v in written if v in text], [])
         for r in records["tanks"] + records["pumps"]:
             for key in ("ADDRESS", "TELEPHONE", "WEBSITE"):
                 value = (r.get(key) or "").strip().upper()

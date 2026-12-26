@@ -3,6 +3,9 @@
 Tank farms, pump stations, refineries, gas plants, LNG, power plants and the rest, each from the public file that lists it. The
 map draws them and the flow solver doesn't use them, so this can run without the rest of the build.
 
+The plants of Canada and Mexico are from the list that their governments and the United States' keep together (NACEI), whose
+last edition is of 2017, and three that opened since.
+
 The federal files also give street addresses and telephone numbers. None of them is read here.
 """
 import csv
@@ -10,10 +13,12 @@ import glob
 import gzip
 import io
 import json
+import math
 import os
 import re
 import sqlite3
 import sys
+import xml.etree.ElementTree
 import zipfile
 from collections import Counter
 
@@ -47,10 +52,8 @@ TERMINAL = {
     "11481": "ECOELECTRICA LNG TERMINAL",
     "11581": "AMERICAN LNG HIALEAH TERMINAL",
 }
-# Terminals outside PHMSA's reports, in other countries or at sea: the name to give, its state or country, and what it does.
+# Terminals at sea, outside PHMSA's reports: the name to give, where it is, and what it does.
 BEYOND = {
-    "CANAPORT LNG": ("Saint John LNG", "New Brunswick, Canada", "import"),
-    "ENERGIA COSTA AZUL TERMINAL": ("Energía Costa Azul", "Baja California, Mexico", "import"),
     "NORTHEAST GATEWAY ENERGY BRIDGE LLC": ("Northeast Gateway", "the sea off Massachusetts", "import"),
 }
 # LNG plants reported with no ZIP code that has a place → the town, township or county in their names, in the Census's lists.
@@ -68,6 +71,33 @@ NAMED = {
     "11302": ("places", "NH", "Concord city"),
     "11303": ("cousubs", "NH", "Tilton town"),
     "11361": ("counties", "PR", "San Juan Municipio"),
+}
+
+# The second and later sources of a kind, which `keep` names by their number here plus one.
+JOINT = {"source": "NACEI joint list of energy plants", "year": 2017}
+LATER = {"source": "Wikipedia", "year": 2026}
+# Opened since the joint list was made. An export plant's 14 million tonnes a year is 1.84 billion cubic feet a day, and its tank's
+# 225,000 cubic metres are 1.42 million barrels.
+OPENED = {
+    "lng": [("LNG Canada", "LNG Canada Development", "British Columbia, Canada", (-128.6837, 54.0232), {"town": "Kitimat", "role": "export", "makes": 1842, "since": 2025, "tanks": 1, "size": 1_420_000})],
+    "refineries": [
+        ("Sturgeon", "North West Redwater Partnership", "Alberta, Canada", (-113.1258, 53.8388), {"size": 80_000}),
+        ("Olmeca", "Pemex", "Tabasco, Mexico", (-93.1909, 18.4220), {"town": "Dos Bocas", "size": 340_000}),
+    ],
+}
+# In the joint list, and refining crude no longer: Come By Chance has made diesel from plants' oils since 2024.
+CONVERTED = {"North Atlantic (NARL)"}
+# Power plants that the joint list puts 4 to 250 km from where they are. Of its other gas-fired ones, all but five are within a
+# mile of a gas-fired plant in OpenStreetMap, and half within 150 m. Those five aren't drawn there.
+ASTRAY = {"Altos Hornos de México", "Cogeneración De Energía Limpia De Cosoleacaque", "Energía San Luis de la Paz", "Energía de Ramos", "Fuerza y Energía de Hermosillo", "México Generadora De Energía"}
+# How many tanks a terminal has, which the joint list doesn't say. From its owner, and from the Oil & Gas Journal.
+GREAT = {"Canaport": 3, "Terminal KMS": 2}
+# Names that the joint list has in another form, or an old one.
+SAID = {
+    "Canaport": "Saint John LNG",
+    "Terminal Altamira": "Altamira LNG",
+    "Terminal KMS": "Manzanillo LNG",
+    "Korean Gas Corporation(Korea), Mitsui & Co.Ltd.(Japon) y Samsung C&T Corporation(Korea).": "Korea Gas, Mitsui and Samsung C&T",
 }
 
 CODES = set("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split())
@@ -102,6 +132,87 @@ def called(name, short=True):
     return name.replace(" - ", ", ").strip(" ,-")
 
 
+# What a company in Canada or Mexico is in law, at the end of its name.
+ABROAD = re.compile(r",?\s*(\(?\d+(\.\d+)?%\)?|\bS\.?\s*A\.?\s*P\.?\s*I\.?\s*de\s*C\.?\s*V\b\.?|\bS\.?\s*A\.?(\s*de\s*C\.?\s*V\b\.?)?|\bS\.?\s*de\s*R\.?\s*L\.?(\s*de\s*C\.?\s*V\b\.?)?|\bB\.V\.|\b(Limited Partnership|Partnership|Corporation|Corp|Company|Limited|Ltd|ULC|Inc|LP|L\.P)\b\.?)$", re.I)
+
+
+def abroad(name, spanish=False, company=False):
+    """A name from the joint list as a person would write it. They are in small letters already, but for a few."""
+    if name in SAID:
+        return SAID[name]
+    name = re.split(r"\n| / ", (name or "").strip())[0]
+    if company:
+        name = re.sub(r"\s*\([^()]*[^()\d%][^()]*\)$", "", name)
+    name = " ".join(re.sub(r"^\d{5,} (?!Alberta|B\.?C)", "", name).split())
+    for _ in range(4 if company else 0):
+        name = ABROAD.sub("", name).strip(" ,")
+    if len(name) > 12 and name.isupper():
+        name = name.title()
+    if spanish:
+        name = re.sub(r"(?<= )(De|Del|Y)(?= )", lambda m: m[0].lower(), name)
+        name = re.sub(r"(?<= de )(La|Las|Los|El)(?= )", lambda m: m[0].lower(), name)
+        name = re.sub(r"\bCd\.", "Ciudad", name)
+        name = re.sub(r"\b(Ii|Iii|Iv|Vi|Vii|Viii|Ix|Bc)$", lambda m: m[0].upper(), name)
+        name = re.sub(r"(?<= )(?!(?:de|del|la|las|los|el|y)\b)[a-záéíóúñ]", lambda m: m[0].upper(), name)
+    return name
+
+
+# Columns of the joint list that are never read.
+UNREAD = re.compile("Address|Zip")
+
+
+def joint(sources, name):
+    """The records for Canada and Mexico in one workbook of the joint list, but for the columns with street addresses and postal
+    codes, which are never read."""
+    say = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    (path,) = glob.glob(f"{sources}/nacei/{name}_NorthAmerica_*.xlsx") or [None]
+    if not path:
+        raise FileNotFoundError(f"{sources}/nacei/{name}")
+    with zipfile.ZipFile(path) as z:
+        words = ["".join(t.text or "" for t in s.iter(f"{say}t")) for s in xml.etree.ElementTree.fromstring(z.read("xl/sharedStrings.xml"))]
+        rows = xml.etree.ElementTree.fromstring(z.read("xl/worksheets/sheet1.xml")).iter(f"{say}row")
+        head = None
+        for row in rows:
+            cells = {re.match("[A-Z]+", c.get("r"))[0]: (words[int(v.text)] if c.get("t") == "s" else v.text) for c in row.iter(f"{say}c") if (v := c.find(f"{say}v")) is not None}
+            if head is None:
+                if "Country" in cells.values():
+                    head = {k: v for k, v in cells.items() if not UNREAD.search(v)}
+                continue
+            r = {v: cells.get(k, "") for k, v in head.items()}
+            if r["Country"] in ("Canada", "Mexico"):
+                yield r
+
+
+def beyond(out, sources, name, about):
+    """Adds the plants of Canada and Mexico to a kind. `about` says what is kept of a record, or in words why it is left out."""
+    out.also.append(JOINT)
+    seen = {}
+    for r in joint(sources, name):
+        mexico, title = r["Country"] == "Mexico", r.get("Facility Name") or r["Terminal Name"]
+        more = about(r)
+        company = abroad(r.get("Operator Name") or r["Owner Name (Company)"], mexico, True)
+        at = float(r["Longitude"]), float(r["Latitude"])
+        if not isinstance(more, str):
+            # The same name, company and figures a few kilometres off is the same plant.
+            others = seen.setdefault((title, company, *more.values()), [])
+            if any(math.dist(albers(*at), o) < 5000 for o in others):
+                more = "listed twice"
+            others.append(albers(*at))
+        if isinstance(more, str):
+            out.leave(more)
+            continue
+        out.keep(abroad(title, mexico), company, f"{r['State / Province / Territory']}, {r['Country']}", at, MILE, elsewhere=len(out.also), **{"town": abroad(r["City (Site Name)"], mexico), **more})
+    return out
+
+
+def opened(out, kind):
+    """Adds the plants of a kind that opened there since."""
+    out.also.append(LATER)
+    for name, company, state, at, more in OPENED[kind]:
+        out.keep(name, company, state, at, elsewhere=len(out.also), **more)
+    return out
+
+
 def features(sources, pattern):
     """Every record of the files a pattern names, in the order they were served."""
     paths = sorted(glob.glob(f"{sources}/{pattern}"))
@@ -113,11 +224,11 @@ def features(sources, pattern):
 
 
 class Listing:
-    """One kind of plant: what its source lists, what is kept of it, and why the rest is left out. `also` is a second source,
-    for the plants marked as elsewhere."""
+    """One kind of plant: what its source lists, what is kept of it, and why the rest is left out. `also` has the other sources,
+    and a plant from one of them has its number there, from 1, as `elsewhere`."""
 
     def __init__(self, source, year, also=None):
-        self.source, self.year, self.also = source, year, also
+        self.source, self.year, self.also = source, year, list(also or [])
         self.listed, self.left, self.kept = 0, Counter(), []
 
     def leave(self, why):
@@ -191,7 +302,13 @@ def refineries(sources):
     out = Listing("EIA refinery capacity", 2024)
     for r in features(sources, "refineries-us-*.json"):
         out.keep(called(r["Site"]), called(r["Company"]) or called(r["Corp"]), STATES[r["State"]], (r["Longitude"], r["Latitude"]), size=round(1000 * (r["Atmos__Crude_Dist"] or 0)) or None, cracks=round(1000 * (r["Catalytic_Cracking"] or 0)) or None)
-    return out
+
+    def about(r):
+        role = {"Upgrader": "upgrader", "Asphalt Refinery": "asphalt"}.get(r["Type"])
+        thousand = lambda column: round(1000 * float(r[column] or 0)) or None
+        return "no longer refines crude oil" if r["Facility Name"] in CONVERTED else {"role": role, "size": thousand("Atmospheric Distillation (Mb/d)"), "cracks": thousand("Catalytic Disintegration (Mb/d)")}
+
+    return opened(beyond(out, sources, "Refineries", about), "refineries")
 
 
 def crackers(sources):
@@ -208,7 +325,8 @@ def processing(sources):
     out = Listing("EIA gas processing plants", 2017)
     for r in features(sources, "gas-plants-*.json"):
         out.keep(called(r["Plant_Name"]), called(r["Operator"]) or called(re.sub(r"\s*\d+%$", "", r["Owner"] or "")), r["State"], (r["Longitude"], r["Latitude"]), town=called(r["City"]), size=r["Cap_MMcfd"] or None, took=r["Plant_Flow"] or None)
-    return out
+    # Alberta's stand at the middle of a quarter-mile square of the land survey.
+    return beyond(out, sources, "NaturalGasProcessingPlants", lambda r: {"size": round(float(r["Capacity (MMcf/d)"]), 2) or None})
 
 
 def rail(sources):
@@ -227,7 +345,7 @@ def reserve(sources):
     return out
 
 
-def power(twin):
+def power(twin, sources):
     """Power plants that burned gas over the year, million cubic feet on an average day, and what their gas units can make, MW
     (EIA Forms 923 and 860)."""
     out = Listing("EIA power plants", facts.YEAR)
@@ -240,7 +358,12 @@ def power(twin):
             if re.match(r"\d+ .*\b(Street|St|Road|Rd|Avenue|Ave|Drive|Dr)\b\.?$", name):
                 name = f"{company} plant"  # one that is called by its address
             out.keep(name, company, state, (lon, lat), size=round(burned / 1000 / 365, 2) or None, mw=round(watts) if watts else None)
-    return out
+
+    def about(r):
+        mw = round(float(r["Natural Gas (MW)"] or 0))
+        return "burns no gas" if not mw else "listed miles from where it is" if r["Facility Name"] in ASTRAY else {"mw": mw}
+
+    return beyond(out, sources, "PowerPlantsAllGE100MW", about)
 
 
 def gazetteer(sources, name):
@@ -254,7 +377,7 @@ def gazetteer(sources, name):
 def lng(twin, sources):
     """Where gas is chilled to a liquid, kept as one or turned back (PHMSA's annual reports). They give a ZIP code and no
     position, so all but the big terminals stand at the middle of their ZIP code or town, and say so."""
-    out = Listing("PHMSA LNG annual reports", facts.YEAR, {"source": "HIFLD LNG terminals", "year": 2019})
+    out = Listing("PHMSA LNG annual reports", facts.YEAR, [{"source": "HIFLD LNG terminals", "year": 2019}])
     placed = {r["NAME"]: r for r in features(sources, "lng-terminals-*.json")}
     zips = dict(gazetteer(sources, "zip-centers.zip"))
     towns = {k: dict(gazetteer(sources, f"{k}-gazetteer.zip")) for k in {k for k, *_ in NAMED.values()}}
@@ -299,13 +422,15 @@ def lng(twin, sources):
         out.keep(name, called(r["PARTA2NAMEOFCOMP"]), state, at, known, role=role, size=round(number(r["TOTAL_CAPACITY_BBLS"])) or None, tanks=round(number(r["NO_OF_LNG_TANKS"])) or None, makes=makes or None, sends=sends or None, since=int(since[0]) if since else None)
     for name, (said, where, role) in BEYOND.items():
         t = placed[name]
-        out.keep(said, called(t["OWNER"]), where, (t["LONGITUDE"], t["LATITUDE"]), close(t), role=role, sends=1000 * t["CURRENTCAP"] if t["CURRENTCAP"] > 0 else None, elsewhere=True)
-    return out
+        out.keep(said, called(t["OWNER"]), where, (t["LONGITUDE"], t["LATITUDE"]), close(t), role=role, sends=1000 * t["CURRENTCAP"] if t["CURRENTCAP"] > 0 else None, elsewhere=1)
+    # What a terminal stores is in millions of cubic metres of liquid. All four take gas in.
+    beyond(out, sources, "LNG_ImportExportTerminals", lambda r: {"role": r["Import / Export"].lower(), "sends": round(1000 * float(r["Regasification Capacity (Bcf/d)"])), "size": 10_000 * round(628.981 * float(r["Storage Capacity (Mm³)"])), "tanks": GREAT.get(r["Terminal Name"])})
+    return opened(out, "lng")
 
 
 def main(twin, sources, out):
     companies = {}
-    kinds = {"lng": lng(twin, sources), "refineries": refineries(sources), "processing": processing(sources), "tanks": tanks(sources), "reserve": reserve(sources), "pumps": pumps(sources), "crackers": crackers(sources), "power": power(twin), "rail": rail(sources)}
+    kinds = {"lng": lng(twin, sources), "refineries": refineries(sources), "processing": processing(sources), "tanks": tanks(sources), "reserve": reserve(sources), "pumps": pumps(sources), "crackers": crackers(sources), "power": power(twin, sources), "rail": rail(sources)}
     made = {"unit": UNIT, "kinds": {k: v.columns(companies) for k, v in kinds.items()}}
     made["companies"] = list(companies)
     with open(f"{out}/sites.json.gz", "wb") as f:

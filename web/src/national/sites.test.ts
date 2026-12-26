@@ -22,7 +22,7 @@ describe("the plants", () => {
     for (const [kind, k] of Object.entries(file.kinds)) {
       expect(k.count, kind).toBe(k.listed - Object.values(k.left).reduce((a, b) => a + b, 0));
       expect(of(kind as Kind).length, kind).toBe(k.count);
-      for (const [column, v] of Object.entries(k)) if (Array.isArray(v)) expect(v.length, `${kind} ${column}`).toBe(k.count);
+      for (const [column, v] of Object.entries(k)) if (Array.isArray(v) && column !== "also") expect(v.length, `${kind} ${column}`).toBe(k.count);
     }
     // The search finds a station by its place in the list, so they come first and in their own order.
     expect(all.slice(0, facts.stations.length).map((s) => [s.kind, s.name])).toEqual(facts.stations.map((s) => ["compressors", s.name]));
@@ -40,9 +40,24 @@ describe("the plants", () => {
     expect(cushing.reduce((a, s) => a + (s.size ?? 0), 0) / 1e6).toBeCloseTo(88.7, 1);
     expect(of("reserve").reduce((a, s) => a + s.size!, 0)).toBe(713_500_000);
     // EIA's own total for January 2024 is 18.4 million barrels a day in use, and this counts what stands idle too.
-    const crude = of("refineries").reduce((a, s) => a + s.size!, 0) / 1e6;
+    const ours = of("refineries").filter((s) => !s.elsewhere), crude = ours.reduce((a, s) => a + s.size!, 0) / 1e6;
     expect(crude).toBeGreaterThan(18);
     expect(crude).toBeLessThan(20);
+  });
+
+  test("Canada's and Mexico's plants say which country they are in and which list they are from", () => {
+    const abroad = all.filter((s) => s.elsewhere), within = (country: string) => abroad.filter((s) => s.state!.endsWith(`, ${country}`));
+    expect([within("Canada").length, within("Mexico").length, abroad.length]).toEqual([791, 77, 869]);
+    expect(new Set(abroad.map((s) => `${s.source}, ${s.year}`))).toEqual(new Set(["NACEI joint list of energy plants, 2017", "Wikipedia, 2026", "HIFLD LNG terminals, 2019"]));
+    // Pemex's six older refineries can take in 1.64 million barrels a day, and Olmeca 340,000.
+    expect(of("refineries").filter((s) => s.state!.endsWith("Mexico")).reduce((a, s) => a + s.size!, 0)).toBe(1_980_000);
+    expect(about(named("refineries", "Syncrude"))).toEqual({ kind: "Oil sands upgrader", what: "Makes the tar of the oil sands into a light crude that a refinery can take.", rows: [["Can take in", "464,800 barrels a day"]] });
+    expect(about(named("refineries", "Moose Jaw")).kind).toBe("Asphalt refinery");
+    expect(whereabouts(named("refineries", "Tula"), {})).toBe("Tula de Allende, Hidalgo, Mexico");
+    // No list says what these burn or hold, so what they can do says how large they are drawn.
+    expect(brief(named("power", "Altamira II"))).toMatch(/^Gas-fired power plant · \d{3} MW$/);
+    expect(since(named("lng", "LNG Canada"))).toBe(COUNTRY);
+    expect(about(named("lng", "Altamira LNG")).rows).toEqual([["Can turn liquid to gas", "1.12 billion ft³ a day"], ["It can hold", "1.9 million barrels"]]);
   });
 
   test("a capacity that can't be right is not shown", () => {
@@ -79,7 +94,7 @@ describe("the plants", () => {
     expect(about(site({ kind: "compressors", units: 1 })).rows).toEqual([["Has", "1 compressor"]]);
     expect(brief(site({ kind: "pumps" }))).toBe("Pump station");
     expect(whereabouts(site({ town: "Cushing", state: "OK" }), { OK: "Oklahoma" })).toBe("Cushing, Oklahoma");
-    expect(whereabouts(named("lng", "Energía Costa Azul"), {})).toBe("Baja California, Mexico");
+    expect(whereabouts(named("lng", "Energía Costa Azul"), {})).toBe("Ensenada, Baja California, Mexico");
   });
 });
 

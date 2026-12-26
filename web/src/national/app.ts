@@ -984,7 +984,7 @@ ${sourced(s)}${s.known < 2 ? `
       const q = nearestOn(map.shape(i), x, y);
       return Math.hypot(q.x - x, q.y - y);
     };
-    const near = [6000, 50_000, 500_000].map((r) => map.within(x, y, r)).find((r) => r.length)!;
+    const near = [6000, 50_000, 500_000, 5_000_000].map((r) => map.within(x, y, r)).find((r) => r.length)!;
     const link = near.reduce((a, b) => (away(b) < away(a) ? b : a)), { kind, rows } = about(s), wet = own.filter((t) => t.roof !== "dome");
     await stand({ link, x, y }, {
       name: s.name,
