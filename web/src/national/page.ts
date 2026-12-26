@@ -43,6 +43,8 @@ const table = borders
 const SOURCES: [name: string, what: string, url: string][] = [
   ["EIA pipeline maps", "The routes and owners of every line drawn", "https://www.eia.gov/maps/layer_info-m.php"],
   ["EIA natural gas data", `Production, use, storage and border trade by month, and state-to-state flow, ${facts.year}`, "https://www.eia.gov/naturalgas/data.php"],
+  ["EIA gas reserves", `How the gas of Texas, New Mexico, Louisiana and California is split between producing districts, ${facts.districts.TX!.year}`, "https://www.eia.gov/naturalgas/crudeoilreserves/"],
+  ["Railroad Commission of Texas", "The counties in each of the state’s oil and gas districts", "https://rrc.texas.gov/about-us/locations/oil-gas-counties-districts"],
   ["EIA Form 923", `Gas burned by each power plant, ${facts.year}`, "https://www.eia.gov/electricity/data/eia923/"],
   ["PHMSA annual reports", `Each operator’s miles of pipe by size and its barrel-miles, ${facts.year}, or an earlier year where a line was sold or the latest report can’t be right`, "https://www.phmsa.dot.gov/data-and-statistics/pipeline/gas-distribution-gas-gathering-gas-transmission-hazardous-liquids"],
   ["PHMSA underground storage reports", `Where each gas store lies, how deep, what it holds, and what it gave back and took in, ${facts.year}`, "https://www.phmsa.dot.gov/data-and-statistics/pipeline/gas-distribution-gas-gathering-gas-transmission-hazardous-liquids"],

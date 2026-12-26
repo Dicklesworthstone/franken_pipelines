@@ -2,7 +2,8 @@
 
 EIA reports production, use and border trade by state or by crossing, never by place on a line. So this places them:
 
-  production     on the field compressor stations of the state (those of companies with no line on the map), by horsepower
+  production     on the gatherers' compressor stations of the state, by horsepower. Where it has none, on the ends of its
+                 branch lines, evenly over the state or over each of its districts where EIA gives the gas by district
   offshore gas   on the outer ends of the lines in federal waters
   power plants   on the line nearest each plant, by the gas each burned
   storage        on the line nearest each underground store, by the gas each gave back and took in over the year
@@ -63,10 +64,21 @@ def merged(count, ties):
     return np.array([number.setdefault(union.find(n), len(number)) for n in range(count)])
 
 
-def place(nodes, state, degree, onshore, gas, offshore, points, places, small, plants, stations, mapped, stores=(), days=365, own={}):
+def richness(state, district, ends, made):
+    """How much of its state's field gas each place takes, next to the others there: the part its district made, over the line ends
+    the district has. 1 at every end in a state that isn't split. `made` is {state: {district: part of the state's gas}}."""
+    many = Counter((state[n], district[n]) for n in ends)
+    out = np.zeros(len(state))
+    for n in ends:
+        parts = made.get(state[n])
+        out[n] = parts.get(district[n], 0) / many[state[n], district[n]] if parts else 1
+    return out
+
+
+def place(nodes, state, degree, onshore, gas, offshore, points, places, small, plants, stations, mapped, stores=(), days=365, own={}, rich=None):
     """Net gas put in at each node (standard m³/s; below zero where it leaves), balanced over the whole network, and what
     each part came to. `onshore` marks nodes inside a state; `mapped` holds the operators that have a line on the map. The
-    volumes are those of so many `days`. `own` lists the nodes on each operator's lines."""
+    volumes are those of so many `days`. `own` lists the nodes on each operator's lines. `rich` is `richness`, or all ends alike."""
     put = np.zeros(len(nodes))
     xy = np.array([albers(*n[:2]) for n in nodes])
     tree = cKDTree(xy)
@@ -78,7 +90,8 @@ def place(nodes, state, degree, onshore, gas, offshore, points, places, small, p
     field = defaultdict(list)
     typical = np.median([s["hp"] for s in stations if s["hp"]])
     for s in stations:
-        if s["key"] in mapped or s["owner"] in mapped:
+        # A company whose lines aren't on the map is a gatherer, unless it is an interstate pipeline that the map leaves out.
+        if s["interstate"] or s["key"] in mapped or s["owner"] in mapped:
             continue
         d, n = tree.query(albers(*s["at"]))
         if d < NEAR and state[n]:
@@ -88,7 +101,7 @@ def place(nodes, state, degree, onshore, gas, offshore, points, places, small, p
             missed["production"] += a["production"]
             missed["use"] += a["consumption"]
             continue
-        spots = field.get(code) or [(n, 1.0) for n in by_state[code]]
+        spots = field.get(code) or [(n, 1.0 if rich is None else rich[n]) for n in by_state[code]]
         total = sum(w for _, w in spots)
         for n, w in spots:
             kinds["field"][n] += a["production"] * w / total

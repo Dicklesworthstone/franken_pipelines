@@ -97,7 +97,7 @@ test("every station on a line says how far from it the station stands", () => {
       continue;
     }
     if (s.link >= net.gas || !(s.metres! >= 0 && s.metres! <= 3000)) throw Error(`${s.name}: link ${s.link} at ${s.metres} m`);
-    // The build measures to the line's own points. The drawn line leaves some of those out, by up to 60 m, and rounds to 10.
+    // The build measures to the line as its source has it. The drawn line leaves out corners, by up to 60 m, and rounds to 10.
     const [x, y] = [s.x * net.unit, s.y * net.unit], n = nearestOn(net.points.subarray(net.starts[s.link]! * 2, net.starts[s.link + 1]! * 2), x, y);
     if (Math.hypot(n.x - x, n.y - y) > s.metres! + 80) throw Error(`${s.name} stands ${Math.round(Math.hypot(n.x - x, n.y - y))} m from its line, not ${s.metres}`);
   }
@@ -530,6 +530,37 @@ test("Canada's points: in Canada or on its border, and a border flow agrees with
   const nearest = link.reduce((a, b) => (gap(b) < gap(a) ? b : a));
   expect(gap(nearest)).toBeLessThan(5000);
   expect(Math.abs(now.flow[nearest]!) / out).toBeCloseTo(1, 1);
+});
+
+test("gas runs east out of the Rockies on Rockies Express, and out of the Permian", () => {
+  // Gas once came in beyond the Cheyenne hub, which left this line empty there, and none of Texas's came in out west.
+  const BCF = 28316846.592 / 86400;
+  const lon = (k: number) => lonlat(net.points[k * 2]! * net.unit, net.points[k * 2 + 1]! * net.unit)[0];
+  const eastward = (west: number, east: number) => {
+    let sum = 0, all = 0;
+    for (let i = 0; i < net.gas; i++) {
+      if (!/^Rockies Express/.test(facts.companies[net.company[i]!]!.name)) continue;
+      const a = lon(net.starts[i]!), b = lon(net.starts[i + 1]! - 1);
+      if (Math.min(a, b) < west || Math.max(a, b) > east) continue;
+      sum += now.flow[i]! * (b - a);
+      all += Math.abs(b - a);
+    }
+    return sum / all / BCF;
+  };
+  // From the hub to Peetz, on to the Nebraska line, and across Nebraska. Billion cubic feet a day.
+  for (const [west, east] of [[-104.7, -103.1], [-103, -101], [-101, -96]] as const) if (!(eastward(west, east) > 0.5)) throw Error(`${eastward(west, east)} between ${-west} and ${-east} W`);
+
+  const made = facts.districts.TX!.made;
+  expect(Object.values(made).reduce((s, v) => s + v, 0)).toBeCloseTo(1, 2);
+  // Districts 7C, 8 and 8A are the Permian of Texas. The box takes in New Mexico's side too, which only adds to it.
+  const permian = made.RTX07C! + made.RTX08! + made.RTX08A!;
+  expect(permian).toBeGreaterThan(0.3);
+  let out = 0;
+  for (let p = 0; p < flow.places; p++) {
+    const [x, y] = lonlat(flow.arrays.x![p]! * net.unit, flow.arrays.y![p]! * net.unit);
+    if (x > -105 && x < -100.5 && y > 30 && y < 33.6) out += flow.arrays.put![p]! / BCF;
+  }
+  expect(out).toBeGreaterThan((permian * facts.accounts.TX!.production!) / 365);
 });
 
 test("a reported flow reads as a sentence, in the units its trade uses", () => {

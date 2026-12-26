@@ -15,10 +15,11 @@ import zipfile
 from collections import Counter, defaultdict
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from model import bore
 from names import SOLD, key
-from network import MILE
+from network import MILE, albers
 
 YEAR = 2025
 # PHMSA's reports are CSV files from this year on.
@@ -45,6 +46,31 @@ PLACES = {
     "Otay Mesa": (-116.94, 32.55), "Marysville": (-82.47, 42.91), "Port of Del Bonita": (-112.79, 49.0), "Port Huron": (-82.42, 42.98),
 }
 DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+# The states whose gas EIA gives by district: its mark for each district, and the counties in it. None stands for all the rest.
+# Texas's are the Railroad Commission's list, and the others the maps in the instructions to EIA's Form EIA-23L, which cut Los
+# Angeles County in two. All of it is counted with the basin here.
+DISTRICTS = {
+    "TX": {
+        "RTX01": "Atascosa Bandera Bastrop Bell Bexar Blanco Burnet Caldwell Comal Dimmit Edwards Frio Gillespie Gonzales Guadalupe Hays Kendall Kerr Kinney LaSalle Llano Mason Maverick McMullen Medina Milam Real Travis Uvalde ValVerde Williamson Wilson Zavala",
+        "RTX02": "Bee Calhoun DeWitt Goliad Jackson Karnes Lavaca LiveOak Refugio Victoria",
+        "RTX03": "Austin Brazoria Brazos Burleson Chambers Colorado Fayette FortBend Galveston Grimes Hardin Harris Jasper Jefferson Lee Liberty Madison Matagorda Montgomery Newton Orange Polk SanJacinto Trinity Tyler Walker Waller Washington Wharton",
+        "RTX04": "Aransas Brooks Cameron Duval Hidalgo JimHogg JimWells Kenedy Kleberg Nueces SanPatricio Starr Webb Willacy Zapata",
+        "RTX05": "Bosque Collin Dallas Delta Ellis Falls Fannin Freestone Henderson Hill Hopkins Hunt Johnson Kaufman Lamar Leon Limestone McLennan Navarro Rains Robertson Rockwall Tarrant VanZandt",
+        "RTX06": "Anderson Angelina Bowie Camp Cass Cherokee Franklin Gregg Harrison Houston Marion Morris Nacogdoches Panola RedRiver Rusk Sabine SanAugustine Shelby Smith Titus Upshur Wood",
+        "RTX07B": "Brown Callahan Coleman Comanche Coryell Eastland Erath Fisher Hamilton Haskell Hood Jones Lampasas McCulloch Mills Nolan PaloPinto Parker SanSaba Shackelford Somervell Stephens Stonewall Taylor Throckmorton",
+        "RTX07C": "Coke Concho Crockett Irion Kimble Menard Reagan Runnels Schleicher Sutton Terrell TomGreen Upton",
+        "RTX08": "Andrews Brewster Crane Culberson Ector ElPaso Glasscock Howard Hudspeth JeffDavis Loving Martin Midland Mitchell Pecos Presidio Reeves Sterling Ward Winkler",
+        "RTX08A": "Bailey Borden Cochran Cottle Crosby Dawson Dickens Floyd Gaines Garza Hale Hockley Kent King Lamb Lubbock Lynn Motley Scurry Terry Yoakum",
+        "RTX09": "Archer Baylor Clay Cooke Denton Foard Grayson Hardeman Jack Knox Montague Wichita Wilbarger Wise Young",
+        "RTX10": "Armstrong Briscoe Carson Castro Childress Collingsworth Dallam DeafSmith Donley Gray Hall Hansford Hartley Hemphill Hutchinson Lipscomb Moore Ochiltree Oldham Parmer Potter Randall Roberts Sherman Swisher Wheeler",
+    },
+    "NM": {"RNMEAST": "Chaves Colfax Curry DeBaca Eddy Guadalupe Harding Lea Lincoln Mora Otero Quay Roosevelt SanMiguel Union", "RNMWEST": None},
+    "LA": {
+        "RLAN": "Avoyelles Bienville Bossier Caddo Caldwell Catahoula Claiborne Concordia DeSoto EastCarroll Franklin Grant Jackson LaSalle Lincoln Madison Morehouse Natchitoches Ouachita Rapides RedRiver Richland Sabine Tensas Union Vernon Webster WestCarroll Winn",
+        "RLASO": None,
+    },
+    "CA": {"RCAC": "Monterey SanLuisObispo SantaBarbara SantaClara SantaCruz Ventura", "RCAL": "Imperial LosAngeles Orange Riverside SanBernardino SanDiego", "RCAJ": None},
+}
 SMALL = 100  # a point with no position here may carry up to this much, in million cubic feet: truck and barge loads
 
 
@@ -197,7 +223,8 @@ def volumes(rows):
 
 
 def stations(sources):
-    """The compressor stations in service in the lower 48: name, operator, place, horsepower and units (None if not given)."""
+    """The compressor stations in service in the lower 48: name, operator, place, horsepower and units (None if not given), and
+    whether an interstate pipeline runs it. One does if the file has it from FERC's Form 2, which only they fill in."""
     out = []
     for path in sorted(glob.glob(f"{sources}/compressors-*.json")):
         with open(path) as f:
@@ -207,8 +234,33 @@ def stations(sources):
             if a["STATUS"] != "IN SERVICE" or a["COUNTRY"] != "USA":
                 continue
             hp, units = a["CERT_HP"], a["NUM_UNITS"]
-            out.append({"name": a["NAME"], "operator": a["OPERATOR"], "key": key(a["OPERATOR"]), "owner": key(a["PIPECO"]), "at": (a["LONGITUDE"], a["LATITUDE"]), "hp": hp if hp and hp > 0 else None, "units": units if units and units > 0 else None})
+            out.append({"name": a["NAME"], "operator": a["OPERATOR"], "key": key(a["OPERATOR"]), "owner": key(a["PIPECO"]), "at": (a["LONGITUDE"], a["LATITUDE"]), "hp": hp if hp and hp > 0 else None, "units": units if units and units > 0 else None, "interstate": bool(re.search(r"FERC F(OR|RO)M 2", a["SOURCE"])), "county": (a["STATE"], a["COUNTY"])})
     return out
+
+
+class Districts:
+    """Which of EIA's production districts a place is in. A place is taken to be in the county of the nearest power plant or
+    compressor station, whose counties EIA and the station file give."""
+
+    def __init__(self, twin, stations):
+        db = sqlite3.connect(f"file:{twin}/study/Power.sqlite?mode=ro&immutable=1", uri=True)
+        known = [((float(x), float(y)), s, c) for s, c, x, y in db.execute("SELECT DISTINCT state, county, longitude, latitude FROM plants WHERE longitude <> '' AND latitude <> ''")]
+        known += [(s["at"], *s["county"]) for s in stations]
+        plain = lambda name: re.sub(r"[^A-Z]", "", (name or "").upper())
+        self.near = {}
+        for state, districts in DISTRICTS.items():
+            home = {plain(c): d for d, counties in districts.items() if counties for c in counties.split()}
+            rest = next((d for d, counties in districts.items() if counties is None), None)
+            here = [(albers(*at), d) for at, s, c in known if s == state and plain(c) and (d := home.get(plain(c), rest))]
+            if here:
+                self.near[state] = cKDTree(np.array([at for at, _ in here])), [d for _, d in here]
+
+    def of(self, state, at):
+        """The mark of the district, or "" in a state that EIA doesn't split."""
+        if state not in self.near:
+            return ""
+        tree, names = self.near[state]
+        return names[tree.query(albers(*at))[1]]
 
 
 class States:
@@ -324,10 +376,13 @@ class GasYear:
     figure can be had for a month of it, numbered from 1, in place of the year."""
 
     def __init__(self, twin):
-        self.series, self.months = {}, {}
+        self.series, self.months, self.split = {}, {}, {}
         with zipfile.ZipFile(f"{twin}/baseline/research-twin/sources/NG.zip") as z, z.open("NG.txt") as f:
             for line in f:
                 s = json.loads(line)
+                if m := re.fullmatch(r"NG\.RNGR20(R\w+)_1\.A", s.get("series_id", "")):
+                    # Dry gas made in a district, in billion cubic feet, in the last year EIA gives.
+                    self.split[m[1]] = max(((int(y), float(v)) for y, v in s["data"] if v is not None and int(y) <= YEAR), default=(0, 0.0))
                 if s.get("units") != "Million Cubic Feet":
                     continue
                 if s.get("f") == "A":
@@ -390,6 +445,12 @@ class GasYear:
     def pipeline_fuel(self):
         """Gas burned to move gas through pipelines and local mains, for the whole country."""
         return self.value("NG.N9170US2.A")
+
+    def districts(self, state):
+        """The part of a state's gas that each of its districts made, and the year that is from. Nothing where EIA has no split."""
+        made = {d: self.split[d] for d in DISTRICTS.get(state, ()) if d in self.split}
+        total = sum(v for _, v in made.values())
+        return ({d: v / total for d, (_, v) in made.items()}, min(y for y, _ in made.values())) if total else ({}, None)
 
     def offshore(self, month=None):
         """Gas brought ashore from federal waters of the Gulf."""

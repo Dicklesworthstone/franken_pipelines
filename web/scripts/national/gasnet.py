@@ -54,12 +54,16 @@ def build(twin, sources):
     stations = facts.stations(sources)
     stores, plants = facts.stores(twin), facts.plants(twin)
     piece = model.merged(count, zip(a, b))
+    districts = facts.Districts(twin, stations)
+    ends = np.flatnonzero((degree == 1) & (group_state != ""))
+    made = {s: year.districts(s) for s in facts.DISTRICTS}
+    rich = model.richness(group_state, {n: districts.of(group_state[n], nodes[first[n]][:2]) for n in ends}, ends, {s: parts for s, (parts, _) in made.items()})
     own = {o: np.unique(np.concatenate([a[operator == o], b[operator == o]])) for o in {f["key"] for f in stores} & set(operator)}
 
     def load(month=None):
         """What each place puts in on an average day of the year, or of one month."""
         gas = {s: year.account(s, month) for s in account}
-        put, kinds, notes = model.place([nodes[i] for i in first], group_state, degree, group_state != "", gas, year.offshore(month), year.points(month), facts.PLACES, facts.SMALL, plants, stations, set(operator), stores, facts.DAYS[month - 1] if month else sum(facts.DAYS), own)
+        put, kinds, notes = model.place([nodes[i] for i in first], group_state, degree, group_state != "", gas, year.offshore(month), year.points(month), facts.PLACES, facts.SMALL, plants, stations, set(operator), stores, facts.DAYS[month - 1] if month else sum(facts.DAYS), own, rich)
         return model.level(put, piece), kinds, notes
 
     put, kinds, notes = load()
@@ -91,4 +95,4 @@ def build(twin, sources):
     inches[one], strands[one], factor[one] = model.fitted(most[one], inches[one], strands[one], factor[one], miles[one], owner[one], stocked)
     k = model.resistance(miles, inches, strands) / factor**2
     q[moving], potential, solved = model.flows(count, a[moving], b[moving], k[moving], put, last)
-    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, months=months, year=year, stores=stores, stations=stations, known=owner != "", inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())
+    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, months=months, year=year, stores=stores, stations=stations, made=made, known=owner != "", inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())

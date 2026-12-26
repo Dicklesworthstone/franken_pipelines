@@ -156,6 +156,10 @@ export interface Facts {
   stations: Station[];
   states: Record<string, string>;
   borders: Border[];
+  /** Each state's gas over the year in billion cubic feet: production, use, storage and trade (EIA). */
+  accounts: Record<string, Record<string, number>>;
+  /** For each state whose gas EIA gives by district: the part each district made, and the year that is for. */
+  districts: Record<string, { year: number; made: Record<string, number> }>;
   /** Gas burned to run the country's gas pipelines, billion cubic feet over the year, as EIA reports it. */
   pipeline_fuel: number;
   checks: {

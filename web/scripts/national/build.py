@@ -27,7 +27,6 @@ from datetime import date
 import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
-from scipy.spatial import cKDTree
 
 import check
 import facts
@@ -172,6 +171,36 @@ def liquid(twin, layer, lines, states, sizes, barrels):
     owner, stocked = model.stocks(filer, state, miles, reported, everyone, other)
     inches, strands = model.diameters(busy, a, b, miles, owner, stocked)
     return nodes, links, joins, miles, operator, inches, strands, owner != "", moved, state
+
+
+class Beside:
+    """Finds the nearest point of a company's own lines, whether or not the drawing has a corner there."""
+
+    def __init__(self, operator, lines):
+        spans = defaultdict(list)
+        for i, points in enumerate(lines):
+            xy = [albers(*p) for p in points]
+            miles = [0.0]
+            for p, q in zip(xy, xy[1:]):
+                miles.append(miles[-1] + math.dist(p, q))
+            spans[operator[i]] += [(*p, *q, u, v, miles[-1], i) for p, q, u, v in zip(xy, xy[1:], miles, miles[1:])]
+        self.spans = {o: np.array(rows) for o, rows in spans.items()}
+
+    def nearest(self, companies, at):
+        """(metres off, line, how far along it from 0 to 1) for the nearest line of any of the companies, or None."""
+        best = None
+        for o in dict.fromkeys(companies):
+            if o not in self.spans:
+                continue
+            p, q, (u, v, whole, line) = self.spans[o][:, :2], self.spans[o][:, 2:4], self.spans[o][:, 4:].T
+            way = q - p
+            long = (way**2).sum(axis=1)
+            t = np.clip(np.divide(((np.asarray(at) - p) * way).sum(axis=1), long, out=np.zeros(len(long)), where=long > 0), 0, 1)
+            off = np.hypot(*(p + t[:, None] * way - at).T)
+            k = int(off.argmin())
+            if best is None or off[k] < best[0]:
+                best = float(off[k]), int(line[k]), float((u[k] + t[k] * (v[k] - u[k])) / whole[k]) if whole[k] else 0.0
+        return best
 
 
 def reduced(n, stations):
@@ -341,25 +370,21 @@ def main(twin, sources, out):
         if older:
             c["barrels_year"] = older
 
-    # Stations go on their own company's line where one is near, or else on any line.
-    middle = [(i, k) for i, (*_, points) in enumerate(n.links) for k in range(len(points))]
-    spot = np.array([albers(*p) for *_, points in n.links for p in points])
-    tree = cKDTree(spot)
+    # A station goes on its own company's line, where one is near.
+    beside = Beside(n.operator, [points for *_, points in n.links])
     pumping, listed = {}, []
     for s in n.stations:
         x, y = albers(*s["at"])
-        hits = sorted(tree.query_ball_point((x, y), ON_LINE), key=lambda e: math.dist(spot[e], (x, y)))
-        own = [e for e in hits if n.operator[middle[e][0]] in (s["key"], s["owner"])]
-        e = own[0] if own else None
+        found = beside.nearest((s["key"], s["owner"]), (x, y))
         entry = {"name": s["name"].title(), "company": spoken(s["operator"], short=True), "x": round(x / UNIT), "y": round(y / UNIT)}
         if s["hp"]:
             entry["hp"] = round(s["hp"])
         if s["units"]:
             entry["units"] = s["units"]
-        if e is not None:
-            i, k = middle[e]
-            entry["link"], entry["metres"] = i, round(math.dist(spot[e], (x, y)))
-            g = int(n.group[n.links[i][1] if k <= len(n.links[i][3]) // 2 else n.links[i][2]])
+        if found and found[0] <= ON_LINE:
+            metres, i, along = found
+            entry["link"], entry["metres"] = i, round(metres)
+            g = int(n.group[n.links[i][1 if along <= 0.5 else 2]])
             pumping[g] = pumping.get(g, 0) + (s["hp"] or 0)
         listed.append(entry)
 
@@ -419,6 +444,8 @@ def main(twin, sources, out):
         # From the first state to the second, in billion cubic feet over the year.
         "borders": [{"from": s, "to": t, "reported": round(truth.get((s, t), 0) / 1000, 1), "solved": round(got.get((s, t), 0) / 1000, 1), "capacity": round(room.get((s, t), 0))} for s, t in sorted({*truth, *got}) if abs(truth.get((s, t), 0)) + abs(got.get((s, t), 0)) > 500],
         "accounts": {s: {k: round(v / 1000, 1) for k, v in a.items()} for s, a in n.account.items()},
+        # The part of its state's gas that each of EIA's districts made, in the last year EIA gives it for.
+        "districts": {s: {"year": y, "made": {d: round(v, 4) for d, v in parts.items()}} for s, (parts, y) in n.made.items() if parts},
         # Billion cubic feet burned to move the gas. Never given to the solver.
         "pipeline_fuel": round(n.pipeline_fuel / 1000, 1),
         "checks": {

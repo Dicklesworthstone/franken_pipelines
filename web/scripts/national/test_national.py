@@ -774,7 +774,7 @@ class Months(unittest.TestCase):
         nodes = [(-83.0, 40.0), (-83.0, 41.0), (-82.0, 40.0), (-82.0, 41.0), (-90.0, 28.0)]
         account = {"OH": y.account("OH", month)}
         stores = [{"key": "A", "state": "OH", "at": (-83.0, 41.0), "gave": 300, "took": 100}, {"key": "B", "state": "OH", "at": (-82.0, 41.0), "gave": 100, "took": 100}, {"key": "C", "state": "OH", "at": (-70.0, 41.0), "gave": 900, "took": 900}]
-        wells = [{"key": "X", "owner": "X", "at": (-83.0, 40.0), "hp": 100}]
+        wells = [{"key": "X", "owner": "X", "at": (-83.0, 40.0), "hp": 100, "interstate": False}]
         days = facts.DAYS[month - 1] if month else sum(facts.DAYS)
         put, kinds, notes = model.place(nodes, np.array(["OH"] * 4 + [""]), np.array([1, 2, 1, 2, 1]), np.array([True] * 4 + [False]), account, y.offshore(month), y.points(month), {"Riverton": (-82.0, 40.0), "Lakeside": (-82.0, 41.0)}, 0, [{"state": "OH", "at": (-83.0, 41.0), "mmcf": 50}], wells, set(), stores, days)
         # Back to million cubic feet over the days in question.
@@ -804,7 +804,7 @@ class Months(unittest.TestCase):
         # The first two places are 7 miles apart and the third is far off.
         nodes = [(-83.0, 40.0), (-83.0, 40.1), (-83.0, 42.0), (-90.0, 28.0)]
         gas = {"OH": {"production": 100, "consumption": 100, "power": 0, "from_storage": 0, "gave": 80, "took": 80}}
-        wells = [{"key": "X", "owner": "X", "at": (-83.0, 42.0), "hp": 1}]
+        wells = [{"key": "X", "owner": "X", "at": (-83.0, 42.0), "hp": 1, "interstate": False}]
         store = {"key": "A", "state": "OH", "at": (-83.0, 40.0), "gave": 80, "took": 20}
         def at(own):
             _, kinds, _ = model.place(nodes, np.array(["OH"] * 3 + [""]), np.ones(4, int), np.array([True] * 3 + [False]), {"OH": {**gas["OH"], "took": 20}}, 0, {}, {}, 0, [], wells, set(), [store], own=own)
@@ -818,13 +818,13 @@ class Months(unittest.TestCase):
         # 100 made and 50 from storage against 120 used leaves 30 over, a quarter of the use.
         gas = {"OH": {"production": 100, "consumption": 120, "power": 0, "from_storage": 50, "gave": 80, "took": 30}}
         store = {"key": "A", "state": "OH", "at": (-83.0, 40.0), "gave": 80, "took": 30}
-        put, _, notes = model.place([(-83.0, 40.0), (-83.0, 41.0), (-90.0, 28.0)], np.array(["OH", "OH", ""]), np.array([1, 1, 1]), np.array([True, True, False]), gas, 0, {}, {}, 0, [], [{"key": "X", "owner": "X", "at": (-83.0, 40.0), "hp": 1}], set(), [store])
+        put, _, notes = model.place([(-83.0, 40.0), (-83.0, 41.0), (-90.0, 28.0)], np.array(["OH", "OH", ""]), np.array([1, 1, 1]), np.array([True, True, False]), gas, 0, {}, {}, 0, [], [{"key": "X", "owner": "X", "at": (-83.0, 40.0), "hp": 1, "interstate": False}], set(), [store])
         self.assertAlmostEqual(notes["off by"], 30 / 120)
         self.assertAlmostEqual(put.sum(), 0)
 
     def test_with_no_store_near_a_line_storage_lessens_what_is_brought_in(self):
         gas = {"OH": {"production": 100, "consumption": 150, "power": 0, "from_storage": 50, "gave": 80, "took": 30}}
-        args = [(-83.0, 40.0), (-83.0, 41.0), (-90.0, 28.0)], np.array(["OH", "OH", ""]), np.array([1, 1, 1]), np.array([True, True, False]), gas, 0, {}, {}, 0, [], [{"key": "X", "owner": "X", "at": (-83.0, 40.0), "hp": 1}], set()
+        args = [(-83.0, 40.0), (-83.0, 41.0), (-90.0, 28.0)], np.array(["OH", "OH", ""]), np.array([1, 1, 1]), np.array([True, True, False]), gas, 0, {}, {}, 0, [], [{"key": "X", "owner": "X", "at": (-83.0, 40.0), "hp": 1, "interstate": False}], set()
         _, kinds, notes = model.place(*args, [{"key": "C", "state": "OH", "at": (-70.0, 41.0), "gave": 1, "took": 1}])
         self.assertEqual(np.abs(kinds["storage"]).sum(), 0)
         self.assertAlmostEqual(notes["other use scaled by"], 1)
@@ -879,6 +879,99 @@ class Months(unittest.TestCase):
         self.assertEqual((s["net"][0], s["net"][4]), (round(600 / 31, 2), round(-300 / 31, 2)))
         self.assertEqual(head["stored"], {"OH": list(range(1000, 2200, 100))})
         self.assertEqual(head["nation"][0]["gave"], round(600 / 31))
+
+
+class Fields(unittest.TestCase):
+    """Where a state's own gas comes in."""
+
+    GAS = {s: {"production": 100, "consumption": 40, "power": 0, "from_storage": 0, "gave": 0, "took": 0} for s in ("OH", "TX")}
+
+    def field(self, stations=(), state="OH", **more):
+        # Three line ends in one state, and one in the Gulf.
+        nodes = [(-83.0, 40.0), (-83.0, 42.0), (-81.0, 40.0), (-90.0, 28.0)]
+        _, kinds, _ = model.place(nodes, np.array([state] * 3 + [""]), np.ones(4, int), np.array([True] * 3 + [False]), {state: self.GAS[state]}, 0, {}, {}, 0, [], stations, {"MAPPED"}, **more)
+        return kinds["field"] / model.M3S
+
+    def test_gas_comes_in_at_gatherers_and_never_at_an_interstate_pipelines_station(self):
+        at = lambda name, where, interstate: {"key": name, "owner": name, "at": where, "hp": 1000, "interstate": interstate}
+        trunk, gatherer = at("TRUNK", (-83.0, 42.0), True), at("GATHERER", (-81.0, 40.0), False)
+        np.testing.assert_allclose(self.field([trunk, gatherer]), [0, 0, 100, 0], atol=1e-9)
+        # With no gatherer in the state its gas comes in at every line end. The trunk's own station changes nothing.
+        np.testing.assert_allclose(self.field([trunk]), [100 / 3] * 3 + [0], atol=1e-9)
+        np.testing.assert_allclose(self.field([at("MAPPED", (-83.0, 42.0), False)]), [100 / 3] * 3 + [0], atol=1e-9)
+
+    def test_the_station_file_says_who_is_an_interstate_pipeline(self):
+        row = {"STATUS": "IN SERVICE", "COUNTRY": "USA", "OPERATOR": "A", "PIPECO": "A", "NAME": "N", "LONGITUDE": -90, "LATITUDE": 40, "CERT_HP": 1, "NUM_UNITS": 1, "STATE": "IL", "COUNTY": "PIKE"}
+        said = ["FERC FORM 2, IMAGERY", "EPA ENVIROFACTS, FERC FORM 2, CORPORATE WEBSITE", "FERC FROM 2, CORPORATE WEBSITE, IMAGERY", "EPA ENVIROFACTS, IMAGERY"]
+        with tempfile.TemporaryDirectory() as folder:
+            with open(f"{folder}/compressors-00000.json", "w") as f:
+                json.dump({"features": [{"attributes": {**row, "SOURCE": s}} for s in said]}, f)
+            self.assertEqual([s["interstate"] for s in facts.stations(folder)], [True, True, True, False])
+
+    def test_a_district_takes_in_the_part_of_its_states_gas_that_it_made(self):
+        state, district = np.array(["TX", "TX", "TX", ""]), {0: "WEST", 1: "EAST", 2: "EAST"}
+        rich = model.richness(state, district, [0, 1, 2], {"TX": {"WEST": 0.9, "EAST": 0.1}})
+        np.testing.assert_allclose(self.field(state="TX", rich=rich), [90, 5, 5, 0], atol=1e-9)
+        # A district with no line end in it leaves its part to the others, and a state that isn't split shares evenly.
+        rich = model.richness(state, district, [0, 1, 2], {"TX": {"WEST": 0.4, "EAST": 0.4, "NORTH": 0.2}})
+        np.testing.assert_allclose(self.field(state="TX", rich=rich), [50, 25, 25, 0], atol=1e-9)
+        np.testing.assert_allclose(model.richness(state, district, [0, 1, 2], {"TX": {}}), [1, 1, 1, 0])
+
+    def test_every_county_is_in_one_district(self):
+        for state, districts in facts.DISTRICTS.items():
+            named = [c for counties in districts.values() if counties for c in counties.split()]
+            self.assertEqual(len(named), len(set(named)), state)
+        self.assertEqual(sum(len(c.split()) for c in facts.DISTRICTS["TX"].values()), 254)
+        self.assertEqual({s: sum(c is None for c in d.values()) for s, d in facts.DISTRICTS.items()}, {"TX": 0, "NM": 1, "LA": 1, "CA": 1})
+
+    def test_a_place_is_in_the_district_of_the_nearest_known_county(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(f"{folder}/study")
+            db = sqlite3.connect(f"{folder}/study/Power.sqlite")
+            db.execute("CREATE TABLE plants (state, county, longitude, latitude)")
+            db.executemany("INSERT INTO plants VALUES (?, ?, ?, ?)", [("TX", "Reeves", -103.7, 31.4), ("TX", "De Witt", "-97.3", "29.1"), ("LA", "De Soto", -93.7, 32.0), ("LA", "St. Mary", -91.4, 29.6), ("TX", "Nowhere", -102, 31), ("TX", "Travis", "", "")])
+            db.commit()
+            db.close()
+            found = facts.Districts(folder, [{"at": (-101.9, 35.2), "county": ("TX", "POTTER")}])
+        for state, at, want in (("TX", (-103.5, 31.5), "RTX08"), ("TX", (-97.0, 29.0), "RTX02"), ("TX", (-101.0, 35.0), "RTX10"), ("LA", (-93.6, 32.2), "RLAN"), ("LA", (-91.0, 29.7), "RLASO"), ("OH", (-83.0, 40.0), ""), ("TX", (-102.0, 31.0), "RTX08")):
+            self.assertEqual(found.of(state, at), want, (state, at))
+
+    def test_a_districts_part_is_from_the_last_year_eia_gives(self):
+        rows = [{"series_id": f"NG.RNGR20{d}_1.A", "name": d, "f": "A", "units": "Billion Cubic Feet", "data": data} for d, data in (("RNMEAST", [[str(facts.YEAR + 1), 999], ["2021", 30], ["2020", 1]]), ("RNMWEST", [["2021", 10], ["2020", 99]]))]
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(f"{folder}/baseline/research-twin/sources")
+            with zipfile.ZipFile(f"{folder}/baseline/research-twin/sources/NG.zip", "w") as z:
+                z.writestr("NG.txt", "\n".join(map(json.dumps, [*rows, {"category_id": "1", "childseries": ["NG.RNGR20RNMEAST_1.A"]}])))
+            year = facts.GasYear(folder)
+        self.assertEqual(year.districts("NM"), ({"RNMEAST": 0.75, "RNMWEST": 0.25}, 2021))
+        self.assertEqual(year.districts("OH"), ({}, None))
+        self.assertEqual(year.districts("TX"), ({}, None))
+
+
+class Beside(unittest.TestCase):
+    """Which line a compressor station stands on."""
+
+    def test_a_station_between_two_far_corners_of_its_line_is_on_it(self):
+        # One line runs 50 miles with no corner between its ends. The station is a mile north of it, a quarter of the way along.
+        lines = [[(-100.0, 40.0), (-99.0, 40.0)], [(-99.8, 40.0), (-99.7, 40.01)]]
+        beside = build.Beside(["A", "B"], lines)
+        x0, y0 = network.albers(-100.0, 40.0)
+        x1, y1 = network.albers(-99.0, 40.0)
+        long = math.dist((x0, y0), (x1, y1))
+        at = x0 + (x1 - x0) / 4 - (y1 - y0) / long * 1609, y0 + (y1 - y0) / 4 + (x1 - x0) / long * 1609
+        metres, line, along = beside.nearest(("NOBODY", "A"), at)
+        self.assertAlmostEqual(metres, 1609, places=3)
+        self.assertEqual(line, 0)
+        self.assertAlmostEqual(along, 0.25)
+        # Its nearest corner is 12 miles off, so by corners alone it was on no line.
+        self.assertGreater(min(math.dist(at, network.albers(*p)) for p in lines[0]), 6 * build.ON_LINE)
+        self.assertEqual(beside.nearest(("B",), at)[1], 1)
+        self.assertIsNone(beside.nearest(("NOBODY",), at))
+
+    def test_a_line_of_no_length_is_still_a_place(self):
+        beside = build.Beside(["A"], [[(-100.0, 40.0), (-100.0, 40.0)]])
+        metres, line, along = beside.nearest(("A", "A"), network.albers(-100.0, 40.0))
+        self.assertEqual((metres, line, along), (0, 0, 0))
 
 
 class Stores(unittest.TestCase):
