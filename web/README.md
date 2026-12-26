@@ -45,7 +45,7 @@ FERC filings are public records. Values are as filed. Each pipeline carries the 
 | Path | What it does |
 |---|---|
 | `scripts/national/` | Builds the map's files in Python with numpy and scipy. `network.py` joins the lines, `facts.py` reads the public sources, `model.py` sizes the pipes from what each operator reports in each state and balances the flows, `check.py` scores the flows against EIA, `fit.py` fits them to EIA's border reports |
-| `data/national/` | What the page downloads: `lines.bin.gz`, `flow.bin.gz`, `facts.json`, `states.json` and `canada.json`, the flows Canada's pipelines report |
+| `data/national/` | What the page downloads: `lines.bin.gz`, `flow.bin.gz`, `months.bin.gz` (each month's gas at every place, and the underground stores), `facts.json`, `states.json` and `canada.json`, the flows Canada's pipelines report |
 | `data/openstreetmap/` | Lines in Canada and Mexico, under the Open Database License. Keep them in their own file |
 | `flow/` | The network solver, in Rust. FrankenSim's sparse factorization finds the starting flows and the order that `net.rs` eliminates each time step in. `bun run wasm flow` builds it |
 | `src/national/` | The page: the WebGL2 map, the solver's worker and the 3D view |
@@ -64,6 +64,8 @@ bun scripts/national/alliance.ts TWIN/study/Gas.sqlite       # score the solver 
 `TWIN` holds the captured EIA, PHMSA, Census and Canada Energy Regulator files, and `SOURCES` the station list, terrain tiles and OpenStreetMap extracts.
 
 EIA's state-to-state flows never size a pipe or place any gas: `check.py` scores the plain model on them, so keep them out of `gasnet.py`. Only `fit.py` uses them. It gives each run over a state border a drive toward the reported flow, and scores the result on borders whose reports it kept from the fit. The page shows those scores and predictions, never the fitted ones as if they were blind. Links the map doesn't draw are supposed by `ties.py` and never shown as pipe. The page tags pipe sizes Estimated and flows Simulated.
+
+Never read the names in PHMSA's storage reports: Part D lists people, and Part C has wells called after them (`PARTC_INDICATOR_WELL_TEXT`).
 
 The ground under the map and in the 3D view loads in the reader's browser from Terrain Tiles on AWS and the USGS National Map. So do the lakes, rivers and shores in the 3D view, which the National Map draws from the National Hydrography Dataset.
 
