@@ -732,10 +732,10 @@ class Months(unittest.TestCase):
         os.makedirs(f"{self.folder.name}/baseline/research-twin/sources")
 
     def year(self, series):
-        """A GasYear read from a file of these: {id: (yearly figure, [monthly figures, None where EIA gives none] or None)}."""
+        """A GasYear read from a file of these: {id: (yearly figure, [monthly figures, None where EIA gives none] or None, its name if that matters)}."""
         rows = []
-        for i, (whole, months) in series.items():
-            rows.append({"series_id": f"{i}.A", "name": f"{i}, Annual", "f": "A", "units": "Million Cubic Feet", "data": [[str(facts.YEAR), whole], [str(facts.YEAR - 1), 7]]})
+        for i, (whole, months, *name) in series.items():
+            rows.append({"series_id": f"{i}.A", "name": f"{name[0] if name else i}, Annual", "f": "A", "units": "Million Cubic Feet", "data": [[str(facts.YEAR), whole], [str(facts.YEAR - 1), 7]]})
             if months:
                 rows.append({"series_id": f"{i}.M", "name": f"{i}, Monthly", "f": "M", "units": "Million Cubic Feet", "data": [[f"{facts.YEAR}{m:02d}", v] for m, v in enumerate(months, 1)] + [[f"{facts.YEAR - 1}01", 7]]})
         with zipfile.ZipFile(f"{self.folder.name}/baseline/research-twin/sources/NG.zip", "w") as z:
@@ -750,6 +750,9 @@ class Months(unittest.TestCase):
             "NG.N3045OH2": (1200, [100] * 12),
             "NG.N5060OH2": (sum(self.GAVE), self.GAVE),
             "NG.N5050OH2": (sum(self.TOOK), self.TOOK),
+            "NG.N9050FX2": (330, [40] * 6 + [15] * 6),
+            "NG.IN": (780, [90] * 6 + [40] * 6, "Riverton, OH Natural Gas Pipeline Imports From Canada"),
+            "NG.OUT": (150, [5] * 6 + [20] * 6, "Lakeside, OH Natural Gas Pipeline Exports to Canada"),
         })
 
     def test_a_month_has_eias_own_figures_and_the_rest_follows_production(self):
@@ -773,7 +776,7 @@ class Months(unittest.TestCase):
         stores = [{"key": "A", "state": "OH", "at": (-83.0, 41.0), "gave": 300, "took": 100}, {"key": "B", "state": "OH", "at": (-82.0, 41.0), "gave": 100, "took": 100}, {"key": "C", "state": "OH", "at": (-70.0, 41.0), "gave": 900, "took": 900}]
         wells = [{"key": "X", "owner": "X", "at": (-83.0, 40.0), "hp": 100}]
         days = facts.DAYS[month - 1] if month else sum(facts.DAYS)
-        put, kinds, notes = model.place(nodes, np.array(["OH"] * 4 + [""]), np.array([1, 2, 1, 2, 1]), np.array([True] * 4 + [False]), account, 0, {}, {}, 0, [], wells, set(), stores, days)
+        put, kinds, notes = model.place(nodes, np.array(["OH"] * 4 + [""]), np.array([1, 2, 1, 2, 1]), np.array([True] * 4 + [False]), account, y.offshore(month), y.points(month), {"Riverton": (-82.0, 40.0), "Lakeside": (-82.0, 41.0)}, 0, [{"state": "OH", "at": (-83.0, 41.0), "mmcf": 50}], wells, set(), stores, days)
         # Back to million cubic feet over the days in question.
         return {k: v / model.M3S * days / 365 for k, v in kinds.items()}, put
 
@@ -789,8 +792,13 @@ class Months(unittest.TestCase):
         y = self.account()
         months = [self.placed(y, m)[0] for m in range(1, 13)]
         whole, _ = self.placed(y)
-        for kind in ("field", "storage", "power"):
+        self.assertEqual(sorted(whole), ["border", "field", "offshore", "other", "power", "storage"])
+        for kind in whole:
+            self.assertGreater(np.abs(whole[kind]).sum(), 0, kind)
             np.testing.assert_allclose(sum(m[kind] for m in months), whole[kind], atol=1e-9, err_msg=kind)
+        # The months themselves differ, or adding them up would show nothing.
+        for kind in ("border", "field", "offshore", "other", "storage"):
+            self.assertGreater(np.abs(months[0][kind] - months[6][kind]).sum(), 1, kind)
 
     def test_a_store_joins_its_own_companys_line_where_one_is_in_reach(self):
         # The first two places are 7 miles apart and the third is far off.
