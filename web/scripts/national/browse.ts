@@ -1,7 +1,7 @@
 /**
  * Uses the national map as a reader would, in three browsers and two sizes: bun scripts/national/browse.ts [folder]
  *
- * Runs on the built site in out/. Each pass finds a company, picks a line, shuts it, lets the solver run on, puts it back
+ * Runs on the built site in out/. Each pass brings up kinds of plants, picks some, finds a company, picks a line, shuts it, lets the solver run on, puts it back
  * and stands beside it in 3D. Then come the cases a reader seldom meets, photographs that fail among them. With a folder, it leaves a picture of every stage there. Any page error fails the run.
  *
  * The sharper photograph of the ground is a drawn one here. The USGS cuts the real one to order, which takes it up to a
@@ -84,9 +84,59 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await shot("1-country");
     const spots = () => text("spots").then((t) => t.split("\n").map((s) => s.trim()).filter(Boolean).join(", "));
     need(`over the whole country the key to the squares reads ${await spots()}`, (await spots()) === "Underground store, Canadian flow point");
+    // The plants. On a phone and in a low window their buttons wait behind their heading.
+    await page.waitForSelector("[data-national][data-plants]", { timeout: 20_000 });
+    const drawer = page.locator(".nat-plants"), kind = (k: string) => page.locator(`[data-kind="${k}"]`), state = (k: string) => kind(k).getAttribute("aria-pressed");
+    need(`the plants' buttons start ${phone ? "open" : "closed"}`, (await drawer.evaluate((d) => (d as HTMLDetailsElement).open)) === !phone);
+    if (phone) await page.click(".nat-plants summary");
+    const listed = await page.locator("[data-kind] small").allInnerTexts();
+    need(`the plants' buttons count ${listed}`, listed.length === 11 && listed.every((c) => Number(c.replace(",", "")) > 0));
+    need(`the plants' heading counts ${await page.locator(".nat-plants summary small").innerText()}`, Number((await page.locator(".nat-plants summary small").innerText()).replace(",", "")) === listed.reduce((a, c) => a + Number(c.replace(",", "")), 0));
+    need(`over the country compressors are ${await state("compressors")}, stores ${await state("stores")} and pumps ${await state("pumps")}`, (await state("compressors")) === "mixed" && (await state("stores")) === "true" && (await state("pumps")) === "false");
+    await kind("stores").click();
+    need(`with the stores off the key to the squares reads ${await spots()}`, (await spots()) === "Canadian flow point" && (await state("stores")) === "false");
+    await kind("stores").click();
     await page.click('[data-layer="gas"]');
-    need(`with the gas off the key to the squares reads ${await spots()}`, (await spots()) === "Canadian flow point");
+    need(`with the gas lines off the key to the squares reads ${await spots()}`, (await spots()) === "Underground store, Canadian flow point");
     await page.click('[data-layer="gas"]');
+    await kind("pumps").click();
+    need("pressing for pumps brings up all of them", (await state("pumps")) === "true");
+    await shot("1-pumps");
+    await kind("pumps").click();
+    need("pressing again takes the pumps away", (await state("pumps")) === "false");
+    if (phone) await page.click(".nat-plants summary");
+    const choose = async (words: string, hit: RegExp) => {
+      await page.locator(".nat-find input").fill(words);
+      await page.locator("#nat-found [data-hit]", { hasText: hit }).first().click();
+      await page.waitForTimeout(1500);
+      return (await text("side")).replace(/\s+/g, " ");
+    };
+    const sabine = await choose("sabine pass lng", /LNG terminal/);
+    need(`Sabine Pass reads ${sabine}`, /LNG terminal Sabine Pass LNG Terminal .* In Louisiana, run by .* Can turn gas to liquid 5\.1 billion ft³ a day .* PHMSA LNG annual reports, 2025\./.test(sabine));
+    await page.click('[data-do="closer"]');
+    await page.waitForTimeout(3000);
+    await shot("1-plant");
+    // With the terminal in the middle of the screen, a click finds it there, and so does the keyboard.
+    await come();
+    await page.goto(`${server.url.href}map/#at=-93.870,29.748,40`);
+    await page.reload();
+    await page.waitForSelector("[data-national][data-plants]", { timeout: 40_000 });
+    for (const [how, pick] of [["a click", () => page.locator(".nat-map").click()], ["the keyboard", () => page.locator(".nat-map").press("Enter")]] as const) {
+      await pick();
+      const found = await text("side").catch(() => "nothing");
+      need(`${how} on Sabine Pass's mark finds ${found.replace(/\s+/g, " ").slice(0, 80)}`, /Sabine Pass LNG Terminal/.test(found));
+      await page.click('[data-slot="side"] [data-do="close"]');
+    }
+    const hopkinton = await choose("hopkinton lng", /Hopkinton LNG/);
+    need(`Hopkinton reads ${hopkinton}`, /peak-shaving plant Hopkinton LNG .* only its ZIP code or town/.test(hopkinton) && !/from the air|° N/.test(hopkinton));
+    const cushing = await choose("cushing tank farms", /Tank farm, Cushing, Oklahoma/);
+    need(`Cushing reads ${cushing}`, /Tank farm .* Holds crude oil\. In Cushing, Oklahoma.* Its tanks hold [\d.]+ million barrels/.test(cushing));
+    if (phone) await page.click('[data-slot="side"] [data-do="close"]');
+    else {
+      await kind("tanks").click();
+      need("putting tank farms away closes the panel of one", await page.locator('[data-slot="side"]').isHidden());
+      await kind("tanks").click();
+    }
     need("the page is wider than the screen", await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 
     await page.locator(".nat-find input").fill("panhandle eastern");
@@ -248,8 +298,8 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.keyboard.press("Escape");
     await page.waitForSelector(".nat-stand", { state: "detached" });
 
-    // Sunoco's crude line in Tennessee, with no other line within 40 km.
-    await page.goto(`${server.url.href}map/#at=-87.965,36.015,300`);
+    // Sunoco's crude line in Tennessee, with no other line within 40 km, and no plant's mark on it here.
+    await page.goto(`${server.url.href}map/#at=-88.260,35.748,300`);
     await page.reload();
     await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
     await page.locator(".nat-map").focus();
@@ -273,7 +323,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
       await page.click(`[data-month="${m}"]`);
       need(`month ${m + 1} is solved beside the store`, await dated(m));
       const key = await spots();
-      need(`close to the stores in month ${m + 1} the key reads ${key}`, /^Compressor station, .*Canadian flow point$/.test(key) && key.includes(m ? "Store taking in" : "Store giving back") && !key.includes("Underground store"));
+      need(`close to the stores in month ${m + 1} the key reads ${key}`, /^Store .*Canadian flow point$/.test(key) && (await state("compressors")) === "true" && key.includes(m ? "Store taking in" : "Store giving back") && !key.includes("Underground store"));
       await page.locator(".nat-map").click();
       const store = await text("side");
       need(`the store at Leidy reads ${store.replace(/\s+/g, " ").slice(0, 300)}`, /Underground store\s+Leidy/.test(store) && reads.test(store) && /Pennsylvania’s stores at the end of \w+\s+\d+% full/.test(store));
@@ -329,6 +379,8 @@ async function corners(browser: Browser, name: string) {
     await page.locator(".nat-map").focus();
     await page.keyboard.press("Enter");
     const panel = '[data-slot="side"]:not([hidden])', number = (s: string | undefined) => Number((s ?? "0").replace(/,/g, ""));
+    const station = (await page.locator(panel).innerText()).replace(/\s+/g, " ");
+    if (!/Compressor station No\. 170 Appomattox .* In Virginia, run by .* Horsepower [\d,]+ .* HIFLD compressor stations, 2022\./i.test(station)) failed.push(`Appomattox reads ${station.slice(0, 300)}`);
     const works = number(/Power it takes now\s+([\d,]+) hp, all it has/.exec(await page.locator(panel).innerText())?.[1]);
     if (works < 5000) failed.push(`a large station takes ${works} hp, or isn't said to give all it has`);
     await page.click(`${panel} [data-do="stop"]`);
@@ -384,12 +436,12 @@ async function corners(browser: Browser, name: string) {
     const sea = await wet("-93.1996,28.9129,60", "sea");
     if (!/No aerial photograph covers this place/.test(sea.foot)) failed.push("the view does not say that no aerial photograph shows the open sea");
     if (!/on the bottom, under open water/.test(sea.foot) || sea.digs) failed.push(`a line under the open sea is shown with a trench: ${sea.foot.slice(-200)}`);
-    await look("-90.0927,35.0987,60");
+    await look("-90.0927,35.0987,20");
     water = "at the second ask";
-    const river = await wet("-90.0927,35.0987,60", "river");
+    const river = await wet("-90.0927,35.0987,20", "river");
     if (tries.size < 2 || [...tries.values()].some((times) => times < 2)) failed.push(`pictures of the water that failed were asked for ${[...tries.values()].join(" and ")} times`);
     water = "never";
-    const unknown = await wet("-90.0927,35.0987,60", "unknown");
+    const unknown = await wet("-90.0927,35.0987,20", "unknown");
     await page.unroute("**/hydro.nationalmap.gov/**");
     if (!/The shores didn’t come this time/.test(unknown.foot) || /and shores from/.test(unknown.foot)) failed.push(`the view does not say that the shores are missing: ${unknown.foot.slice(-500)}`);
     if (/shores didn’t come/.test(river.foot) || !/and shores from/.test(river.foot)) failed.push(`shores that came at the second ask are not shown: ${river.foot.slice(-300)}`);

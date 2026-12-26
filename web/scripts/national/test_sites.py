@@ -11,6 +11,7 @@ import zipfile
 from unittest.mock import patch
 
 import facts
+import fit
 import sites
 from network import albers
 
@@ -163,13 +164,22 @@ class Shipped(unittest.TestCase):
         records = {kind: list(sites.features(SOURCES, pattern)) for kind, pattern in (("tanks", "terminals-us-*.json"), ("pumps", "pumps-us-*.json"), ("refineries", "refineries-us-*.json"), ("processing", "gas-plants-*.json"), ("crackers", "crackers-*.json"), ("rail", "crude-rail-0*.json"), ("reserve", "spr-*.json"))}
         for kind, found in records.items():
             self.assertEqual(kinds[kind]["listed"], len(found), kind)
-        # The addresses, telephone numbers and web sites the federal lists give, looked for word for word.
+        with sqlite3.connect(f"file:{TWIN}/study/Power.sqlite?mode=ro&immutable=1", uri=True) as db:
+            self.assertEqual(kinds["power"]["listed"], db.execute("SELECT count(*) FROM sites WHERE year = ? AND gas_mcf > 0", (facts.YEAR,)).fetchone()[0])
+        reported = [r for r in facts.table(f"{TWIN}/sources/phmsagas_liquefied_natural_gas_2010_present.zip", f"LNG AR {facts.YEAR} Part B.csv") if r["FACILITY_NAME"].strip()]
+        self.assertEqual(kinds["lng"]["listed"], len(reported) + len(sites.BEYOND))
+        # The two kinds that the map had before are counted in its own files.
+        with open(f"{HERE}/../../data/national/facts.json") as f:
+            self.assertEqual(len(json.load(f)["stations"]), len(facts.stations(SOURCES)))
+        head, _, _ = fit.unpack(f"{HERE}/../../data/national/months.bin.gz")
+        self.assertEqual(len(head["stores"]), sum(s["state"] != "AK" and s["holds"] > 0 for s in facts.stores(TWIN)))
+        # The addresses, telephone numbers and web sites the federal lists give, looked for anywhere in the text.
         text = json.dumps(shipped(), ensure_ascii=False).upper()
         for r in records["tanks"] + records["pumps"]:
             for key in ("ADDRESS", "TELEPHONE", "WEBSITE"):
                 value = (r.get(key) or "").strip().upper()
                 if re.search(r"\d", value) and len(value) > 7:
-                    self.assertNotIn(f'"{value}"', text, key)
+                    self.assertNotIn(value, text, key)
 
 
 if __name__ == "__main__":
