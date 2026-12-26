@@ -1,4 +1,4 @@
-//! Admitted M0 Trench structured-concurrency runtime on `asupersync =0.7.0` (BD-022).
+//! Admitted M0 Trench structured-concurrency runtime on `asupersync` 0.7.0 at FD-AS-00's git revision (BD-022, BD-950).
 //!
 //! Confines `asupersync::Cx` per D-27, defines the §39.9 region tree and capability rows,
 //! enforces Spork supervision (`one_for_one` node, `rest_for_one` storage, 5 restarts/60 s),

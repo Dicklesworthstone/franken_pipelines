@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import tomllib
 
 import testlog_v1 as tl
 
@@ -12,12 +13,41 @@ XTASK_BIN = os.environ["FPLINE_E2E_XTASK_BIN"]
 LOG_PATH = os.environ["FPLINE_E2E_LOG_PATH"]
 SCRIPT_PATH = os.environ["FPLINE_E2E_SCRIPT_PATH"]
 
-FD_AS_00_CHECKSUM = "dd9be531765145b804069bc42322f736ef5b03e73717f0ff139110126eca7bf2"
 FD_FSQL_00_REV = "2fd94f0f7a7525f4676f46830df2226406b5f74c"
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 
 
 def fpath(rel: str) -> str:
     return os.path.join(REPO_ROOT, rel)
+
+
+def fd_as_00_identity():
+    """asupersync's package id, metadata source and Cargo.lock entry, as franken-stack.lock's FD-AS-00 row pins them.
+
+    BD-950 (docs/delivery/decisions/odr_bd950_asupersync_git_pin_20261225_01.md) moved the row from crates.io
+    `=0.7.0` to a git revision, which Cargo.lock records with no checksum.
+    """
+    with open(fpath("franken-stack.lock"), "rb") as fh:
+        rows = tomllib.load(fh).get("foundation") or []
+    row = next(r for r in rows if r.get("id") == "FD-AS-00")
+    version = row["pin"].lstrip("=")
+    if row["posture"] == "consume-git":
+        repo = row["source"].removeprefix("git+").split("?")[0].split("#")[0]
+        rev = row["git_rev"]
+        source = f"git+{repo}?rev={rev}#{rev}"
+        return f"git+{repo}?rev={rev}#{version}", source, version, None
+    if row["posture"] == "consume-registry":
+        return f"{CRATES_IO}#asupersync@{version}", CRATES_IO, version, row["checksum"]
+    raise SystemExit(f"FD-AS-00 posture {row['posture']!r} is neither consume-git nor consume-registry")
+
+
+AS_ID, AS_SOURCE, AS_VERSION, AS_CHECKSUM = fd_as_00_identity()
+
+
+def asupersync_lock(checksum):
+    """A one-package Cargo.lock for asupersync at the pinned source, with `checksum` or none."""
+    text = f'version = 4\n[[package]]\nname = "asupersync"\nversion = "{AS_VERSION}"\nsource = "{AS_SOURCE}"\n'
+    return text + (f'checksum = "{checksum}"\n' if checksum else "")
 
 
 def parse_json(raw: str) -> dict:
@@ -71,10 +101,10 @@ def make_fixture_meta(extra_pkgs=None, extra_svc_deps=None, extra_nodes=None):
             "features": {"m0": []},
         },
         {
-            "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+            "id": AS_ID,
             "name": "asupersync",
-            "version": "0.7.0",
-            "source": "registry+https://github.com/rust-lang/crates.io-index",
+            "version": AS_VERSION,
+            "source": AS_SOURCE,
             "manifest_path": "/tmp/c/as/Cargo.toml",
             "targets": [],
             "dependencies": [],
@@ -85,7 +115,7 @@ def make_fixture_meta(extra_pkgs=None, extra_svc_deps=None, extra_nodes=None):
         pkgs.extend(extra_pkgs)
     svc_deps = [
         {
-            "pkg": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+            "pkg": AS_ID,
             "name": "asupersync",
             "dep_kinds": [{"kind": None}],
         }
@@ -99,14 +129,14 @@ def make_fixture_meta(extra_pkgs=None, extra_svc_deps=None, extra_nodes=None):
             "features": ["m0"],
             "deps": [
                 {
-                    "pkg": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+                    "pkg": AS_ID,
                     "name": "asupersync",
                     "dep_kinds": [{"kind": None}],
                 }
             ],
         },
         {
-            "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+            "id": AS_ID,
             "features": [],
             "deps": [],
         },
@@ -150,10 +180,9 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd238-int-as-") as tmpdir:
     out_m0 = os.path.join(tmpdir, "out_m0")
     out_fb = os.path.join(tmpdir, "out_fb")
 
-    # 1. Live isolated profile: m0 (Checks (a), (b), (c)-runtimes, (d) + honest L-4 transitive rand audit)
-    # Note: FD-AS-00 (asupersync=0.7.0) pulls nkeys->rand@0.8.8 and FD-FSQL-00 pulls rand@0.10.4;
-    # xtask int-as strictly enforces ADR-RNG-01/L-4 (never exempting rand), so we verify Checks (a),(b),(c)-runtimes,(d)
-    # pass cleanly on the live isolated graph AND verify any live failure is strictly limited to transitive substrate rand!
+    # 1. Live isolated profile: m0 (Checks (a), (b), (c), (d)). FD-AS-00 brings rand through nkeys and FD-FSQL-00
+    # through fsqlite-func, -pager and -wal. BD-950's owner decision admits rand only there (L4_FOUNDATION_WRAPPERS),
+    # so the live graph must PASS outright; rand reached any other way is a failure.
     p_m0, e_m0, dt_m0 = tl.run_binary(
         "xtask",
         XTASK_BIN,
@@ -167,25 +196,19 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd238-int-as-") as tmpdir:
     m0_has_fsql = any(bool(pr.get("fsqlite_ids")) for pr in m0_procs)
     m0_runtime_hits = [h for pr in m0_procs for h in (pr.get("forbidden_runtime_hits") or [])]
     m0_failures = w_m0.get("failures") or []
-    m0_only_substrate_rand = all(
-        "L-4 banned crate `rand(normal) via " in f
-        and ("->asupersync@" in f or "->fsqlite@" in f)
-        for f in m0_failures
-    )
     m0_row_dig = w_m0.get("build_profiles_row_digest") or ""
     m0_ok = (
-        p_m0.returncode in (0, 8)
+        p_m0.returncode == 0
         and w_m0.get("stage") == "M0/profile:m0"
         and m0_has_fsql
         and not m0_runtime_hits
         and not (w_m0.get("refusal_codes") or [])
-        and (w_m0.get("verdict") == "PASS" or (bool(m0_failures) and m0_only_substrate_rand))
+        and w_m0.get("verdict") == "PASS"
+        and not m0_failures
         and os.path.isfile(os.path.join(out_m0, "witness_m0.json"))
         and os.path.isfile(os.path.join(out_m0, "native_inventory_m0.json"))
     )
-    m0_obs_state = "PASS" if w_m0.get("verdict") == "PASS" else (
-        "FAIL_SUBSTRATE_RAND_ONLY" if m0_only_substrate_rand and m0_failures else f"FAIL:{m0_failures}"
-    )
+    m0_obs_state = "PASS" if w_m0.get("verdict") == "PASS" else f"FAIL:{m0_failures}"
     writer.emit(
         step="profile.m0.resolve",
         gate=None,
@@ -222,18 +245,15 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd238-int-as-") as tmpdir:
     fb_has_fsql = any(bool(pr.get("fsqlite_ids")) for pr in fb_procs)
     fb_runtime_hits = [h for pr in fb_procs for h in (pr.get("forbidden_runtime_hits") or [])]
     fb_failures = w_fb.get("failures") or []
-    fb_only_substrate_rand = all(
-        "L-4 banned crate `rand(normal) via " in f and "->asupersync@" in f
-        for f in fb_failures
-    )
     fb_row_dig = w_fb.get("build_profiles_row_digest") or ""
     fb_ok = (
-        p_fb.returncode in (0, 8)
+        p_fb.returncode == 0
         and w_fb.get("stage") == "M0/profile:m0-kill-fsql"
         and not fb_has_fsql
         and not fb_runtime_hits
         and not (w_fb.get("refusal_codes") or [])
-        and (w_fb.get("verdict") == "PASS" or (bool(fb_failures) and fb_only_substrate_rand))
+        and w_fb.get("verdict") == "PASS"
+        and not fb_failures
         and bool(fb_row_dig)
         and fb_row_dig != m0_row_dig
         and os.path.isfile(os.path.join(out_fb, "witness_m0-kill-fsql.json"))
@@ -264,11 +284,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd238-int-as-") as tmpdir:
     # 3. Clean fixture pair proving exit 0 PASS on both m0 (with pinned fsqlite) and m0-kill-fsql (without fsqlite)
     clean_lock_path = os.path.join(tmpdir, "clean_cargo.lock")
     with open(clean_lock_path, "w", encoding="utf-8") as fh:
-        fh.write(
-            'version = 4\n[[package]]\nname = "asupersync"\nversion = "0.7.0"\n'
-            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
-            f'checksum = "{FD_AS_00_CHECKSUM}"\n'
-        )
+        fh.write(asupersync_lock(AS_CHECKSUM))
     for step_id, prof_name, with_fsql in [
         ("fixture.m0.clean_pass", "m0", True),
         ("fixture.m0_kill_fsql.clean_pass", "m0-kill-fsql", False),
@@ -344,12 +360,9 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd238-int-as-") as tmpdir:
 
     # 4. Seeded planted faults through real compiled `xtask int-as --fixture ...`
     bad_lock_path = os.path.join(tmpdir, "bad_cargo.lock")
+    # The pinned source with a checksum the row does not have: a wrong one for a crates.io row, any one for a git row.
     with open(bad_lock_path, "w", encoding="utf-8") as fh:
-        fh.write(
-            'version = 4\n[[package]]\nname = "asupersync"\nversion = "0.7.0"\n'
-            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
-            f'checksum = "{"0" * 64}"\n'
-        )
+        fh.write(asupersync_lock("0" * 64))
     bad_cx_dir = os.path.join(tmpdir, "bad_cx")
     os.makedirs(os.path.join(bad_cx_dir, "fpline-units", "src"), exist_ok=True)
     with open(os.path.join(bad_cx_dir, "fpline-units", "src", "lib.rs"), "w", encoding="utf-8") as fh:
@@ -451,7 +464,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd238-int-as-") as tmpdir:
         expect_refusal="FPLINE-REF-501",
     )
 
-    # Fault 2: Right version label with wrong checksum -> FPLINE-REF-500
+    # Fault 2: Right source and version label with a checksum the pin does not have -> FPLINE-REF-500
     run_fault(
         "seeded.checksum_mismatch",
         2,

@@ -20,8 +20,8 @@ use crate::check_cx::{
 };
 use crate::check_deps::{
     BuildProfile, CargoMetadata, FD_AS_00_CHECKSUM, L4_UNCONDITIONAL_BANS,
-    REFUSAL_SECOND_ASUPERSYNC_ID, load_cargo_lock, parse_build_profiles_toml,
-    parse_cargo_metadata_json, parse_git_source_rev,
+    REFUSAL_SECOND_ASUPERSYNC_ID, l4_foundation_wrapped, l4_foundation_wrappers, load_cargo_lock,
+    normalize_git_url, parse_build_profiles_toml, parse_cargo_metadata_json, parse_git_source_rev,
 };
 use crate::check_stack_lock::{
     FD_FSQL_00_FLOOR_REV, REFUSAL_STACK_LOCK_MISMATCH, REFUSAL_TOOLCHAIN_MISMATCH, StackLock,
@@ -480,6 +480,11 @@ pub fn evaluate_profile_witness(ctx: &EvalContext<'_>) -> IntAsOutcome {
         .map(|r| r.checksum.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(FD_AS_00_CHECKSUM);
+    // BD-950 (owner decision 2026-12-25): a `consume-git` FD-AS-00 row pins the exact repository and 40-hex rev,
+    // and a git source carries no crates.io checksum. Any other posture keeps the crates.io checksum rule.
+    let expected_as_git = fd_as
+        .filter(|r| r.posture == "consume-git")
+        .map(|r| (normalize_git_url(&r.source), r.git_rev.as_str()));
     let expected_as_ver = fd_as
         .map(|r| r.pin.trim_start_matches('='))
         .filter(|s| !s.is_empty())
@@ -564,13 +569,24 @@ pub fn evaluate_profile_witness(ctx: &EvalContext<'_>) -> IntAsOutcome {
                             .map(String::as_str)
                     })
                 });
-                if !from_crates_io
-                    || pkg.version != expected_as_ver
-                    || obs_checksum != Some(expected_as_checksum)
-                {
+                let identity_ok = match &expected_as_git {
+                    Some((repo, rev)) => {
+                        pkg.source
+                            .as_deref()
+                            .and_then(|s| parse_git_source_rev(s).ok())
+                            .is_some_and(|(r, v)| r == *repo && v == *rev)
+                            && obs_checksum.is_none()
+                    }
+                    None => from_crates_io && obs_checksum == Some(expected_as_checksum),
+                };
+                if !identity_ok || pkg.version != expected_as_ver {
+                    let expected = match &expected_as_git {
+                        Some((repo, rev)) => format!("git {repo} rev {rev}, no checksum"),
+                        None => format!("crates.io {expected_as_ver} {expected_as_checksum}"),
+                    };
                     refusals.insert(REFUSAL_STACK_LOCK_MISMATCH.into());
                     failures.push(format!(
-                        "{REFUSAL_STACK_LOCK_MISMATCH}: process `{binary}` resolved asupersync `{}` version `{}` source `{:?}` checksum `{:?}` (expected crates.io {expected_as_ver} {expected_as_checksum})",
+                        "{REFUSAL_STACK_LOCK_MISMATCH}: process `{binary}` resolved asupersync `{}` version `{}` source `{:?}` checksum `{:?}` (expected {expected}, version {expected_as_ver})",
                         pkg.id, pkg.version, pkg.source, obs_checksum
                     ));
                 }
@@ -633,7 +649,16 @@ pub fn evaluate_profile_witness(ctx: &EvalContext<'_>) -> IntAsOutcome {
                     "process `{binary}` in profile `{}` reached forbidden runtime `{hit}`",
                     profile.id
                 ));
-            } else if l4_only_bans.contains(lower_name.as_str()) {
+            } else if (l4_only_bans.contains(lower_name.as_str())
+                || l4_foundation_wrappers(&lower_name).is_some())
+                && !l4_foundation_wrapped(
+                    ctx.meta,
+                    &|id: &str| proc_edges.contains_key(id),
+                    pkg_id,
+                    false,
+                )
+            {
+                // BD-950: a wrapped ban (rand, nkeys) passes only where every dependent is a foundation wrapper.
                 let cls_list: Vec<String> = classes.iter().cloned().collect();
                 let hit = format!("{}({}) via {path_str}", pkg.name, cls_list.join("+"));
                 forbidden_hits.insert(hit.clone());
@@ -1025,7 +1050,7 @@ fn build_native_and_parser_inventory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check_deps::parse_cargo_lock_checksums;
+    use crate::check_deps::{ResolveEdge, parse_cargo_lock_checksums};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1095,10 +1120,23 @@ fpline-tool = { os_user = "fpline-tool", role = "tool", package = "fpline-tool",
 "#
     }
 
-    fn sample_stack_lock() -> StackLock {
+    fn live_stack_lock() -> StackLock {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let src = fs::read_to_string(root.join("franken-stack.lock")).unwrap();
         parse_stack_lock_toml(&src).unwrap()
+    }
+
+    /// The live franken-stack.lock with FD-AS-00 set to the crates.io `=0.7.0` identity that `make_metadata` and
+    /// `base_lock_checksums` model. BD-950 moved the live row to a git revision; `live_stack_lock` and the
+    /// `int_as_git_*` tests cover that posture against the real row.
+    fn sample_stack_lock() -> StackLock {
+        let mut sl = live_stack_lock();
+        let row = sl.rows.get_mut("FD-AS-00").expect("FD-AS-00 row");
+        row.posture = "consume-registry".into();
+        row.source = "registry+https://github.com/rust-lang/crates.io-index".into();
+        row.checksum = FD_AS_00_CHECKSUM.into();
+        row.git_rev = String::new();
+        sl
     }
 
     fn base_lock_checksums() -> BTreeMap<(String, String, String), String> {
@@ -1109,7 +1147,23 @@ fpline-tool = { os_user = "fpline-tool", role = "tool", package = "fpline-tool",
     }
 
     fn make_metadata(extra_pkgs: &str, extra_svc_deps: &str, extra_nodes: &str, as_feat: &str) -> CargoMetadata {
-        let json = format!(
+        parse_cargo_metadata_json(&metadata_json(extra_pkgs, extra_svc_deps, extra_nodes, as_feat), None).unwrap()
+    }
+
+    /// `make_metadata`'s graph with asupersync from git `rev` instead of crates.io.
+    fn make_git_metadata(rev: &str, extra_pkgs: &str, extra_svc_deps: &str, extra_nodes: &str) -> CargoMetadata {
+        let reg_id = "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0";
+        let src = format!("git+https://github.com/Dicklesworthstone/asupersync?rev={rev}#{rev}");
+        let reg_src = r#""name":"asupersync","version":"0.7.0","source":"registry+https://github.com/rust-lang/crates.io-index""#;
+        let json = metadata_json(extra_pkgs, extra_svc_deps, extra_nodes, "")
+            .replace(reg_src, &format!(r#""name":"asupersync","version":"0.7.0","source":"{src}""#))
+            .replace(reg_id, &format!("git+https://github.com/Dicklesworthstone/asupersync?rev={rev}#0.7.0"));
+        assert!(!json.contains("crates.io-index#asupersync"));
+        parse_cargo_metadata_json(&json, None).unwrap()
+    }
+
+    fn metadata_json(extra_pkgs: &str, extra_svc_deps: &str, extra_nodes: &str, as_feat: &str) -> String {
+        format!(
             r#"{{
   "workspace_root": "/tmp/ws",
   "workspace_members": ["ws#fpline-service@0.0.1", "ws#fpline-cli@0.0.1", "ws#fpline-tool@0.0.1"],
@@ -1133,8 +1187,7 @@ fpline-tool = { os_user = "fpline-tool", role = "tool", package = "fpline-tool",
     ]
   }}
 }}"#
-        );
-        parse_cargo_metadata_json(&json, None).unwrap()
+        )
     }
 
     fn eval_helper(
@@ -1166,6 +1219,103 @@ fpline-tool = { os_user = "fpline-tool", role = "tool", package = "fpline-tool",
             fuzz_targets_toml: None,
             log_digest: None,
         })
+    }
+
+    /// `eval_helper` against the live franken-stack.lock (FD-AS-00 as committed).
+    fn eval_live(
+        prof_id: &str,
+        meta: &CargoMetadata,
+        checksums: &BTreeMap<(String, String, String), String>,
+    ) -> IntAsOutcome {
+        let mf = parse_build_profiles_toml(sample_profiles_toml()).unwrap();
+        let sl = live_stack_lock();
+        evaluate_profile_witness(&EvalContext {
+            profile: mf.profiles.get(prof_id).unwrap(),
+            meta,
+            stack_lock: &sl,
+            stack_lock_digest: blake3::prefixed_digest(b"sl"),
+            toolchain_channel: "nightly-2026-08-31",
+            cargo_lock_checksums: checksums,
+            cargo_lock_digest: blake3::prefixed_digest(b"cl"),
+            invocation_mode: "isolated",
+            argv_digest: blake3::prefixed_digest(b"argv"),
+            cargo_version: "cargo 1.90.0-nightly".into(),
+            determinism_lane: "x86_64-linux".into(),
+            expected_row_digest: None,
+            cx_scan_root: None,
+            fuzz_targets_toml: None,
+            log_digest: None,
+        })
+    }
+
+    fn live_as_rev() -> String {
+        let sl = live_stack_lock();
+        let row = &sl.rows["FD-AS-00"];
+        assert_eq!(row.posture, "consume-git", "BD-950 pins FD-AS-00 to a git revision");
+        row.git_rev.clone()
+    }
+
+    #[test]
+    fn int_as_git_pin_matches_the_live_row() {
+        let rev = live_as_rev();
+        let none = BTreeMap::new();
+        // BD-950: the row's repository at its exact rev, with no checksum, is the one admitted identity.
+        let ok = eval_live("m0-kill-fsql", &make_git_metadata(&rev, "", "", ""), &none);
+        assert!(ok.passed, "git FD-AS-00 identity must pass: {:?}", ok.failures);
+        // Any other rev is refused.
+        let other = if rev.starts_with('1') { "2".repeat(40) } else { "1".repeat(40) };
+        let wrong = eval_live("m0-kill-fsql", &make_git_metadata(&other, "", "", ""), &none);
+        assert!(!wrong.passed);
+        assert!(wrong.refusal_codes.contains("FPLINE-REF-500"), "{:?}", wrong.failures);
+        // A checksum beside the git source is not the pinned identity either.
+        let src = format!("git+https://github.com/Dicklesworthstone/asupersync?rev={rev}#{rev}");
+        let mut stray = BTreeMap::new();
+        stray.insert(("asupersync".into(), "0.7.0".into(), src), FD_AS_00_CHECKSUM.to_string());
+        let with_cs = eval_live("m0-kill-fsql", &make_git_metadata(&rev, "", "", ""), &stray);
+        assert!(!with_cs.passed);
+        assert!(with_cs.refusal_codes.contains("FPLINE-REF-500"), "{:?}", with_cs.failures);
+        // The crates.io identity is refused against the git row.
+        let reg = eval_live("m0-kill-fsql", &make_metadata("", "", "", ""), &base_lock_checksums());
+        assert!(!reg.passed);
+        assert!(reg.refusal_codes.contains("FPLINE-REF-500"), "{:?}", reg.failures);
+    }
+
+    #[test]
+    fn int_as_rand_only_under_its_foundation_wrappers() {
+        let rev = live_as_rev();
+        let as_id = format!("git+https://github.com/Dicklesworthstone/asupersync?rev={rev}#0.7.0");
+        let reg = "registry+https://github.com/rust-lang/crates.io-index";
+        let (nk, rd) = (format!("{reg}#nkeys@0.5.0"), format!("{reg}#rand@0.10.4"));
+        let pkgs = format!(
+            r#",{{"id":"{nk}","name":"nkeys","version":"0.5.0","source":"{reg}","manifest_path":"/tmp/nk/Cargo.toml","targets":[],"dependencies":[],"features":{{}}}},{{"id":"{rd}","name":"rand","version":"0.10.4","source":"{reg}","manifest_path":"/tmp/rd/Cargo.toml","targets":[],"dependencies":[],"features":{{}}}}"#
+        );
+        let nodes = format!(
+            r#",{{"id":"{nk}","features":[],"deps":[{{"pkg":"{rd}","name":"rand","dep_kinds":[{{"kind":null}}]}}]}},{{"id":"{rd}","features":[],"deps":[]}}"#
+        );
+        let build = |svc_deps: &str| {
+            let mut meta = make_git_metadata(&rev, &pkgs, svc_deps, &nodes);
+            meta.resolve_nodes.get_mut(&as_id).expect("asupersync node").deps.push(ResolveEdge {
+                pkg_id: nk.clone(),
+                name: "nkeys".into(),
+                kinds: vec![None],
+            });
+            meta
+        };
+        let none = BTreeMap::new();
+        // rand inside asupersync, through nkeys, is admitted (owner decision 2026-12-25).
+        let wrapped = eval_live("m0-kill-fsql", &build(""), &none);
+        assert!(wrapped.passed, "rand under asupersync -> nkeys must pass: {:?}", wrapped.failures);
+        // The same graph with fpline-service depending on rand directly is refused.
+        let direct = format!(r#",{{"pkg":"{rd}","name":"rand","dep_kinds":[{{"kind":null}}]}}"#);
+        let out = eval_live("m0-kill-fsql", &build(&direct), &none);
+        assert!(!out.passed);
+        assert!(out.failures.iter().any(|f| f.contains("L-4 banned crate `rand(")), "{:?}", out.failures);
+        // nkeys from anywhere but asupersync is refused, so it cannot carry rand in.
+        let via_nkeys = format!(r#",{{"pkg":"{nk}","name":"nkeys","dep_kinds":[{{"kind":null}}]}}"#);
+        let out = eval_live("m0-kill-fsql", &build(&via_nkeys), &none);
+        assert!(!out.passed);
+        assert!(out.failures.iter().any(|f| f.contains("L-4 banned crate `nkeys(")), "{:?}", out.failures);
+        assert!(!out.failures.iter().any(|f| f.contains("L-4 banned crate `rand(")), "{:?}", out.failures);
     }
 
     #[test]

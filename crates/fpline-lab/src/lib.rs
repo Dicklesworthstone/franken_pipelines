@@ -1,5 +1,6 @@
 //! Deterministic `LabRuntime` protocol harness, fault recipes, and 12-oracle evidence
-//! verification (`BD-029`, Layer `T`, confined to `asupersync =0.7.0` with `features = []`).
+//! verification (`BD-029`, Layer `T`, confined to `asupersync` 0.7.0 at FD-AS-00's git revision, with
+//! `full-runtime` and `native-runtime`; BD-950).
 //!
 //! Separate from the Cx-free integer-tick discrete-event episode clock (`§39.9`).
 //! See `crates/fpline-lab/CONTRACT.md` for invariants, oracle pinning, and the honest

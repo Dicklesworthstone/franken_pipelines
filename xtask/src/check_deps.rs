@@ -93,6 +93,73 @@ pub const L4_UNCONDITIONAL_BANS: &[&str] = &[
 /// Direct dependency bans for production `fpline-*` crates (§42.2 L-4).
 pub const L4_DIRECT_ONLY_BANS: &[&str] = &["chrono", "time"];
 
+/// BD-950, owner decision 2026-12-25
+/// (docs/delivery/decisions/odr_bd950_asupersync_git_pin_20261225_01.md): a crate named here stays banned and
+/// is admitted only where each crate in the checked closure that depends on it is one of its wrappers.
+/// - `rand`: the generator inside the pinned foundation crates (fsqlite, and asupersync through nkeys).
+///   Any other dependent, an `fpline-*` crate included, is still refused.
+/// - `nkeys`: admitted only under asupersync, so that it cannot carry `rand` in from anywhere else.
+///
+/// deny.toml's `[bans].deny` must give exactly these `wrappers`, so cargo-deny enforces the same rule.
+pub const L4_FOUNDATION_WRAPPERS: &[(&str, &[&str])] = &[
+    ("nkeys", &["asupersync"]),
+    ("rand", &["fsqlite-func", "fsqlite-pager", "fsqlite-wal", "nkeys"]),
+];
+
+/// The wrappers that admit `name`, if `name` is a wrapped ban (see [`L4_FOUNDATION_WRAPPERS`]).
+pub fn l4_foundation_wrappers(name: &str) -> Option<&'static [&'static str]> {
+    let lower = name.to_ascii_lowercase();
+    L4_FOUNDATION_WRAPPERS
+        .iter()
+        .find(|(banned, _)| *banned == lower)
+        .map(|(_, wrappers)| *wrappers)
+}
+
+/// True when `pkg_id`, a wrapped ban, has at least one dependent in the closure and every dependent is
+/// one of its wrappers. Counted edges are the closure's own: normal, build and any other non-dev kind, plus dev
+/// when `include_dev`. Returns false for a crate with no wrapper entry.
+pub fn l4_foundation_wrapped(
+    meta: &CargoMetadata,
+    in_closure: &dyn Fn(&str) -> bool,
+    pkg_id: &str,
+    include_dev: bool,
+) -> bool {
+    let Some(pkg) = meta.packages.get(pkg_id) else {
+        return false;
+    };
+    let Some(wrappers) = l4_foundation_wrappers(&pkg.name) else {
+        return false;
+    };
+    let mut dependents = 0usize;
+    for (parent_id, node) in &meta.resolve_nodes {
+        if !in_closure(parent_id) {
+            continue;
+        }
+        // An edge without kinds is a normal edge, as in the closure walks, so it is counted (fail closed).
+        let counted = node.deps.iter().any(|edge| {
+            edge.pkg_id == pkg_id
+                && (edge.kinds.is_empty()
+                    || edge
+                        .kinds
+                        .iter()
+                        .any(|k| k.as_deref() != Some("dev") || include_dev))
+        });
+        if !counted {
+            continue;
+        }
+        dependents += 1;
+        let parent_name = meta
+            .packages
+            .get(parent_id)
+            .map(|p| p.name.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !wrappers.contains(&parent_name.as_str()) {
+            return false;
+        }
+    }
+    dependents > 0
+}
+
 /// Allowed fallback names in `registries/build_profiles.toml` (BD-005 schema).
 pub const ALLOWED_FALLBACKS: &[&str] = &["KILL-FSQL", "cli-only-tui", "KILL-MCP"];
 
@@ -632,6 +699,8 @@ pub struct DenyPolicy {
     pub bans_wildcards: Option<String>,
     pub bans_allow_wildcard_paths: Option<bool>,
     pub denied_crates: BTreeSet<String>,
+    /// `wrappers` given on a `[bans].deny` entry, by lowercased crate name (BD-950).
+    pub ban_wrappers: BTreeMap<String, BTreeSet<String>>,
     pub allow_registries: BTreeSet<String>,
     pub allow_git: BTreeSet<String>,
     pub unknown_registry: String,
@@ -718,6 +787,7 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
     }
 
     let mut denied_crates = BTreeSet::new();
+    let mut ban_wrappers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut bans_wildcards = None;
     let mut bans_allow_wildcard_paths = None;
     if let Some(bans) = root.get("bans").and_then(TomlValue::as_table) {
@@ -738,8 +808,15 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
                         .or_else(|| t.get("crate"))
                         .and_then(TomlValue::as_str)
                 {
-                    let base = name.split('@').next().unwrap_or(name);
-                    denied_crates.insert(base.to_ascii_lowercase());
+                    let base = name.split('@').next().unwrap_or(name).to_ascii_lowercase();
+                    if let Some(wrappers) = t.get("wrappers").and_then(TomlValue::as_array) {
+                        let set = ban_wrappers.entry(base.clone()).or_default();
+                        for w in wrappers {
+                            // A non-string wrapper is kept as an impossible name, so the baseline refuses it.
+                            set.insert(w.as_str().map_or_else(|| "<non-string>".to_string(), str::to_ascii_lowercase));
+                        }
+                    }
+                    denied_crates.insert(base);
                 }
             }
         }
@@ -782,6 +859,7 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
         allowed_licenses,
         clarified_rider_crates,
         rider_exception_crates,
+        ban_wrappers,
         bans_wildcards,
         bans_allow_wildcard_paths,
         denied_crates,
@@ -793,7 +871,7 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
     })
 }
 
-fn normalize_git_url(url: &str) -> String {
+pub fn normalize_git_url(url: &str) -> String {
     let without_prefix = url.strip_prefix("git+").unwrap_or(url);
     let base = without_prefix
         .split('#')
@@ -808,7 +886,8 @@ fn normalize_git_url(url: &str) -> String {
 }
 
 /// Evaluates an SPDX expression (supports `OR`, `/`, `AND`, `WITH`, and parentheses)
-/// against an allow-list.
+/// against an allow-list. As in cargo-deny's lax parsing, the operators may also be written in lower case
+/// (`MIT or Apache-2.0`, which bincode-next publishes); every licence id is still checked against `allowed`.
 pub fn spdx_expression_allowed(expr: &str, allowed: &BTreeSet<String>) -> bool {
     let tokens = tokenize_spdx(expr);
     if tokens.is_empty() {
@@ -872,10 +951,10 @@ fn tokenize_spdx(expr: &str) -> Vec<SpdxTok> {
         match raw[i].as_str() {
             "(" => out.push(SpdxTok::LParen),
             ")" => out.push(SpdxTok::RParen),
-            "AND" => out.push(SpdxTok::And),
-            "OR" => out.push(SpdxTok::Or),
+            "AND" | "and" => out.push(SpdxTok::And),
+            "OR" | "or" => out.push(SpdxTok::Or),
             id => {
-                if i + 2 < raw.len() && raw[i + 1] == "WITH" {
+                if i + 2 < raw.len() && matches!(raw[i + 1].as_str(), "WITH" | "with") {
                     out.push(SpdxTok::Ident(format!("{id} WITH {}", raw[i + 2])));
                     i += 2;
                 } else {
@@ -2892,14 +2971,21 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
 
             // (3) Unconditional L-4 & INT-AS-001 (c) ban check (normal & build edges, plus dev if profile checks dev).
             let lower_name = pkg.name.to_ascii_lowercase();
-            if L4_UNCONDITIONAL_BANS.contains(&lower_name.as_str())
+            let wrappers = l4_foundation_wrappers(&lower_name);
+            let in_closure = |id: &str| traversal.checked_packages.contains_key(id);
+            if (L4_UNCONDITIONAL_BANS.contains(&lower_name.as_str())
                 || opts.deny_policy.denied_crates.contains(&lower_name)
+                || wrappers.is_some())
+                && !l4_foundation_wrapped(meta, &in_closure, pkg_id, check_dev_edges)
             {
                 let code = if lower_name == "smol" {
                     "smol_banned"
                 } else {
                     "l4_banned_crate"
                 };
+                let admitted = wrappers
+                    .map(|w| format!("; admitted only where every dependent is one of {w:?} (BD-950)"))
+                    .unwrap_or_default();
                 diagnostics.push(CheckDiagnostic {
                     code: code.to_string(),
                     refusal_code: None,
@@ -2907,7 +2993,7 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
                     process: Some(proc_name.clone()),
                     package: Some(pkg.name.clone()),
                     detail: format!(
-                        "banned crate '{}' ({}) reached in process '{}' via path {} (edges: {:?})",
+                        "banned crate '{}' ({}) reached in process '{}' via path {} (edges: {:?}){admitted}",
                         pkg.name,
                         pkg.version,
                         proc_name,
@@ -4083,6 +4169,35 @@ pub fn validate_deny_policy_baseline(policy: &DenyPolicy, diagnostics: &mut Vec<
             });
         }
     }
+    // BD-950: cargo-deny must admit a wrapped ban under exactly the wrappers xtask admits, and nothing else may be
+    // wrapped, so deny.toml can neither widen the exemption nor leave cargo-deny stricter than xtask reports.
+    let expected: BTreeMap<&str, BTreeSet<String>> = L4_FOUNDATION_WRAPPERS
+        .iter()
+        .map(|(name, wrappers)| (*name, wrappers.iter().map(|w| (*w).to_string()).collect()))
+        .collect();
+    let names: BTreeSet<&str> = expected
+        .keys()
+        .copied()
+        .chain(policy.ban_wrappers.keys().map(String::as_str))
+        .collect();
+    for name in names {
+        let want = expected.get(name);
+        let have = policy.ban_wrappers.get(name);
+        let denied = policy.denied_crates.contains(name);
+        if want == have && (want.is_none() || denied) {
+            continue;
+        }
+        diagnostics.push(CheckDiagnostic {
+            code: "deny_policy_wrapper_mismatch".to_string(),
+            refusal_code: None,
+            profile: None,
+            process: None,
+            package: Some(name.to_string()),
+            detail: format!(
+                "deny.toml [bans].deny '{name}' wrappers {have:?} (denied: {denied}) must be exactly {want:?} (BD-950)"
+            ),
+        });
+    }
 }
 
 // ============================================================================
@@ -4114,7 +4229,8 @@ fn resolve_fixture_entry(root: &Path, relative: &str) -> Result<PathBuf, String>
     crate::rust_scan::resolve_contained_path(root, &root.join(path))
 }
 
-fn read_stack_lock_fd_as_00_checksum(stack_lock_path: &Path) -> Result<String, String> {
+/// FD-AS-00's `(posture, pin, checksum)` from franken-stack.lock.
+fn read_stack_lock_fd_as_00(stack_lock_path: &Path) -> Result<(String, String, String), String> {
     let src = fs::read_to_string(stack_lock_path)
         .map_err(|e| format!("failed to read {}: {e}", stack_lock_path.display()))?;
     let root = parse_toml(&src)?;
@@ -4126,11 +4242,13 @@ fn read_stack_lock_fd_as_00_checksum(stack_lock_path: &Path) -> Result<String, S
         if let Some(t) = item.as_table()
             && t.get("id").and_then(TomlValue::as_str) == Some("FD-AS-00")
         {
-            return t
-                .get("checksum")
-                .and_then(TomlValue::as_str)
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| "franken-stack.lock FD-AS-00 missing checksum".to_string());
+            let field = |key: &str| {
+                t.get(key)
+                    .and_then(TomlValue::as_str)
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| format!("franken-stack.lock FD-AS-00 missing {key}"))
+            };
+            return Ok((field("posture")?, field("pin")?, field("checksum")?));
         }
     }
     Err("franken-stack.lock missing FD-AS-00 foundation row".to_string())
@@ -4217,13 +4335,33 @@ pub fn verify_fixture_suite(
                 ));
             }
             let stack_lock_path = resolve_fixture_entry(repo_root, "franken-stack.lock")?;
-            match read_stack_lock_fd_as_00_checksum(&stack_lock_path) {
-                Ok(sl_cs) if sl_cs != declared_cs => {
-                    failures.push(format!(
-                        "top-level digest mismatch 'fd_as_00.checksum' vs franken-stack.lock: declared={declared_cs}, stack_lock={sl_cs}"
-                    ));
+            match read_stack_lock_fd_as_00(&stack_lock_path) {
+                Ok((posture, _, sl_cs)) if posture == "consume-registry" => {
+                    if sl_cs != declared_cs {
+                        failures.push(format!(
+                            "top-level digest mismatch 'fd_as_00.checksum' vs franken-stack.lock: declared={declared_cs}, stack_lock={sl_cs}"
+                        ));
+                    }
                 }
-                Ok(_) => {}
+                // BD-950 (owner decision 2026-12-25, odr_bd950_asupersync_git_pin_20261225_01): the live row is a
+                // git revision, which has no crates.io checksum. This fixture keeps modelling the crates.io `=0.7.0`
+                // identity that BD-004 defined (checked against FD_AS_00_CHECKSUM above and the fixture locks
+                // below), and must still carry the live row's version label.
+                Ok((posture, pin, sl_cs)) if posture == "consume-git" => {
+                    let fixture_ver = manifest
+                        .get("fd_as_00")
+                        .and_then(|v| v.get("version"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or_default();
+                    if fixture_ver.trim_start_matches('=') != pin.trim_start_matches('=') || !sl_cs.is_empty() {
+                        failures.push(format!(
+                            "top-level digest mismatch 'fd_as_00.checksum' vs franken-stack.lock: git FD-AS-00 pin={pin} checksum={sl_cs:?}, fixture version={fixture_ver:?}"
+                        ));
+                    }
+                }
+                Ok((posture, _, _)) => failures.push(format!(
+                    "top-level digest check 'fd_as_00.checksum': franken-stack.lock FD-AS-00 posture {posture:?} is neither consume-registry nor consume-git"
+                )),
                 Err(e) => failures.push(format!("top-level digest check 'fd_as_00.checksum': {e}")),
             }
             for lock_rel in ["locks/m0.lock", "locks/m0-kill-fsql.lock"] {
@@ -5645,6 +5783,79 @@ asupersync = { path = "../asupersync" }
     }
 
     #[test]
+    fn rand_is_admitted_only_under_its_foundation_wrappers() {
+        // BD-950, owner decision 2026-12-25: rand passes where every dependent is a foundation wrapper (nkeys
+        // inside asupersync, fsqlite-*), and is refused wherever anything else depends on it.
+        let deny = load_repo_deny_policy();
+        let pm = load_repo_build_profiles();
+        let reg = "registry+https://github.com/rust-lang/crates.io-index";
+        let as_id = "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0";
+        let svc_id = "path+file:///ws/crates/fpline-service#fpline-service@0.0.1";
+        let nk_id = "registry+https://github.com/rust-lang/crates.io-index#nkeys@0.5.0";
+        let rd_id = "registry+https://github.com/rust-lang/crates.io-index#rand@0.10.4";
+        let helper_id = "registry+https://github.com/rust-lang/crates.io-index#rand-helper@1.0.0";
+        let edge = |to: &str, name: &str| ResolveEdge { pkg_id: to.to_string(), name: name.to_string(), kinds: vec![None] };
+        let graph = |extra: &[(&str, &str, &str)]| {
+            let mut meta = mk_m0_clean_metadata(false);
+            for (id, name, version) in [(nk_id, "nkeys", "0.5.0"), (rd_id, "rand", "0.10.4"), (helper_id, "rand-helper", "1.0.0")] {
+                let manifest = format!("/virtual/{name}/Cargo.toml");
+                meta.packages.insert(
+                    id.to_string(),
+                    mk_pkg(id, name, version, Some(reg), None, (Some("MIT OR Apache-2.0"), None), &manifest),
+                );
+                meta.resolve_nodes.insert(id.to_string(), ResolveNode { id: id.to_string(), features: vec![], deps: vec![] });
+            }
+            meta.resolve_nodes.get_mut(as_id).expect("asupersync node").deps.push(edge(nk_id, "nkeys"));
+            meta.resolve_nodes.get_mut(nk_id).expect("nkeys node").deps.push(edge(rd_id, "rand"));
+            for &(from, to, name) in extra {
+                meta.resolve_nodes.get_mut(from).expect("edge source").deps.push(edge(to, name));
+            }
+            evaluate_profile_deps(
+                &meta,
+                &EvalOptions {
+                    profile: pm.profiles.get("m0-kill-fsql"),
+                    profiles_manifest: Some(&pm),
+                    require_m0_pair: true,
+                    workspace_union_flag: false,
+                    satellite_mode: false,
+                    lock_checksums: &BTreeMap::new(),
+                    lock_digest: None,
+                    receipt: None,
+                    deny_policy: &deny,
+                    extra_layers: &BTreeMap::new(),
+                    allow_missing_runtime: false,
+                },
+            )
+        };
+        let banned = |r: &CheckReport| -> Vec<String> {
+            let names: BTreeSet<String> = r
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "l4_banned_crate")
+                .filter_map(|d| d.package.clone())
+                .collect();
+            names.into_iter().collect()
+        };
+
+        // asupersync -> nkeys -> rand: clean.
+        let wrapped = graph(&[]);
+        assert_exact_diagnostics(&wrapped, &[]);
+        // fpline-service depending on rand directly: rand refused, naming the wrappers.
+        let direct = graph(&[(svc_id, rd_id, "rand")]);
+        assert_exact_diagnostics(&direct, &["l4_banned_crate"]);
+        assert_eq!(banned(&direct), ["rand"]);
+        assert!(direct.diagnostics.iter().any(|d| d.detail.contains("BD-950")));
+        // rand through a crate that is not a wrapper: refused.
+        let helper = graph(&[(svc_id, helper_id, "rand-helper"), (helper_id, rd_id, "rand")]);
+        assert_exact_diagnostics(&helper, &["l4_banned_crate"]);
+        assert_eq!(banned(&helper), ["rand"]);
+        // nkeys from outside asupersync: nkeys refused, while rand under nkeys stays admitted.
+        let nkeys = graph(&[(svc_id, nk_id, "nkeys")]);
+        assert_exact_diagnostics(&nkeys, &["l4_banned_crate"]);
+        assert_eq!(banned(&nkeys), ["nkeys"]);
+    }
+
+    #[test]
     fn production_build_edge() {
         let deny = load_repo_deny_policy();
         let pm = load_repo_build_profiles();
@@ -6188,6 +6399,13 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
         assert!(spdx_expression_allowed("MIT AND BSD-3-Clause", &deny.allowed_licenses));
         assert!(!spdx_expression_allowed("GPL-3.0", &deny.allowed_licenses));
         assert!(!spdx_expression_allowed("MIT AND GPL-3.0", &deny.allowed_licenses));
+        // BD-950: lower-case operators, as cargo-deny reads them; each id is still checked.
+        assert!(spdx_expression_allowed("MIT or Apache-2.0", &deny.allowed_licenses));
+        assert!(spdx_expression_allowed("MIT/Apache-2.0", &deny.allowed_licenses));
+        assert!(spdx_expression_allowed("Apache-2.0 with LLVM-exception", &deny.allowed_licenses));
+        assert!(!spdx_expression_allowed("MIT and GPL-3.0", &deny.allowed_licenses));
+        assert!(!spdx_expression_allowed("GPL-3.0 or AGPL-3.0", &deny.allowed_licenses));
+        assert!(!spdx_expression_allowed("MIT Or Apache-2.0", &deny.allowed_licenses));
         for rider in RIDER_LICENSE_REFS {
             assert!(!deny.allowed_licenses.contains(rider), "deny.toml must NOT globally allow {rider}");
         }
@@ -7035,6 +7253,45 @@ fpline-service = ["projection-fsqlite", "m0"]
         let mut d = Vec::new();
         validate_deny_policy_baseline(&p_global_published, &mut d);
         assert_exact_diag_vec(&d, &["deny_policy_global_rider_allow"]);
+
+        // BD-950: the repo deny.toml gives exactly the foundation wrappers xtask admits.
+        let mut d = Vec::new();
+        validate_deny_policy_baseline(&base, &mut d);
+        assert_exact_diag_vec(&d, &[]);
+        for (name, wrappers) in L4_FOUNDATION_WRAPPERS {
+            let want: BTreeSet<String> = wrappers.iter().map(|w| (*w).to_string()).collect();
+            assert_eq!(base.ban_wrappers.get(*name), Some(&want), "deny.toml wrappers for {name}");
+            assert!(base.denied_crates.contains(*name), "deny.toml must deny {name}");
+        }
+        // Widening, dropping or narrowing a wrapper list, wrapping another ban, or keeping wrappers on an entry that
+        // no longer denies the crate each fail the baseline.
+        let mutate = |f: &dyn Fn(&mut DenyPolicy)| {
+            let mut p = base.clone();
+            f(&mut p);
+            let mut d = Vec::new();
+            validate_deny_policy_baseline(&p, &mut d);
+            d
+        };
+        let widen = mutate(&|p| {
+            p.ban_wrappers.get_mut("rand").unwrap().insert("fpline-core".into());
+        });
+        assert_exact_diag_vec(&widen, &["deny_policy_wrapper_mismatch"]);
+        let dropped = mutate(&|p| {
+            p.ban_wrappers.remove("nkeys");
+        });
+        assert_exact_diag_vec(&dropped, &["deny_policy_wrapper_mismatch"]);
+        let narrowed = mutate(&|p| {
+            p.ban_wrappers.get_mut("rand").unwrap().remove("fsqlite-wal");
+        });
+        assert_exact_diag_vec(&narrowed, &["deny_policy_wrapper_mismatch"]);
+        let other = mutate(&|p| {
+            p.ban_wrappers.insert("tokio".into(), ["asupersync".to_string()].into());
+        });
+        assert_exact_diag_vec(&other, &["deny_policy_wrapper_mismatch"]);
+        let undenied = mutate(&|p| {
+            p.denied_crates.remove("nkeys");
+        });
+        assert_exact_diag_vec(&undenied, &["deny_policy_wrapper_mismatch"]);
 
         // 4.3: dropping clarify OR exception for ANY active fpline-* crate fails baseline.
         for active in ["fpline-core", "fpline-formats", "fpline-units", "fpline-money"] {

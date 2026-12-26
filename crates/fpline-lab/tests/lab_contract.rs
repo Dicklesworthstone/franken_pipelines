@@ -424,12 +424,15 @@ fn golden_fixtures_oracles_and_basic_schedules_pinned() {
     let mut in_oracles_arr = false;
     let mut fixture_ver = String::new();
     let mut fixture_ck = String::new();
+    let mut fixture_rev = String::new();
     for raw in oracle_toml.lines() {
         let ln = raw.trim();
         if let Some(v) = ln.strip_prefix("asupersync_version = \"").and_then(|s| s.strip_suffix('"')) {
             fixture_ver = v.to_owned();
         } else if let Some(v) = ln.strip_prefix("asupersync_checksum = \"sha256:").and_then(|s| s.strip_suffix('"')) {
             fixture_ck = v.to_owned();
+        } else if let Some(v) = ln.strip_prefix("asupersync_git_rev = \"").and_then(|s| s.strip_suffix('"')) {
+            fixture_rev = v.to_owned();
         } else if ln == "oracles = [" {
             in_oracles_arr = true;
         } else if in_oracles_arr && ln == "]" {
@@ -442,16 +445,29 @@ fn golden_fixtures_oracles_and_basic_schedules_pinned() {
         }
     }
     assert_eq!(fixture_ver, ASUPERSYNC_PINNED_VERSION);
-    let lock_ck = stack_lock
+    let as_row = stack_lock
         .split("[[foundation]]")
         .find(|blk| blk.contains("id = \"FD-AS-00\""))
-        .and_then(|blk| {
-            blk.lines().find_map(|l| {
-                l.trim().strip_prefix("checksum = \"").and_then(|s| s.strip_suffix('"'))
-            })
-        })
-        .expect("FD-AS-00 checksum in franken-stack.lock");
-    assert_eq!(fixture_ck, lock_ck, "oracle fixture checksum drifted from franken-stack.lock");
+        .expect("FD-AS-00 row in franken-stack.lock");
+    let row_field = |key: &str| {
+        as_row
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(key)?.strip_prefix(" = \"")?.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("FD-AS-00 {key} in franken-stack.lock"))
+    };
+    // The fixture must name the exact FD-AS-00 identity: the crates.io checksum for a registry pin, or the full
+    // git revision for a git pin (BD-950, owner decision 2026-12-25), and not the other.
+    match row_field("posture") {
+        "consume-registry" => {
+            assert_eq!(fixture_ck, row_field("checksum"), "oracle fixture checksum drifted from franken-stack.lock");
+            assert!(fixture_rev.is_empty(), "registry FD-AS-00 but the oracle fixture names a git rev");
+        }
+        "consume-git" => {
+            assert_eq!(fixture_rev, row_field("git_rev"), "oracle fixture git rev drifted from franken-stack.lock");
+            assert!(fixture_ck.is_empty(), "git FD-AS-00 but the oracle fixture names a crates.io checksum");
+        }
+        other => panic!("FD-AS-00 posture {other:?} is neither consume-registry nor consume-git"),
+    }
     let expected_oracles: Vec<String> = PINNED_RUNTIME_FED_ORACLES.iter().map(|s| (*s).to_owned()).collect();
     assert_eq!(parsed_oracles, expected_oracles, "oracle fixture must match exact 12 pinned names in order");
 

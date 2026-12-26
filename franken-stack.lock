@@ -34,13 +34,13 @@ upstream_asks = ["OPEN-SUB-5", "OPEN-SUB-7"]
 [[foundation]]
 id = "FD-AS-00"
 name = "asupersync"
-posture = "consume-registry"
-source = "registry+https://github.com/rust-lang/crates.io-index"
+posture = "consume-git"
+source = "https://github.com/Dicklesworthstone/asupersync"
 pin = "=0.7.0"
-git_rev = "d6364ac476b51b5dea9abeb10d7897d96ac8fba3"
-checksum = "dd9be531765145b804069bc42322f736ef5b03e73717f0ff139110126eca7bf2"
+git_rev = "08e299202edeef4cbe4b8baf70116d265b4b0825"
+checksum = ""
 toolchain = "nightly-2026-08-31"
-features = []
+features = ["full-runtime", "native-runtime"]
 confined_to = [
     "fpline-runtime",
     "fpline-ledger",
@@ -63,7 +63,7 @@ admission_gate = "INT-AS-001"
 receipt = "pending:INT-AS-001"
 drift_gate = "GATE-PIN-BUMP"
 cadence = "monthly"
-last_verified = "2026-11-29"
+last_verified = "2026-12-25"
 fallback = "none"
 kill = "KILL-AS"
 first_needed = "M0"

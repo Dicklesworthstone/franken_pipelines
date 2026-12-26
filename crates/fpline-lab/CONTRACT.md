@@ -6,11 +6,12 @@
 - First ship: M0
 - Bead: BD-029
 - **Earliest consuming bead:** `BD-031` (`fpl-bd-031-2wa`)
-- Direct dependencies: asupersync (`=0.7.0`, `default-features = false`), fpline-core, fpline-formats, fpline-runtime
+- Direct dependencies: asupersync (FD-AS-00 git revision `08e29920`, version 0.7.0, `default-features = false`,
+  features `full-runtime` and `native-runtime`), fpline-core, fpline-formats, fpline-runtime
 
 ## Purpose
 
-Provide the deterministic protocol-testing harness built on `asupersync =0.7.0`'s
+Provide the deterministic protocol-testing harness built on `asupersync` 0.7.0's
 `LabRuntime` and `DporExplorer` so protocol implementers and reviewers can reproduce
 any virtual-time schedule or crash/durability fault from its pinned case identity
 (seed, starting digests, `BuildProfile`, fault recipe, and schedule identity).
@@ -56,7 +57,7 @@ Separate from the Cx-free integer-tick discrete-event episode clock (`§39.9`).
   wall-clock duration (`elapsed_ms` is excluded from `LabTrace` and `trace_digest`).
 - Independent non-authority no-op tasks never alter the canonical authority `trace_digest`
   or final committed state digest.
-- Only the 12 runtime-fed `asupersync =0.7.0` oracles count (`task_leak`, `obligation_leak`,
+- Only the 12 runtime-fed `asupersync` 0.7.0 oracles count (`task_leak`, `obligation_leak`,
   `quiescence`, `loser_drain`, `finalizer`, `region_tree`, `deadline_monotone`,
   `cancellation_protocol`, `cancel_correctness`, `down_order`, `supervision`,
   `reply_linearity`). Any missing oracle observation fails with `oracle_missing`.
@@ -97,14 +98,14 @@ measured separately on the `OPEN-SUB-4` reference host).
 
 ## Validity domain
 
-Single-process deterministic `LabRuntime` execution on `asupersync =0.7.0` (`default-features = false`)
+Single-process deterministic `LabRuntime` execution on `asupersync` 0.7.0 (`default-features = false`)
 with bounded step limits (`max_steps`), bounded trace buffers (`trace_capacity`), and
 explicit in-memory `FaultDurableFs` PO-TRENCH-9 fault simulation.
 
 ## Oracles
 
 - Exact 12 runtime-fed oracles exported by `asupersync::lab::oracle::registry::LAB_RUNTIME_FED_ORACLE_NAMES`
-  (`asupersync =0.7.0`, pinned in `fixtures/lab/oracles-asupersync-0.7.0.toml`).
+  (`asupersync` 0.7.0, pinned in `fixtures/lab/oracles-asupersync-0.7.0.toml`).
 - Reference `reserve -> commit -> publish` protocol manifest in `fixtures/lab/protocol-faults.toml`.
 - §39.9 basic schedules (`writer_restart`, `projection_restart`, `harvest_cancellation`)
   in `fixtures/lab/basic-schedules/manifest.toml`.
@@ -138,8 +139,9 @@ explicit in-memory `FaultDurableFs` PO-TRENCH-9 fault simulation.
   `lab_test!` macro and typed `LabTestManifest` registry instead of a `#[lab_test]`
   attribute proc-macro. Adding a separate proc-macro crate would violate `check_budgets`'s
   75-crate map invariant (`active + planned == 75`), and enabling `asupersync/proc-macros`
-  would violate `franken-stack.lock` `FD-AS-00` (`features = []`) and introduce
-  `asupersync-macros` (not currently in `Cargo.lock` or `deny.toml`).
+  would violate `franken-stack.lock` `FD-AS-00`, which admits only `full-runtime` and
+  `native-runtime` (BD-950), and introduce `asupersync-macros` (not currently in `Cargo.lock`
+  or `deny.toml`).
 - Downstream integration suites (`BD-030` `GATE-CORE-10`, `BD-031` 1,000-seed real
   authority-spine fault injection, `BD-042` full V-01..V-22 Rust validator, `BD-109`
   `GATE-TRENCH-LAB-01`, `BD-147` gym world loop) belong to their respective beads.

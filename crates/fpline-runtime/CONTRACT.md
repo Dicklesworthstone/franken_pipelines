@@ -10,7 +10,7 @@
 
 ## Purpose
 
-Implement the admitted M0 Trench structured-concurrency runtime on `asupersync =0.7.0`
+Implement the admitted M0 Trench structured-concurrency runtime on `asupersync` 0.7.0
 (`default-features = false`, FD-AS-00), providing §39.9 region capability narrowing,
 Spork supervision (`one_for_one` node, `rest_for_one` storage, 5 restarts per 60 s),
 budget enforcement and uncertain batch-id reconciliation, and the single shared
@@ -36,7 +36,8 @@ budget enforcement and uncertain batch-id reconciliation, and the single shared
 
 ## Invariants
 
-- `#![forbid(unsafe_code)]`; `asupersync` pinned to `=0.7.0` with `default-features = false`.
+- `#![forbid(unsafe_code)]`; `asupersync` pinned by FD-AS-00 to git revision `08e29920` of main (version 0.7.0,
+  BD-950) with `default-features = false` and features `full-runtime` and `native-runtime`.
 - `HarvestRegion` is the sole `REMOTE`-capable region; `OperationsRegion` is `fplined`'s
   sole `RANDOM`-capable region; `LawRegion` and `EngineRunRegion` carry `[0,0,0,0,0]`.
 - `NodeRegion` is `one_for_one` (storage failures never restart `OperationsRegion`);

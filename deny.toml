@@ -56,6 +56,21 @@ allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
 crate = "asupersync"
 allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
 
+# BD-950: asupersync main's franken-decision sub-crate, unmodified rider LICENSE in its own directory.
+[[licenses.exceptions]]
+crate = "franken-decision"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+# BD-950: asupersync main's franken-evidence sub-crate, unmodified rider LICENSE in its own directory.
+[[licenses.exceptions]]
+crate = "franken-evidence"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+# BD-950: asupersync main's franken-kernel sub-crate, unmodified rider LICENSE in its own directory.
+[[licenses.exceptions]]
+crate = "franken-kernel"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
 [[licenses.exceptions]]
 crate = "fsqlite"
 allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
@@ -291,6 +306,27 @@ license-files = [
 
 [[licenses.clarify]]
 crate = "asupersync"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "franken-decision"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "franken-evidence"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "franken-kernel"
 expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
 license-files = [
     { path = "LICENSE", hash = 0x3e2e0c66 },
@@ -712,7 +748,11 @@ deny = [
     { name = "tantivy", reason = "L-4: banned embedded search library (use fsfs subprocess or fsqlite FTS5)" },
     { name = "highs", reason = "L-4: HiGHS solver is banned in production closures" },
     { name = "highs-sys", reason = "L-4: HiGHS native binding is banned in production closures" },
-    { name = "rand", reason = "L-4 / §43.4: banned; single deterministic Philox stream only" },
+    # BD-950, owner decision 2026-12-25: rand stays banned except as the generator inside the pinned foundation
+    # crates; every crate that depends on it must be one of these wrappers (xtask check-deps requires exactly this
+    # list). nkeys is asupersync's, and is admitted under asupersync only.
+    { name = "rand", wrappers = ["fsqlite-func", "fsqlite-pager", "fsqlite-wal", "nkeys"], reason = "L-4 / §43.4: banned; single deterministic Philox stream only" },
+    { name = "nkeys", wrappers = ["asupersync"], reason = "BD-950: carries rand; admitted only inside asupersync" },
 ]
 
 [sources]
@@ -725,6 +765,7 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # Note: listing a git repository here permits immutable ?rev=<40-hex> source checks only;
 # covered sibling dependencies still require OPEN-001 (b) approval and BD-025/later admission.
 allow-git = [
+    "https://github.com/Dicklesworthstone/asupersync",
     "https://github.com/Dicklesworthstone/frankensqlite",
 ]
 

@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[test]
-fn fd_as_00_matches_the_golden_stack_row_and_registry_checksum() {
+fn fd_as_00_matches_the_golden_stack_row_and_locked_identity() {
     // A lockfile identity is necessary but cannot certify the isolated
     // per-process feature closure, which requires an INT-AS-001 witness.
     let pin = include_str!("../../../golden/runtime/fd-as-00.lock");
@@ -42,9 +42,33 @@ fn fd_as_00_matches_the_golden_stack_row_and_registry_checksum() {
     let package = packages.next().expect("missing asupersync package");
     assert!(packages.next().is_none(), "duplicate locked asupersync identity");
     assert!(package.lines().any(|line| line == "version = \"0.7.0\""));
-    for field in ["source = ", "checksum = "] {
-        let expected = pin.lines().find(|line| line.starts_with(field)).unwrap();
-        assert_eq!(package.lines().find(|line| line.starts_with(field)), Some(expected));
+    let value = |field: &str| {
+        pin.lines()
+            .find_map(|line| line.strip_prefix(field))
+            .and_then(|v| v.strip_prefix('"')?.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("FD-AS-00 row lacks {field}"))
+    };
+    match value("posture = ") {
+        "consume-registry" => {
+            for field in ["source = ", "checksum = "] {
+                let expected = pin.lines().find(|line| line.starts_with(field)).unwrap();
+                assert_eq!(package.lines().find(|line| line.starts_with(field)), Some(expected));
+            }
+        }
+        // BD-950 (owner decision 2026-12-25): a git revision has no crates.io checksum, so the lock must name
+        // exactly the row's repository at its full 40-hex rev, and carry no checksum line at all.
+        "consume-git" => {
+            let (repo, rev) = (value("source = "), value("git_rev = "));
+            assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+            assert_eq!(value("checksum = "), "");
+            let expected = format!("source = \"git+{repo}?rev={rev}#{rev}\"");
+            assert_eq!(
+                package.lines().find(|line| line.starts_with("source = ")),
+                Some(expected.as_str())
+            );
+            assert!(!package.lines().any(|line| line.starts_with("checksum = ")));
+        }
+        other => panic!("FD-AS-00 posture {other:?} is neither consume-registry nor consume-git"),
     }
 }
 

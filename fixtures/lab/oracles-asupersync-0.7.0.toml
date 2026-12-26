@@ -5,7 +5,9 @@
 schema = "fpline.lab.oracles/1"
 bead = "BD-029"
 asupersync_version = "0.7.0"
-asupersync_checksum = "sha256:dd9be531765145b804069bc42322f736ef5b03e73717f0ff139110126eca7bf2"
+# BD-950: FD-AS-00 is now a git revision of asupersync main (owner decision 2026-12-25); the 12 names below
+# are unchanged at that revision (src/lab/oracle/registry.rs:168).
+asupersync_git_rev = "08e299202edeef4cbe4b8baf70116d265b4b0825"
 runtime_fed_count = 12
 oracles = [
   "task_leak",
