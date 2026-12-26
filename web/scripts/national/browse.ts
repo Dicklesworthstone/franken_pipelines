@@ -116,12 +116,12 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.click('[data-do="closer"]');
     await page.waitForTimeout(3000);
     await shot("1-plant");
-    // With the terminal in the middle of the screen, a click finds it there, and so does the keyboard.
+    // With the terminal in the middle of the screen, a click finds it there, or a finger on a phone, and so does the keyboard.
     await come();
     await page.goto(`${server.url.href}map/#at=-93.870,29.748,40`);
     await page.reload();
     await page.waitForSelector("[data-national][data-plants]", { timeout: 40_000 });
-    for (const [how, pick] of [["a click", () => page.locator(".nat-map").click()], ["the keyboard", () => page.locator(".nat-map").press("Enter")]] as const) {
+    for (const [how, pick] of [phone ? ["a finger", () => page.locator(".nat-map").tap()] : ["a click", () => page.locator(".nat-map").click()], ["the keyboard", () => page.locator(".nat-map").press("Enter")]] as const) {
       await pick();
       const found = await text("side").catch(() => "nothing");
       need(`${how} on Sabine Pass's mark finds ${found.replace(/\s+/g, " ").slice(0, 80)}`, /Sabine Pass LNG Terminal/.test(found));
