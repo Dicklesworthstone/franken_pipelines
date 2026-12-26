@@ -146,7 +146,13 @@ test("every store lies in its own state, no fuller than it can be", () => {
   const states: Record<string, number[][]> = JSON.parse(file("states.json").toString());
   expect(year.stores.length).toBeGreaterThan(350);
   for (const s of year.stores) {
-    if (!states[s.state]!.some((ring) => within(ring, s.x / 100, s.y / 100))) throw Error(`${s.name} isn't in ${s.state}`);
+    const [x, y] = [s.x / 100, s.y / 100];
+    // The page's outlines are thinned to a mile, so a store on a border can lie that far outside its own.
+    const off = Math.min(...states[s.state]!.map((ring) => {
+      const at = within(ring, x, y) ? { x, y } : nearestOn(ring, x, y);
+      return Math.hypot(at.x - x, at.y - y) * 100;
+    }));
+    if (off > 1609.344) throw Error(`${s.name} is ${off.toFixed(0)} m outside ${s.state}`);
     expect(s.name && s.company && rock(s)).toBeTruthy();
     expect(s.net.length).toBe(12);
   }
