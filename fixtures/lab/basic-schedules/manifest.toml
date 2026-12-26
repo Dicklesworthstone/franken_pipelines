@@ -12,7 +12,7 @@ protocol_id = "basic.writer_restart"
 boundary = "commit"
 fault_class = "crash"
 control = "supervisor_transient_restart"
-pinned_trace_digest = "blake3:8907909203051de96cea710a06b6178fe1c9aac1353ac82846d68e75c3e07ea0"
+pinned_trace_digest = "blake3:57a1e1318a0b1f9624952d70c6a8e4e8c7044a9306b1c16905130400c3b51f2b"
 
 [[schedule]]
 id = "projection_restart"
@@ -20,7 +20,7 @@ protocol_id = "basic.projection_restart"
 boundary = "publish"
 fault_class = "read_after_recovery"
 control = "fresh_read_after_rebuild"
-pinned_trace_digest = "blake3:06fa1f8842cfe694540b84407e5983a96bb106c9039e33cd7acdc44b029d1de1"
+pinned_trace_digest = "blake3:8a86055c015ec56eecdc8c40b7c9d396038960e75a370255e9c820b7f5d0f56e"
 
 [[schedule]]
 id = "harvest_cancellation"
@@ -28,4 +28,4 @@ protocol_id = "basic.harvest_cancellation"
 boundary = "reserve"
 fault_class = "cancel"
 control = "obligation_abort_on_cancel"
-pinned_trace_digest = "blake3:6b7bc3575d411844c108619edcab1597b5b6d2aad0a9382ca002a3eae2507af2"
+pinned_trace_digest = "blake3:5312a676c48f2d1735b2183b00304aa3b1b3ee739ea0e87a86c8e9edcc71884d"

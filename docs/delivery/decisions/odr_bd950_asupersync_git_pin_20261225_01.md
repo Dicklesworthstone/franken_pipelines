@@ -88,6 +88,12 @@ internals; no `fpline` crate can name it.
 - **BD-029 (`fixtures/lab/oracles-asupersync-0.7.0.toml`, `crates/fpline-lab/tests/lab_contract.rs`).** The fixture
   names the revision in place of the checksum. The test requires the identity that the row's posture calls for. The
   twelve lab oracle names are unchanged at the pinned revision (`src/lab/oracle/registry.rs:168`).
+- **BD-029 basic schedules (`fixtures/lab/basic-schedules/manifest.toml`).** The three pinned trace digests hash
+  `blake3(franken-stack.lock)` into each case's identity, by design (W14-LAB-06: a changed lock must change the
+  digest). Editing the FD-AS-00 row therefore moved all three. They are re-pinned to the values the new lock gives.
+  The trace events themselves did not change. The rch run labA, at b17b426a (git asupersync `08e29920`, but the old
+  lock and the old pins), passed `golden_fixtures_oracles_and_basic_schedules_pinned` (1 passed, 0 failed). The new
+  values are the ones that test printed at c64e5c57; nothing in the lab inputs has changed since.
 - **INT-AS (`xtask/src/int_as.rs`).**
   - Check (a) requires asupersync from the row's repository at its exact revision, with no checksum.
   - The registry-posture unit tests run against a copy of the lock with FD-AS-00 set to the crates.io identity their
