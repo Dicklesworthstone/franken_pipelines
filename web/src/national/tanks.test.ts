@@ -2,10 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Packed, unpack } from "./data";
-import { farm, foot, footprints, settle, stairs, type Stood } from "./farm";
+import { CLEAR, farm, foot, footprints, settle, stairs, type Stood } from "./farm";
 import { facts } from "./page";
 import { type Site, sites, type SitesFile } from "./sites";
 import { BARREL, holds, spread, tall, type Tank, Tanks } from "./tanks";
+import { mixOf, stand } from "./woods";
 
 const read = (name: string) => Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data", name)));
 const plants = sites(JSON.parse(new TextDecoder().decode(read("national/sites.json.gz"))) as SitesFile, facts.stations), file = unpack(read("openstreetmap/tanks.bin.gz")), yards = new Tanks(file, plants);
@@ -81,6 +82,22 @@ describe("the tanks in 3D", () => {
     const [a] = settle([{ x: 500, y: 300, wide: 40, high: 12, measured: true, roof: "float" }], hill, (x, y) => [x - 450, 310 - y]);
     expect(a).toMatchObject({ x: 50, z: 10, wide: 40, high: 12, y: 300 });
     expect(a!.base).toBeCloseTo(105, 9);
+  });
+
+  test("every tank at the largest farm in Cushing stands where the data has it, as wide, and no tree is in one or against it", () => {
+    const at = plants.reduce((a, p, i) => (p.kind === "tanks" && p.town === "Cushing" && p.state === "OK" && yards.count(i) > (a < 0 ? 0 : yards.count(a)) ? i : a), -1), p = plants[at]!;
+    // Its rows in the file come after those of every kind before it, and of every tank farm before it.
+    const counts = file.head.plants as Record<string, number[]>, kinds = Object.keys(counts), order = plants.slice(0, at).filter((q) => q.kind === "tanks").length;
+    const first = kinds.slice(0, kinds.indexOf("tanks")).reduce((a, k) => a + counts[k]!.reduce((b, n) => b + n, 0), 0) + counts.tanks!.slice(0, order).reduce((a, n) => a + n, 0);
+    const list = settle(yards.of(at), hill, (x, y) => [x - p.x, p.y - y]), { x, y, wide } = file.arrays;
+    expect(list.length).toBeGreaterThan(40);
+    list.forEach((t, k) => expect([t.x, -t.z, t.wide]).toEqual([x![first + k]! / 10, y![first + k]! / 10, wide![first + k]! / 10].map((v) => expect.closeTo(v, 4))));
+    const under = footprints(list), trees = stand({ reach: 1200, height: () => 0, woods: () => 0.9 }, mixOf(-96.7, 35.9), (a, b) => !!under(a, b, CLEAR), 1e6);
+    expect(trees.length).toBeGreaterThan(10_000);
+    let least = Infinity;
+    for (const { at: [a, , b] } of trees) for (const t of list) least = Math.min(least, Math.hypot(t.x - a, t.z - b) - t.wide / 2);
+    expect(least).toBeGreaterThan(CLEAR - 1e-6);
+    expect(least).toBeLessThan(CLEAR + 5);
   });
 
   test("a place is found to be under a tank, or near one, and only then", () => {

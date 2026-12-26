@@ -18,7 +18,7 @@ import { clouds, Stage } from "../scene/stage";
 import { clear, shell, Stream } from "./bore";
 import type { Layer, Station } from "./data";
 import { earthworks, type Heap, heap, rounded } from "./earthwork";
-import { farm, foot, footprints, settle } from "./farm";
+import { CLEAR, farm, foot, footprints, settle } from "./farm";
 import { grass } from "./grass";
 import { type Cut, flat, type Ground, ground, laid, shores } from "./ground";
 import { albers, basis, drag, gasFlow, lonlat, PRODUCT, PSI, speed, stroll } from "./look";
@@ -316,7 +316,7 @@ export async function open(spot: Spot): Promise<void> {
   let woods: Woods | undefined;
   const plant = async () => {
     const from = [new THREE.Vector3(), ...(spot.station ? [stand] : [])], yard = spot.station ? 62 : 0;
-    const keep = (x: number, z: number) => (!bare && Math.hypot(x, z) < 12) || Math.hypot(x - stand.x, z - stand.z) < yard || !!under(x, z, 14);
+    const keep = (x: number, z: number) => (!bare && Math.hypot(x, z) < 12) || Math.hypot(x - stand.x, z - stand.z) < yard || !!under(x, z, CLEAR);
     woods = await Woods.plant(renderer, scene, camera, land, { lon, lat, from, keep, light: matchMedia("(pointer: coarse)").matches, over: () => over });
     if (over) return woods?.stop();
     if (woods) scene.add(woods.group);

@@ -17,9 +17,11 @@ export function settle(tanks: Tank[], land: Pick<Ground, "height">, local: (x: n
     return { ...t, x, z, base: (round[3]! + round[4]!) / 2 };
   });
 }
+/** No tree is drawn with its trunk nearer than this to a tank's wall, metres. Owners keep the ground there bare. */
+export const CLEAR = 14;
 export type Under = (x: number, z: number, by?: number) => Stood | undefined;
 /** How near a tank `footprints` can find it, metres. */
-const BY = 16;
+const BY = CLEAR + 2;
 /** Finds the tank that stands over a place, or closer to it than `by` metres, up to BY. */
 export function footprints(tanks: Stood[]): Under {
   const SIDE = 64, cells = new Map<string, Stood[]>();
