@@ -380,7 +380,9 @@ async function corners(browser: Browser, name: string) {
     await page.keyboard.press("Enter");
     const panel = '[data-slot="side"]:not([hidden])', number = (s: string | undefined) => Number((s ?? "0").replace(/,/g, ""));
     const station = (await page.locator(panel).innerText()).replace(/\s+/g, " ");
-    if (!/Compressor station No\. 170 Appomattox .* In Virginia, run by .* Horsepower [\d,]+ .* HIFLD compressor stations, 2022\./i.test(station)) failed.push(`Appomattox reads ${station.slice(0, 300)}`);
+    if (!/Compressor station No\. 170 Appomattox .* In Virginia, run by .* Can give [\d,]+ hp from \d+ compressors .* HIFLD compressor stations, 2022\./i.test(station)) failed.push(`Appomattox reads ${station.slice(0, 300)}`);
+    const low = await page.locator(`${panel} [data-do="stop"]`).boundingBox(), box = await page.locator(panel).boundingBox();
+    if (!low || !box || low.y + low.height > box.y + box.height) failed.push("a station's own stop button is out of sight on a desk's screen");
     const works = number(/Power it takes now\s+([\d,]+) hp, all it has/.exec(await page.locator(panel).innerText())?.[1]);
     if (works < 5000) failed.push(`a large station takes ${works} hp, or isn't said to give all it has`);
     await page.click(`${panel} [data-do="stop"]`);

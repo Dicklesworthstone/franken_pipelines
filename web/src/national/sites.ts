@@ -33,7 +33,7 @@ export const KINDS: Record<Kind, Mark> = {
   refineries: { many: "Refineries", one: "Oil refinery", shape: "hexagon", colour: "#ff6d5a", full: 500_000, far: 90_000, near: 0 },
   crackers: { many: "Ethylene plants", one: "Ethylene plant", shape: "hexagon", colour: "#d9a6ff", full: 1, far: Infinity, near: 0 },
   rail: { many: "Rail terminals", one: "Crude oil rail terminal", shape: "bar", colour: "#ffcbb0", full: 1, far: Infinity, near: Infinity },
-  reserve: { many: "Oil reserve", one: "Strategic Petroleum Reserve", shape: "round", colour: "#ff8f4d", full: 70_000_000, far: 0, near: 0 },
+  reserve: { many: "Oil reserve", one: "Strategic Petroleum Reserve", shape: "diamond", colour: "#ff8f4d", full: 70_000_000, far: 0, near: 0 },
 };
 export const ORDER = Object.keys(KINDS) as Kind[];
 /** The order they are drawn in, where one plant's mark lies on another's: a refinery over the tanks and rails that serve it. */
@@ -241,15 +241,16 @@ export function about(s: Site): About {
   } else if (s.kind === "reserve") add(`Its ${s.caverns} caverns hold`, s.size && barrels(s.size));
   else if (s.kind === "rail") what = `Crude oil ${{ l: "went onto trains", u: "came off trains" }[s.ways ?? ""] ?? "went onto trains and came off them"} here in 2017 or 2018.`;
   else if (s.kind === "compressors") {
-    add("Horsepower", s.size && n(s.size));
-    add("Compressors", s.units && n(s.units));
+    const many = s.units && `${n(s.units)} compressor${s.units > 1 ? "s" : ""}`;
+    if (s.size) add("Can give", `${n(s.size)} hp${many ? ` from ${many}` : ""}`);
+    else add("Has", many);
   }
   return { kind, what, rows };
 }
 /** The one figure that goes in a tip beside the pointer. */
 export function brief(s: Site): string {
   const { kind, rows } = about(s);
-  return rows[0] && s.size ? `${kind} · ${rows.find(([k]) => /hold|Can|Burns|Horse/.test(k))?.[1] ?? rows[0][1]}${s.kind === "compressors" ? " hp" : ""}` : kind;
+  return rows[0] && s.size ? `${kind} · ${rows.find(([k]) => /hold|Can|Burns/.test(k))?.[1] ?? rows[0][1]}` : kind;
 }
 /** Where a plant is, in words. */
 export function whereabouts(s: Site, states: Record<string, string>): string {

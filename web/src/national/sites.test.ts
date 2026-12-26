@@ -75,6 +75,8 @@ describe("the plants", () => {
     expect(about(named("lng", "Sabine Pass LNG Terminal")).rows).toEqual([["Can turn gas to liquid", "5.1 billion ft³ a day"], ["Can turn liquid to gas", "4 billion ft³ a day"], ["Its 5 tanks hold", "5 million barrels"], ["In use since", "2008"]]);
     expect(about(site({ holds: "cf", ways: "pt", size: 250_000 }))).toEqual({ kind: "Tank farm", what: "Holds crude oil and fuels.", rows: [["Its tanks hold", "250,000 barrels"], ["Goes in and out by", "Pipeline and truck"]] });
     expect(brief(site({ kind: "compressors", size: 33_200 }))).toBe("Compressor station · 33,200 hp");
+    expect(about(site({ kind: "compressors", size: 33_200, units: 11 })).rows).toEqual([["Can give", "33,200 hp from 11 compressors"]]);
+    expect(about(site({ kind: "compressors", units: 1 })).rows).toEqual([["Has", "1 compressor"]]);
     expect(brief(site({ kind: "pumps" }))).toBe("Pump station");
     expect(whereabouts(site({ town: "Cushing", state: "OK" }), { OK: "Oklahoma" })).toBe("Cushing, Oklahoma");
     expect(whereabouts(named("lng", "Energía Costa Azul"), {})).toBe("Baja California, Mexico");

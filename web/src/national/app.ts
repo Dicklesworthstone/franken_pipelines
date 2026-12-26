@@ -471,11 +471,13 @@ async function start() {
     const where = here ? ` in ${esc(facts.states[here]!)}` : home ? "" : " offshore";
     const [lon, lat] = lonlat(chosen.x, chosen.y);
     const act = (name: string, text: string, on?: boolean) => `<button type="button" class="btn sm" data-do="${name}"${on === undefined ? "" : ` aria-pressed="${on}"`}>${text}</button>`;
+    // First at a station of its own, where it can be seen in a low window.
+    const stop = place >= 0 && ready ? act("stop", stopped.has(place) ? "Start the station" : "Stop the station", stopped.has(place)) : "";
     patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
 ${works ? headed({ ...works, state: here }) : `<p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}${kind ? ` · ${kind}` : ""}</p>
 <h2>${esc(owner.name)}</h2><p>${long(net.miles[i]! / 1000)} drawn here${where}, of ${long(owner.miles[layer] ?? 0)} on the map</p>`}
 <dl>${rows.map(([k, v, t]) => `<div><dt>${k}</dt><dd>${v}</dd>${t}</div>`).join("")}</dl>${works ? sourced(works) : ""}
-<div class="nat-acts"><button type="button" class="btn go sm" data-do="stand"${standing ? ' aria-busy="true"' : ""}>${standing ? "Loading the ground…" : "Stand here in 3D"}</button>${i >= net.gas && ready && moves(net.company[i]!, layer) ? act("slam", slammed ? "Open the valve" : "Slam a valve shut", !!slammed) : ""}${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${place >= 0 && ready ? act("stop", stopped.has(place) ? "Start the station" : "Stop the station", stopped.has(place)) : ""}${works ? act("closer", "See it from the air") : ""}${act("whole", "Whole company")}</div>
+<div class="nat-acts"><button type="button" class="btn go sm" data-do="stand"${standing ? ' aria-busy="true"' : ""}>${standing ? "Loading the ground…" : "Stand here in 3D"}</button>${works ? stop : ""}${i >= net.gas && ready && moves(net.company[i]!, layer) ? act("slam", slammed ? "Open the valve" : "Slam a valve shut", !!slammed) : ""}${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${works ? "" : stop}${works ? act("closer", "See it from the air") : ""}${act("whole", "Whole company")}</div>
 <p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
     side.hidden = false;
   };
@@ -959,7 +961,8 @@ ${sourced(s)}${s.known < 2 ? `
     facing();
     try {
       const { open } = await import("./stand");
-      const at = nearestOn(map.shape(link), x, y), st = station(link), reach = 6000;
+      // The station that was picked, or else the largest on this run of the line. The plants begin with the stations, in this order.
+      const at = nearestOn(map.shape(link), x, y), st = facts.stations[plantOn] ?? station(link), reach = 6000;
       const near = map.within(at.x, at.y, reach).filter((i) => {
         const q = nearestOn(map.shape(i), at.x, at.y);
         return Math.hypot(q.x - at.x, q.y - at.y) < reach;
