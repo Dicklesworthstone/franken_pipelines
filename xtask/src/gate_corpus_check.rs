@@ -129,16 +129,22 @@ fn load_covered_runners(roster_path: &Path) -> Result<BTreeSet<String>, String> 
         .collect())
 }
 
+/// Who captured, built and reviewed a corpus or one of its cases, and the review's status, as its record says.
+struct Provenance<'a> {
+    captured_by: &'a str,
+    bd097_impl: &'a str,
+    reviewer: &'a str,
+    review_status: &'a str,
+}
+
 fn check_independence(
     defects: &mut Vec<GateCorpusDefect>,
     case_id: Option<&str>,
-    captured_by: &str,
-    bd097_impl: &str,
-    reviewer: &str,
-    review_status: &str,
+    who: Provenance<'_>,
     covered: &BTreeSet<String>,
     allow_pending_review: bool,
 ) {
+    let Provenance { captured_by, bd097_impl, reviewer, review_status } = who;
     if captured_by.is_empty() || !covered.contains(captured_by) {
         defects.push(defect(
             "uncovered_author",
@@ -291,10 +297,7 @@ pub fn validate_gate_corpus(
     check_independence(
         &mut defects,
         None,
-        m_author,
-        m_impl,
-        m_rev,
-        m_status,
+        Provenance { captured_by: m_author, bd097_impl: m_impl, reviewer: m_rev, review_status: m_status },
         &covered,
         allow_pending_review,
     );
@@ -447,10 +450,12 @@ pub fn validate_gate_corpus(
                 check_independence(
                     &mut defects,
                     Some(case_id),
-                    cap.get("captured_by").and_then(Json::as_str).unwrap_or("").trim(),
-                    cap.get("bd097_implementer").and_then(Json::as_str).unwrap_or("").trim(),
-                    cap.get("reviewer").and_then(Json::as_str).unwrap_or("").trim(),
-                    cap.get("review_status").and_then(Json::as_str).unwrap_or("").trim(),
+                    Provenance {
+                        captured_by: cap.get("captured_by").and_then(Json::as_str).unwrap_or("").trim(),
+                        bd097_impl: cap.get("bd097_implementer").and_then(Json::as_str).unwrap_or("").trim(),
+                        reviewer: cap.get("reviewer").and_then(Json::as_str).unwrap_or("").trim(),
+                        review_status: cap.get("review_status").and_then(Json::as_str).unwrap_or("").trim(),
+                    },
                     &covered,
                     allow_pending_review,
                 );

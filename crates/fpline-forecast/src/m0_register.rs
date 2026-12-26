@@ -638,11 +638,11 @@ impl M0RegistrationBatch {
             .unwrap_or(4);
         for start in 0..segs.len() {
             let mut joined = String::new();
-            for end in start..(start + max_win).min(segs.len()) {
-                if end > start {
+            for (offset, seg) in segs[start..(start + max_win).min(segs.len())].iter().enumerate() {
+                if offset > 0 {
                     joined.push('.');
                 }
-                joined.push_str(&segs[end]);
+                joined.push_str(seg);
                 if self.holdout_keys.contains(&joined) {
                     return true;
                 }

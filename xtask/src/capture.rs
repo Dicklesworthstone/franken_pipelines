@@ -5922,7 +5922,8 @@ mod tests {
         let entries = feed_entries(&cap_dir, "test.hop");
         validate_capture_receipts(&entries, "test.hop", Some(&manifest), false).expect("genuine hop log");
 
-        let forgeries: [(&str, fn(&mut [CaptureLogEntry])); 3] = [
+        type Forgery = (&'static str, fn(&mut [CaptureLogEntry]));
+        let forgeries: [Forgery; 3] = [
             ("redirect names another query", |es| {
                 es[0].location = Some(es[0].location.clone().unwrap().replace("Policy=p1", "Policy=p2"));
             }),

@@ -176,13 +176,13 @@ fn load_flags_registry(path: &Path) -> Result<(FlagRegistry, String), String> {
     }
     if let Some(arr) = doc.root.get("retired_flag").and_then(TomlVal::as_array) {
         for item in arr {
-            if let Some(tbl) = item.as_table() {
-                if let (Some(a), Some(c)) = (
+            if let Some(tbl) = item.as_table()
+                && let (Some(a), Some(c)) = (
                     tbl.get("alias").and_then(TomlVal::as_str),
                     tbl.get("canonical").and_then(TomlVal::as_str),
-                ) {
-                    retired.insert(a.to_owned(), c.to_owned());
-                }
+                )
+            {
+                retired.insert(a.to_owned(), c.to_owned());
             }
         }
     }
@@ -208,10 +208,9 @@ fn load_refusal_codes(path: &Path) -> Result<(BTreeSet<u64>, String), String> {
                 .as_table()
                 .and_then(|t| t.get("code"))
                 .and_then(TomlVal::as_i64)
+                && c >= 0
             {
-                if c >= 0 {
-                    codes.insert(c as u64);
-                }
+                codes.insert(c as u64);
             }
         }
     }
@@ -299,12 +298,7 @@ fn contains_word_boundary(haystack_lower: &str, needle_lower: &str) -> bool {
 /// Detect any M0 real pipeline name under ASCII word-boundary matching (never normalizing bytes).
 pub fn find_real_pipeline_name(text: &str) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();
-    for &name in BANNED_REAL_PIPELINE_NAMES {
-        if contains_word_boundary(&lower, name) {
-            return Some(name);
-        }
-    }
-    None
+    BANNED_REAL_PIPELINE_NAMES.iter().copied().find(|name| contains_word_boundary(&lower, name))
 }
 
 /// Canonicalize a single parsed JSON row into compact UTF-8 JSON with sorted keys and ZERO
@@ -531,14 +525,15 @@ pub fn validate_wording_corpus(
             format!("manifest refusals_registry_digest={pinned_refusals}, actual={actual_refusals_dig}"),
         ));
     }
-    if let Some(pinned_wording) = m.get("wording_registry_digest").and_then(TomlVal::as_str) {
-        if !pinned_wording.is_empty() && pinned_wording != actual_wording_dig {
-            defects.push(defect(
-                "wording_digest_mismatch",
-                None,
-                format!("manifest wording_registry_digest={pinned_wording}, actual={actual_wording_dig}"),
-            ));
-        }
+    if let Some(pinned_wording) = m.get("wording_registry_digest").and_then(TomlVal::as_str)
+        && !pinned_wording.is_empty()
+        && pinned_wording != actual_wording_dig
+    {
+        defects.push(defect(
+            "wording_digest_mismatch",
+            None,
+            format!("manifest wording_registry_digest={pinned_wording}, actual={actual_wording_dig}"),
+        ));
     }
 
     // Three-runner independence check against docs/delivery/roster.toml.
@@ -731,14 +726,14 @@ pub fn validate_wording_corpus(
         } else {
             seen_pair_ids.insert(pair_id.to_owned(), row_num);
         }
-        if let Some(ref prev) = prev_pair_id {
-            if pair_id <= prev.as_str() {
-                defects.push(defect(
-                    "unsorted_pair_id",
-                    Some(row_num),
-                    format!("pair_id `{pair_id}` is not strictly after `{prev}`"),
-                ));
-            }
+        if let Some(ref prev) = prev_pair_id
+            && pair_id <= prev.as_str()
+        {
+            defects.push(defect(
+                "unsorted_pair_id",
+                Some(row_num),
+                format!("pair_id `{pair_id}` is not strictly after `{prev}`"),
+            ));
         }
         prev_pair_id = Some(pair_id.to_owned());
         pair_count += 1;
@@ -1121,18 +1116,29 @@ pub fn validate_wording_corpus(
     report
 }
 
+/// BD-018's declared `GATE-WORD-01` selector: the corpus version and the exact digests it must have.
+#[derive(Clone, Copy, Debug)]
+pub struct GateWord01Selector<'a> {
+    pub version: &'a str,
+    pub manifest_digest: &'a str,
+    pub pairs_digest: &'a str,
+}
+
 /// Resolve BD-018's declared `GATE-WORD-01` selector against exact manifest + pairs digests.
 /// Any wrong version, substituted corpus, or unresolved digest supplies zero eligible evidence.
 pub fn resolve_gate_word_01_selector(
-    expected_version: &str,
-    expected_manifest_digest: &str,
-    expected_pairs_digest: &str,
+    selector: GateWord01Selector<'_>,
     corpus_dir: &Path,
     flags_path: &Path,
     refusals_path: &Path,
     wording_path: &Path,
     roster_path: &Path,
 ) -> Result<CorpusCheckReport, String> {
+    let GateWord01Selector {
+        version: expected_version,
+        manifest_digest: expected_manifest_digest,
+        pairs_digest: expected_pairs_digest,
+    } = selector;
     if !is_valid_blake3_digest(expected_manifest_digest)
         || !is_valid_blake3_digest(expected_pairs_digest)
     {
@@ -1278,9 +1284,7 @@ pub fn run(args: &[String]) -> ExitCode {
 
     if let Some((exp_ver, exp_man, exp_pairs)) = resolve_selector {
         return match resolve_gate_word_01_selector(
-            &exp_ver,
-            &exp_man,
-            &exp_pairs,
+            GateWord01Selector { version: &exp_ver, manifest_digest: &exp_man, pairs_digest: &exp_pairs },
             &corpus_dir,
             &flags_path,
             &refusals_path,
@@ -1589,11 +1593,11 @@ mod tests {
                 hca_seen += 1;
                 if hca_seen > 9 {
                     let mut v = json::parse(line).unwrap();
-                    if let Json::Object(ref mut root) = v {
-                        if let Some(Json::Object(b)) = root.get_mut("banned") {
-                            b.insert("expected_flag_id".into(), Json::Str("no_leak_claim".into()));
-                            b.insert("expected_rule_id".into(), Json::Str("W-002".into()));
-                        }
+                    if let Json::Object(ref mut root) = v
+                        && let Some(Json::Object(b)) = root.get_mut("banned")
+                    {
+                        b.insert("expected_flag_id".into(), Json::Str("no_leak_claim".into()));
+                        b.insert("expected_rule_id".into(), Json::Str("W-002".into()));
                     }
                     out_lines.push(v.to_canonical_json());
                     continue;
@@ -1644,9 +1648,7 @@ mod tests {
         let rep = run_check(&dir, false);
         assert!(rep.ok, "reviewed dir must pass: {:?}", rep.defects);
         let ok = resolve_gate_word_01_selector(
-            "v1",
-            &rep.manifest_digest,
-            &rep.pairs_digest,
+            GateWord01Selector { version: "v1", manifest_digest: &rep.manifest_digest, pairs_digest: &rep.pairs_digest },
             &dir,
             &r.join("registries/flags.toml"),
             &r.join("registries/refusals.toml"),
@@ -1657,9 +1659,7 @@ mod tests {
 
         // Wrong version fails.
         assert!(resolve_gate_word_01_selector(
-            "v2",
-            &rep.manifest_digest,
-            &rep.pairs_digest,
+            GateWord01Selector { version: "v2", manifest_digest: &rep.manifest_digest, pairs_digest: &rep.pairs_digest },
             &dir,
             &r.join("registries/flags.toml"),
             &r.join("registries/refusals.toml"),
@@ -1670,9 +1670,7 @@ mod tests {
 
         // Unresolved digest fails.
         assert!(resolve_gate_word_01_selector(
-            "v1",
-            "pending",
-            &rep.pairs_digest,
+            GateWord01Selector { version: "v1", manifest_digest: "pending", pairs_digest: &rep.pairs_digest },
             &dir,
             &r.join("registries/flags.toml"),
             &r.join("registries/refusals.toml"),
@@ -1686,9 +1684,7 @@ mod tests {
         ptxt = ptxt.replacen("SYS-GAS-1", "SYS-GAS-9", 1);
         fs::write(dir.join("pairs.jsonl"), ptxt).unwrap();
         assert!(resolve_gate_word_01_selector(
-            "v1",
-            &rep.manifest_digest,
-            &rep.pairs_digest,
+            GateWord01Selector { version: "v1", manifest_digest: &rep.manifest_digest, pairs_digest: &rep.pairs_digest },
             &dir,
             &r.join("registries/flags.toml"),
             &r.join("registries/refusals.toml"),
@@ -1765,14 +1761,13 @@ mod tests {
         // Punctuation-only quote exemption must be rejected.
         let dir = temp_copy_v1_as_reviewed("punct-quote");
         let txt = fs::read_to_string(dir.join("pairs.jsonl")).unwrap();
-        let mutated = txt.replacen("\"quote_source_cite\":\"", "\"quote_source_cite\":\"", 0);
-        let mut lines2: Vec<String> = mutated.lines().map(ToOwned::to_owned).collect();
+        let mut lines2: Vec<String> = txt.lines().map(ToOwned::to_owned).collect();
         let mut v0 = json::parse(&lines2[0]).unwrap();
-        if let Json::Object(ref mut m) = v0 {
-            if let Some(Json::Object(a)) = m.get_mut("allowed") {
-                a.insert("exemption_kind".into(), Json::Str("typed_regulation_quote".into()));
-                a.remove("quote_source_cite");
-            }
+        if let Json::Object(ref mut m) = v0
+            && let Some(Json::Object(a)) = m.get_mut("allowed")
+        {
+            a.insert("exemption_kind".into(), Json::Str("typed_regulation_quote".into()));
+            a.remove("quote_source_cite");
         }
         lines2[0] = v0.to_canonical_json();
         fs::write(dir.join("pairs.jsonl"), format!("{}\n", lines2.join("\n"))).unwrap();
@@ -1780,6 +1775,25 @@ mod tests {
         let rep = run_check(&dir, false);
         assert!(!rep.ok);
         assert!(rep.defects.iter().any(|d| d.code == "punctuation_only_quote"));
+
+        // So is one claimed through punctuation in the rationale, without typed_regulation_quote.
+        let mut lines3: Vec<String> = txt.lines().map(ToOwned::to_owned).collect();
+        let mut v3 = json::parse(&lines3[0]).unwrap();
+        if let Json::Object(ref mut m) = v3
+            && let Some(Json::Object(a)) = m.get_mut("allowed")
+        {
+            a.insert("rationale".into(), Json::Str("exempt because the wording is in quotes".into()));
+        }
+        lines3[0] = v3.to_canonical_json();
+        fs::write(dir.join("pairs.jsonl"), format!("{}\n", lines3.join("\n"))).unwrap();
+        repin_pairs_digest(&dir);
+        let rep_rationale = run_check(&dir, false);
+        assert!(!rep_rationale.ok);
+        assert!(
+            rep_rationale.defects.iter().any(|d| d.code == "punctuation_only_quote"),
+            "{:?}",
+            rep_rationale.defects
+        );
 
         // 150-pair coverage control must fail with count mismatch.
         let half = format!("{}\n", v1_pairs.lines().take(150).collect::<Vec<_>>().join("\n"));

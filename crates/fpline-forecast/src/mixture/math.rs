@@ -108,7 +108,8 @@ fn hypot(left: f64, right: f64) -> Result<f64, ScoreError> {
 /// proves `T(a, sigma) < baseline * exp(-100)` (`< 4e-44 * baseline`), strictly negligible even
 /// after the 32-ULP kernel cancellation guard.
 fn tail_negligible_relative_to_baseline(z: f64, sigma: f64, baseline: f64) -> Result<bool, ScoreError> {
-    if !(z >= 0.0) || !(sigma > 0.0) || !(baseline > 0.0) {
+    // A NaN fails every comparison, so it is refused here too.
+    if !(z >= 0.0 && sigma > 0.0 && baseline > 0.0) {
         return Ok(false);
     }
     if z.is_infinite() {

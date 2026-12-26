@@ -574,7 +574,8 @@ impl<'a> Solver<'a> {
                 let (rho, slope) = gas.density(*p);
                 // The isothermal speed of sound is √(∂p/∂ρ).
                 let mach = m.abs() / (rho * area(pipe)) * slope.sqrt();
-                if !(mach <= FASTEST) {
+                // A Mach number that is no number is refused as too fast.
+                if mach.is_nan() || mach > FASTEST {
                     return Some(Excess::Fast { pipe: pipe.name.clone(), mach });
                 }
                 let reynolds = reynolds(*m, pipe.bore, gas.viscosity);

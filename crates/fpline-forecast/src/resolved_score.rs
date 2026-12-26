@@ -110,7 +110,7 @@ impl ForecastResolutionRule {
         if hex.len() > MAX_POLICY_BYTES * 2 || !hex.len().is_multiple_of(2) {
             return Err(bad_policy());
         }
-        let bytes = hex.as_bytes().chunks_exact(2).map(|pair| {
+        let bytes = hex.as_bytes().as_chunks::<2>().0.iter().map(|pair| {
             Ok((nibble(pair[0])? << 4) | nibble(pair[1])?)
         }).collect::<Result<Vec<u8>, LedgerForecastError>>()?;
         let mut reader = RuleReader(bytes.strip_prefix(POLICY_DOMAIN).ok_or_else(bad_policy)?);

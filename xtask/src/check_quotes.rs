@@ -413,7 +413,7 @@ fn load_part_pins(reg_path: &Path) -> Result<Vec<LoadedPin>, String> {
 }
 
 fn parse_cite_coords(cite: &str) -> Result<(i64, String, String), String> {
-    let mut parts = cite.trim().split_whitespace();
+    let mut parts = cite.split_whitespace();
     let title: i64 = parts
         .next()
         .ok_or_else(|| format!("empty cite `{cite}`"))?

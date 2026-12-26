@@ -447,14 +447,13 @@ impl SkillSchedule {
                         return Err(ScoreError::Incompatible("submission predates prospectively verified enrollment"));
                     }
                 }
-                if let Some(rejection) = inputs.primary_rejection {
-                    if census.primary.is_none() || inputs.primary.is_some() || !present(rejection)
+                if let Some(rejection) = inputs.primary_rejection
+                    && (census.primary.is_none() || inputs.primary.is_some() || !present(rejection)
                         || !owner.verified_latest_time(
                             SkillEvidenceKind::InvalidPrimary, history_anchor, payload, rejection,
-                        ).is_some_and(|time| time >= slot.submission_deadline)
-                    {
-                        return Err(ScoreError::Incompatible("unverified rejection of a committed primary"));
-                    }
+                        ).is_some_and(|time| time >= slot.submission_deadline))
+                {
+                    return Err(ScoreError::Incompatible("unverified rejection of a committed primary"));
                 }
                 row.primary_rejection = inputs.primary_rejection;
                 row.census_evidence = Some(census.evidence);

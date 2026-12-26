@@ -2388,9 +2388,8 @@ fn check_diagnostic_predicate(reg_id: &str, seeded: bool) -> bool {
             (obs_dh_dp - expected_dh_dp).abs() > 1e-9
         }
         "P-08" => {
-            // §12.3-12.6: liquid crude custody claim must not admit gas-only GERG-2008.
-            let liquid_admits_gerg = seeded;
-            liquid_admits_gerg
+            // §12.3-12.6: liquid crude custody claim must not admit gas-only GERG-2008; seeded, it does.
+            seeded
         }
         "P-02" => {
             // §13.2: exogenous 686.4 psig > 624.0 psig Class 1 MAOP triggers action guard while physical solve stays unclamped.

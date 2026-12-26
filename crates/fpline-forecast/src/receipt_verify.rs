@@ -240,10 +240,10 @@ fn validate_der_integer_minimal(body: &[u8]) -> Result<(), LedgerForecastError> 
     if body.is_empty() {
         return Err(LedgerForecastError::InvalidReceipt("empty DER integer"));
     }
-    if body.len() > 1 {
-        if (body[0] == 0x00 && (body[1] & 0x80) == 0) || (body[0] == 0xff && (body[1] & 0x80) != 0) {
-            return Err(LedgerForecastError::InvalidReceipt("non-minimal DER integer encoding"));
-        }
+    if body.len() > 1
+        && ((body[0] == 0x00 && (body[1] & 0x80) == 0) || (body[0] == 0xff && (body[1] & 0x80) != 0))
+    {
+        return Err(LedgerForecastError::InvalidReceipt("non-minimal DER integer encoding"));
     }
     Ok(())
 }
@@ -679,9 +679,7 @@ pub fn decode_merkle_proof_frame(bytes: &[u8]) -> Result<ParsedMerkleProof, Ledg
         return Err(LedgerForecastError::InvalidReceipt("truncated FPLMKL01 Merkle proof"));
     }
     let mut audit_path = Vec::with_capacity(path_len);
-    for chunk in bytes[58..sig_len_off].chunks_exact(32) {
-        audit_path.push(chunk.try_into().unwrap());
-    }
+    audit_path.extend_from_slice(bytes[58..sig_len_off].as_chunks::<32>().0);
     let sig_len = usize::from(u16::from_le_bytes(bytes[sig_len_off..sig_off].try_into().unwrap()));
     let end = sig_off
         .checked_add(sig_len)

@@ -210,7 +210,7 @@ fn a_shut_valve_makes_joukowskys_rise_and_the_wave_returns_on_time() {
     near(up - h.valve[0], 1_785_000.0 / 850.0 / GRAVITY, 1e-9);
     near(down - h.valve[0], -(up - h.valve[0]), 1e-9);
     for (k, got) in h.valve.iter().enumerate().skip(1) {
-        near(*got, if (k - 1) / half % 2 == 0 { up } else { down }, 1e-9);
+        near(*got, if ((k - 1) / half).is_multiple_of(2) { up } else { down }, 1e-9);
     }
 }
 

@@ -118,7 +118,7 @@ impl Network {
     pub(crate) fn check(&self) -> Result<(), Refused> {
         self.gas.check()?;
         let n = self.places.len();
-        if n < 2 || n > MOST_PLACES {
+        if !(2..=MOST_PLACES).contains(&n) {
             return Err(model(format!("a network needs 2 to {MOST_PLACES} places, and this one has {n}")));
         }
         if self.pipes.is_empty() {

@@ -247,8 +247,8 @@ impl<'a> Parser<'a> {
         if self.pos + 4 > self.source.len() {
             return Err("truncated \\uXXXX escape".to_owned());
         }
-        let s = std::str::from_utf8(&self.source.as_bytes()[self.pos..self.pos + 4])
-            .map_err(|e| format!("invalid hex escape: {e}"))?;
+        // `get` refuses four bytes that cut a character, as `from_utf8` did; indexing would panic.
+        let s = self.source.get(self.pos..self.pos + 4).ok_or("invalid hex escape: not four characters")?;
         let val = u16::from_str_radix(s, 16).map_err(|_| format!("invalid hex escape '\\u{s}'"))?;
         self.pos += 4;
         Ok(val)
@@ -350,8 +350,7 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
             }
         }
-        let s = std::str::from_utf8(&self.source.as_bytes()[start..self.pos])
-            .map_err(|e| format!("UTF-8 error in number: {e}"))?;
+        let s = self.source.get(start..self.pos).ok_or("UTF-8 error in number")?;
         Ok(Json::Number(s.to_owned()))
     }
 

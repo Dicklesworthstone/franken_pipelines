@@ -47,12 +47,8 @@ const SHA512_K: [u64; 80] = [
 
 fn sha512_compress(state: &mut [u64; 8], block: &[u8; 128]) {
     let mut w = [0u64; 80];
-    for i in 0..16 {
-        let j = i * 8;
-        w[i] = u64::from_be_bytes([
-            block[j], block[j + 1], block[j + 2], block[j + 3],
-            block[j + 4], block[j + 5], block[j + 6], block[j + 7],
-        ]);
+    for (word, bytes) in w.iter_mut().zip(block.as_chunks::<8>().0) {
+        *word = u64::from_be_bytes(*bytes);
     }
     for i in 16..80 {
         let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);

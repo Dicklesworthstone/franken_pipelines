@@ -364,7 +364,7 @@ pub trait DurableFs {
                         }
                         fn clean_tok(s: &str) -> &str {
                             s.trim_matches('\'')
-                                .trim_end_matches(|c| matches!(c, '.' | '!' | '?' | ':' | ';' | ','))
+                                .trim_end_matches(['.', '!', '?', ':', ';', ','])
                                 .trim_matches('\'')
                         }
                         let is_neg = |w: &str| {
@@ -420,7 +420,7 @@ pub trait DurableFs {
                                                     .rposition(|&b| b == b'\n')
                                                     .map_or(0, |p| p + 1);
                                                 let q = unescaped_quote_count(&lc.as_bytes()[line_start..c_off + tok_start]);
-                                                q > 0 && q % 2 == 0
+                                                q > 0 && q.is_multiple_of(2)
                                             } else {
                                                 false
                                             }
@@ -437,7 +437,7 @@ pub trait DurableFs {
                                     continue;
                                 }
                                 let ends_sent =
-                                    trimmed.ends_with(|c| matches!(c, '.' | '!' | '?'));
+                                    trimmed.ends_with(['.', '!', '?']);
                                 let w = clean_tok(t);
                                 if !w.is_empty() {
                                     toks.push((w, ends_sent));
