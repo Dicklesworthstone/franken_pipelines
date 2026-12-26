@@ -137,7 +137,10 @@ def valid_replay(stdout):
             and panel["missing_by_cause"] == {"download_denied": 20, "ambiguous_service": 38}
             and wider["missing_by_cause"] == {"download_denied": 21, "ambiguous_service": 41}
             and not any(wider["cash_reference_counts"].values())
-            and head["outcomes_opened"] is False and head["tariff_effectiveness_claim"] is False
+            and head["outcomes_opened"] is False
+            # BD-314: the header carries fpline_envelope::Flags, all ten hard-false flags and nothing else.
+            and isinstance(head["flags"], dict) and len(head["flags"]) == 10
+            and all(v is False for v in head["flags"].values())
             and head["synthetic_tolerance"] is True and head["tolerance_id"] == TOL
             and clause["selector"]["span_sha256"] == sha(TEXT)
             and clause["official_status_history"][0]["action"] == "Accepted"

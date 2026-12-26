@@ -9,7 +9,7 @@ use fpline_core::{
     Digest,
     hash::{hash, sha256_bytes},
 };
-use fpline_envelope::{JsonValue as Value, json};
+use fpline_envelope::{Flags, JsonValue as Value, json};
 use fpline_object::CasStore;
 use fpline_registry::{EvidenceOrigin, Registry, ToleranceKind};
 use fpline_time::Instant;
@@ -359,7 +359,13 @@ fn declare(
         ),
         ("panel_coverage", selected.render()),
         ("ledger_coverage", wider.render()),
-        ("tariff_effectiveness_claim", Value::Bool(false)),
+        // BD-314, owner decision 2026-12-26: all ten hard-false flags, spelled only by fpline-envelope (check-flags).
+        (
+            "flags",
+            Flags::new()
+                .to_value()
+                .map_err(|_| Error::Invalid("hard-false flags"))?,
+        ),
         ("synthetic_replay", Value::Bool(inventory.synthetic_replay)),
         (
             "review_scope",
