@@ -4469,7 +4469,17 @@ mod tests {
         assert!(doc.packages.iter().any(|p| p.name == "blake3" && p.c_compilation && p.build_script_compilation));
         assert!(doc.packages.iter().any(|p| p.name == "libm" && p.build_script_compilation));
         assert!(doc.packages.iter().any(|p| p.name == "cc" && p.edge_class == "build"));
-        assert!(doc.packages.iter().filter(|p| !p.first_party).all(|p| p.checksum_or_rev.len() == 64));
+        // A registry package carries its 64-hex Cargo.lock checksum. A git package carries the 40-hex revision its
+        // source pins (asupersync and its franken-* crates since BD-950).
+        for p in doc.packages.iter().filter(|p| !p.first_party) {
+            if p.source.starts_with("git+") {
+                let (_, rev) = parse_git_source_rev(&p.source).expect("git package pins a revision");
+                assert!(is_full_40_hex(&rev) && p.checksum_or_rev == rev, "{}@{}", p.name, p.version);
+            } else {
+                assert!(p.source.starts_with("registry+") && p.checksum_or_rev.len() == 64, "{}@{}", p.name, p.version);
+            }
+        }
+        assert!(doc.packages.iter().any(|p| p.name == "asupersync" && p.source.starts_with("git+")));
     }
 
     #[test]
