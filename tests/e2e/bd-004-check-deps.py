@@ -557,15 +557,18 @@ def classify_cargo_deny(
 
     # Any [ERROR] log line from cargo-deny itself is NEVER clean (4.2):
     # classify advisory DB fetch/read failures as `advisory_db_error`, all others as `tool_invocation`.
-    log_err_line = next((ln for ln in non_empty_lines if CARGO_DENY_LOG_ERROR_RE.search(ln)), None)
+    log_err_lines = [ln for ln in non_empty_lines if CARGO_DENY_LOG_ERROR_RE.search(ln)]
+    log_err_line = next(iter(log_err_lines), None)
     if log_err_line is not None:
-        if ADVISORY_DB_ERR_RE.search(combined):
+        # Judge the [ERROR] lines themselves: a warning elsewhere may quote an ignored RUSTSEC id from deny.toml.
+        db_err_line = next((ln for ln in log_err_lines if ADVISORY_DB_ERR_RE.search(ln)), None)
+        if db_err_line is not None:
             return {
                 "classification": "advisory_db_error",
                 "ok": False,
-                "reason": f"advisory_db_error: {log_err_line}"[:512],
-                "matched_diag": log_err_line[:200],
-                "summary": log_err_line[:200],
+                "reason": f"advisory_db_error: {db_err_line}"[:512],
+                "matched_diag": db_err_line[:200],
+                "summary": db_err_line[:200],
             }
         return {
             "classification": "tool_invocation",
