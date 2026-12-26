@@ -16042,7 +16042,7 @@ the milestone at which it reaches its budget.
 | `fpline-object` | R | Trench (CAS) | runtime, formats | 7 | M0 |
 | `fpline-projection` | R | Trench | runtime, fsqlite rev | 10 | M0 |
 | `fpline-claim` | K | Plumb | units, money, time | 14 | M0, including the shared `TransformContract` and calibration transport (§7.4) |
-| `fpline-authz` | K | Plumb (§6: principals, `RoleRegistry`, token verification over core's `WorldId` and `EffectDigest`, SoC functions, taint) | claim | 6 | M0 (worlds, principals), M1 (tokens, walls) |
+| `fpline-authz` | K | Plumb (§6: principals, `RoleRegistry`, token verification over core's `WorldId` and `EffectDigest`, SoC functions, taint) | claim, envelope | 6 | M0 (worlds, principals), M1 (tokens, walls) |
 | `fpline-automata` | K | Trench, Plumb | registry | 5 | M0 |
 | `fpline-forecast` | K | Plumb, Hydrotest | claim | 9 | M0, with typed forecast registrations and score representations staged per §10.4–§10.5 |
 | `fpline-cos` | K | Tariff (CosShadow, D-39; until KA-RB-05's row oracle (the recovered B3 export, else the preregistered official row oracle) and GATE-TRF-COS (≥ 95% of complete records within $1) pass, CosShadow outputs and anything relying on them stay `screen-only` with the gate status, D-11) | claim, money | 9 | M0 |

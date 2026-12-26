@@ -22,7 +22,7 @@ use crate::toml_lite::{self, Value as TomlValue};
 
 /// BLAKE3 digest of `data/golden/bd-002/crate-map-42.3.md` extracted verbatim from §42.3.
 pub const PINNED_CRATE_MAP_BLAKE3: &str =
-    "77e05836778474599faf4da22e9330b00da821824253b9b91b8e15dda5cad9cd";
+    "2ef23a4e44fb16d7d9e54d5b059fa6bb809ecdf6ce5f9b4058264ec8cc1e03f6";
 
 /// Canonical ten required `## ` headings of `CONTRACT.md` in exact §0.2 order.
 pub const REQUIRED_CONTRACT_HEADINGS: [&str; 10] = [
@@ -2220,10 +2220,20 @@ mod tests {
         // Keep this test focused on the amendment. The live active-set test also validates contracts.
         let reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).unwrap();
         let amendments = reconcile_against_crate_map(&reg, &map, true, &root).expect("approved amendment");
-        assert_eq!(amendments, [ApprovedBudgetAmendment {
-            crate_name: "xtask".into(), adr: "BUDGET-AMEND-001".into(), canonical_kloc: 8.0, governing_kloc: 32.0,
-        }]);
-        assert_eq!(reg.by_name("xtask").unwrap().kloc_target, 32.0);
+        // In §42.3 order. BUDGET-AMEND-002 to 005 are the owner's raises of 2026-12-26 (BD-008).
+        let expected: Vec<ApprovedBudgetAmendment> = [
+            ("fpline-registry", "BUDGET-AMEND-002", 6.0, 8.0),
+            ("fpline-ratebase", "BUDGET-AMEND-003", 8.0, 12.0),
+            ("fpline-harvest", "BUDGET-AMEND-004", 16.0, 24.0),
+            ("fpline-service", "BUDGET-AMEND-005", 12.0, 110.0),
+            ("xtask", "BUDGET-AMEND-001", 8.0, 32.0),
+        ].into_iter().map(|(crate_name, adr, canonical_kloc, governing_kloc)| ApprovedBudgetAmendment {
+            crate_name: crate_name.into(), adr: adr.into(), canonical_kloc, governing_kloc,
+        }).collect();
+        assert_eq!(amendments, expected);
+        for amendment in &expected {
+            assert_eq!(reg.by_name(&amendment.crate_name).unwrap().kloc_target, amendment.governing_kloc);
+        }
         verify_totals_against_golden(&reg.compute_plan_totals(&amendments), reg.targets.as_ref(), Some(&digest), &totals)
             .expect("amendment must preserve the §42.4 planning totals");
     }
@@ -2239,6 +2249,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let row_index = reg.crates.iter().position(|r| r.crate_name == "xtask").unwrap();
         assert_eq!(reg.crates[row_index].kloc_target, 32.0);
+        // The other approved amendments stay in place, so each case below can fail only on xtask's.
+        for reference in reg.crates.iter().filter(|r| r.crate_name != "xtask").filter_map(|r| r.budget_amend.as_ref()) {
+            let name = format!("{reference}.md");
+            fs::copy(root.join("docs/adr").join(&name), dir.join(&name)).unwrap();
+        }
 
         let reference = reg.crates[row_index].budget_amend.take().expect("amended xtask row");
         let errors = reconcile_against_crate_map(&reg, &map, true, &tmp).expect_err("no reference must fail");

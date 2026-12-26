@@ -84,11 +84,12 @@ crate = "fpline-registry"
 layer = "S0"
 subsystem = "Faceplate, Coupon; shared production gate catalogue and evaluator (§51.10)"
 main_deps = ["formats"]
-kloc_target = 6.0
+kloc_target = 8.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
 status = "active"
 contract = "crates/fpline-registry/CONTRACT.md"
+budget_amend = "BUDGET-AMEND-002"
 
 [[crate]]
 crate = "fpline-envelope"
@@ -160,7 +161,7 @@ contract = "crates/fpline-claim/CONTRACT.md"
 crate = "fpline-authz"
 layer = "K"
 subsystem = "Plumb (§6: principals, `RoleRegistry`, token verification over core's `WorldId` and `EffectDigest`, SoC functions, taint)"
-main_deps = ["claim"]
+main_deps = ["claim", "envelope"]
 kloc_target = 6.0
 first_ship = "M0"
 first_ship_slices = ["M0 (worlds, principals)", "M1 (tokens, walls)"]
@@ -216,11 +217,12 @@ crate = "fpline-ratebase"
 layer = "K"
 subsystem = "Tariff, Manifold (Ratebase)"
 main_deps = ["regscreen", "forecast"]
-kloc_target = 8.0
+kloc_target = 12.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
 status = "active"
 contract = "crates/fpline-ratebase/CONTRACT.md"
+budget_amend = "BUDGET-AMEND-003"
 
 [[crate]]
 crate = "fpline-tariff"
@@ -534,11 +536,12 @@ crate = "fpline-harvest"
 layer = "V"
 subsystem = "Survey (sans-I/O harvesters)"
 main_deps = ["claim", "formats"]
-kloc_target = 16.0
+kloc_target = 24.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
 status = "active"
 contract = "crates/fpline-harvest/CONTRACT.md"
+budget_amend = "BUDGET-AMEND-004"
 
 [[crate]]
 crate = "fpline-filing"
@@ -692,11 +695,12 @@ crate = "fpline-service"
 layer = "H"
 subsystem = "Trench, Faceplate (fplined)"
 main_deps = ["R", "V, E and K behind milestone-profile features (§42.2)"]
-kloc_target = 12.0
+kloc_target = 110.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
 status = "active"
 contract = "crates/fpline-service/CONTRACT.md"
+budget_amend = "BUDGET-AMEND-005"
 
 [[crate]]
 crate = "fpline-verbs"

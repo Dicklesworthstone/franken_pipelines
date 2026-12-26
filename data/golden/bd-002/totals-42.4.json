@@ -1,7 +1,7 @@
 {
   "source": "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md#42.4",
   "crate_map_golden": "data/golden/bd-002/crate-map-42.3.md",
-  "crate_map_blake3": "blake3:77e05836778474599faf4da22e9330b00da821824253b9b91b8e15dda5cad9cd",
+  "crate_map_blake3": "blake3:2ef23a4e44fb16d7d9e54d5b059fa6bb809ecdf6ce5f9b4058264ec8cc1e03f6",
   "by_layer": {
     "S0": {
       "crates": 8,

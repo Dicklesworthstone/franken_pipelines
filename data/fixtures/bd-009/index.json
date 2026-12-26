@@ -9,7 +9,7 @@
   },
   "golden_pins": {
     "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md": {
-      "sha256": "7715deb20e27dadfd3ecdd4be1200593492c0f30ed90cd30a4a460d8d3fd0385",
+      "sha256": "9386962a5c8577960a4f1f02a7d50dddf99cad35fc5cb4b4f7c8f513f1f3fd02",
       "expected_canonical_codes": 272,
       "expected_sec76_codes": 272,
       "expected_errors": 0

@@ -149,10 +149,21 @@ writer.emit(
     elapsed_ms=0.1,
 )
 
-# 1. Reconcile the live registry and its approved amendment against the pinned planning totals.
+# 1. Reconcile the live registry and its approved amendments against the pinned planning totals.
 amend_rel = "docs/adr/BUDGET-AMEND-001.md"
 amend_digest = tl.blake3_file(fpath(amend_rel))
-expected_amendments = [{"crate": "xtask", "adr": "BUDGET-AMEND-001", "canonical_kloc": 8, "governing_kloc": 32}]
+# Every amendment the live registry names. Each scratch workspace below carries all of them, so a case can fail
+# only for its own reason.
+with open(fpath("registries/budgets.toml"), "rb") as fh:
+    amend_rels = sorted(f"docs/adr/{row['budget_amend']}.md" for row in tomllib.load(fh)["crate"] if "budget_amend" in row)
+# In §42.3 order. BUDGET-AMEND-002 to 005 are the owner's raises of 2026-12-26 (BD-008).
+expected_amendments = [
+    {"crate": "fpline-registry", "adr": "BUDGET-AMEND-002", "canonical_kloc": 6, "governing_kloc": 8},
+    {"crate": "fpline-ratebase", "adr": "BUDGET-AMEND-003", "canonical_kloc": 8, "governing_kloc": 12},
+    {"crate": "fpline-harvest", "adr": "BUDGET-AMEND-004", "canonical_kloc": 16, "governing_kloc": 24},
+    {"crate": "fpline-service", "adr": "BUDGET-AMEND-005", "canonical_kloc": 12, "governing_kloc": 110},
+    {"crate": "xtask", "adr": "BUDGET-AMEND-001", "canonical_kloc": 8, "governing_kloc": 32},
+]
 argv = [
     "check-budgets",
     "--budgets", "registries/budgets.toml",
@@ -190,6 +201,8 @@ writer.emit(
     step="budgets.load_and_reconcile",
     inputs={
         "budget_amendment": amend_digest,
+        **{f"budget_amendment:{os.path.basename(rel)[:-3]}": tl.blake3_file(fpath(rel))
+           for rel in amend_rels if rel != amend_rel},
         "budgets": budgets_digest,
         "golden_map": py_map_digest,
         "golden_totals": totals_digest,
@@ -506,9 +519,9 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd002-e2e-") as tmpdir:
     def build_scratch_ws(sub: str, members: list[tuple[str, str, str | None]]) -> str:
         ws_dir = os.path.join(tmpdir, sub)
         os.makedirs(ws_dir, exist_ok=True)
-        scratch_adr = os.path.join(ws_dir, amend_rel)
-        os.makedirs(os.path.dirname(scratch_adr), exist_ok=True)
-        shutil.copyfile(fpath(amend_rel), scratch_adr)
+        os.makedirs(os.path.join(ws_dir, os.path.dirname(amend_rel)), exist_ok=True)
+        for rel in amend_rels:
+            shutil.copyfile(fpath(rel), os.path.join(ws_dir, rel))
         mem_toml = ", ".join(f'"{rel}"' for rel, _, _ in members if not rel.startswith("satellites/"))
         with open(os.path.join(ws_dir, "Cargo.toml"), "w", encoding="utf-8") as fh:
             fh.write(f'[workspace]\nresolver = "3"\nmembers = [{mem_toml}]\n')
@@ -829,6 +842,9 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd002-amend-") as tmpdir:
         case_budget = os.path.join(case_root, "budgets.toml")
         case_adr_path = os.path.join(case_root, amend_rel)
         os.makedirs(os.path.dirname(case_adr_path))
+        for rel in amend_rels:
+            if rel != amend_rel:
+                shutil.copyfile(fpath(rel), os.path.join(case_root, rel))
         with open(case_budget, "w", encoding="utf-8") as fh:
             fh.write(budgets_text)
         inputs = {"budgets": tl.blake3_file(case_budget), "golden_map": py_map_digest, "golden_totals": totals_digest}
