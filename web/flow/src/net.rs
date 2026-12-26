@@ -63,8 +63,6 @@ pub type Refused = String;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Fit {
-    /// Squared pressure added toward b (Pa²) by height, at the base pressures.
-    lift: f64,
     /// Squared pressure a station adds, signed toward b.
     boost: f64,
     /// Extra resistance of a part-shut valve, as a multiple of the pipe's own. Below nothing where stations along the run
@@ -76,7 +74,7 @@ struct Fit {
     keep: f64,
     /// Stations along the run, alike and evenly spaced.
     count: f64,
-    /// Slope of the run as gas feels it: `lift` is this times the sum of the squared pressures at its ends.
+    /// Slope of the run as gas feels it: climbing it costs this times the sum of the squared pressures at its ends.
     tilt: f64,
     /// The one way a station lets gas pass: 1 toward b, −1 toward a, 0 for a plain pipe.
     way: f64,
@@ -596,7 +594,6 @@ impl Net {
             } else {
                 fit.valve = (-rest / h.abs()).max(0.0);
             }
-            fit.lift = -fit.tilt * both;
             self.fit[i] = fit;
         }
         self.pressure = square.iter().map(|v| v.sqrt()).collect();
@@ -858,7 +855,6 @@ impl Net {
                 let r = self.runs[i];
                 let down = p[self.outlet(i)].powi(2);
                 let (add, part, falls) = self.work(i, down, q[i], began[i]);
-                self.fit[i].lift = -self.fit[i].tilt * (p[r.a].powi(2) + p[r.b].powi(2));
                 (self.fit[i].part, self.fit[i].now) = (part, self.fit[i].way * add);
                 adds[i] = add - part * down;
                 if self.fit[i].shut {
@@ -866,8 +862,9 @@ impl Net {
                 }
                 let (f, (h, slope)) = (self.fit[i], self.law(i, q[i]));
                 let w = 1.0 / (slope + falls);
-                still[i] = q[i] + (f.lift + f.way * adds[i] - h) * w;
-                across[i] = if f.way > 0.0 { (w, -w * (1.0 - part)) } else { (w * (1.0 - part), -w) };
+                still[i] = q[i] + (f.way * adds[i] - h) * w;
+                let (at_a, at_b) = if f.way > 0.0 { (1.0, 1.0 - part) } else { (1.0 - part, 1.0) };
+                across[i] = (w * (at_a - f.tilt), -w * (at_b + f.tilt));
                 right[r.a] -= still[i];
                 right[r.b] += still[i];
                 // Gas that a change in flow leaves in the pipe before a station never comes out of its end.
@@ -903,7 +900,7 @@ impl Net {
             self.land(&p, &mut new, &q, &began);
             for (i, r) in self.runs.iter().enumerate().filter(|(i, _)| !self.fit[*i].shut) {
                 let (f, to) = (&self.fit[i], self.outlet(i));
-                let push = square[r.a] - square[r.b] + f.lift + f.way * (adds[i] + f.part * square[to]).max(0.0);
+                let push = square[r.a] * (1.0 - f.tilt) - square[r.b] * (1.0 + f.tilt) + f.way * (adds[i] + f.part * square[to]).max(0.0);
                 let corners = (self.corner(i, p[to] * p[to], began[i]), self.corner(i, new[to] * new[to], began[i]));
                 q[i] = self.halt(i, q[i], q[i] + stride * (flows[i] - q[i]), push, corners);
             }
