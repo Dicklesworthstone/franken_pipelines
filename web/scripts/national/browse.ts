@@ -134,6 +134,28 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.click('[data-do="reset"]');
     await page.waitForFunction(() => document.querySelector<HTMLElement>('[data-slot="clock"]')!.hidden);
     need("the line opens again", !/None: shut/.test(await text("side")));
+    // The year: January takes gas from storage, May puts it in, and the same button leads back to the year.
+    const moving = async () => (await text("side")).match(/Gas moving\s+([\d.,]+ [a-z]+)/)?.[1];
+    const dated = (m: number) => page.waitForFunction((v) => document.querySelector<HTMLElement>("[data-national]")!.dataset.month === v, String(m), { timeout: 60_000 }).then(() => true, () => false);
+    await page.waitForSelector('[data-slot="year"]:not([hidden])', { timeout: 20_000 });
+    const [average, whole] = [await moving(), await text("weather")];
+    await page.click('[data-month="0"]');
+    need("January is solved", await dated(0));
+    need(`January says ${await text("when")}, ${await text("weather")}`, /^January 2025$/.test(await text("when")) && /\d+ from storage/.test(await text("weather")) && (await text("weather")) !== whole);
+    need(`the picked line moves ${await moving()} in January and ${average} over the year`, !!average && (await moving()) !== average);
+    await shot("4-january");
+    await page.click('[data-month="4"]');
+    need("May is solved", await dated(4));
+    need(`May says ${await text("weather")}`, /\d+ into storage/.test(await text("weather")));
+    await shot("4-may");
+    await page.click('[data-month="4"]');
+    need("the year comes back", (await dated(-1)) && (await moving()) === average && (await text("weather")) === whole);
+    await page.click('[data-do="tour"]');
+    need("the year plays on by itself", await dated(2));
+    await page.click('[data-do="tour"]');
+    await page.click('[data-month][aria-pressed="true"]');
+    need("and stops", await dated(-1));
+
     // The slider's two ends ask the most of the network.
     for (const [to, reads] of [["60", "−40%"], ["160", "+60%"]] as const) {
       await page.locator("#nat-need").evaluate((e, v) => {
