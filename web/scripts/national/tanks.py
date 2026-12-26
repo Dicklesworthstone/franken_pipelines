@@ -61,7 +61,8 @@ def read(e):
 def plants(folder):
     """Every plant on the map whose own place is known, by kind and number, with where its mark is, in metres."""
     with gzip.open(f"{folder}/sites.json.gz") as f:
-        kinds = json.load(f)["kinds"]
+        # A gas store is miles of rock deep underground, and has no tanks of its own.
+        kinds = {kind: k for kind, k in json.load(f)["kinds"].items() if kind != "stores"}
     with open(f"{folder}/facts.json") as f:
         stations = json.load(f)["stations"]
     counts = {kind: k["count"] for kind, k in kinds.items()} | {"compressors": len(stations)}

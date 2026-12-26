@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { albers } from "./look";
 import { facts } from "./page";
 import { packed } from "./signs";
-import { about, brief, COUNTRY, FEW, growth, type Kind, KINDS, ONE, ORDER, Shown, since, type Site, siteAt, sites, type SitesFile, whereabouts, wideness } from "./sites";
+import { about, brief, COUNTRY, FEW, growth, type Kind, KINDS, ONE, ORDER, QUIET, Shown, since, type Site, siteAt, sites, type SitesFile, tint, volume, whereabouts, wideness } from "./sites";
 
 const raw = new TextDecoder().decode(Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data/national/sites.json.gz"))));
 const file: SitesFile = JSON.parse(raw);
@@ -27,7 +27,7 @@ describe("the plants", () => {
     // The search finds a station by its place in the list, so they come first and in their own order.
     expect(all.slice(0, facts.stations.length).map((s) => [s.kind, s.name])).toEqual(facts.stations.map((s) => ["compressors", s.name]));
     expect(of("compressors").length).toBe(facts.stations.length);
-    expect(Object.keys(file.kinds).sort()).toEqual(ORDER.filter((k) => k !== "compressors" && k !== "stores").sort());
+    expect(Object.keys(file.kinds).sort()).toEqual(ORDER.filter((k) => k !== "compressors").sort());
   });
 
   test("the best known ones stand where they are, with what they are known for", () => {
@@ -47,7 +47,7 @@ describe("the plants", () => {
 
   test("Canada's and Mexico's plants say which country they are in and which list they are from", () => {
     const abroad = all.filter((s) => s.elsewhere), within = (country: string) => abroad.filter((s) => s.state!.endsWith(`, ${country}`));
-    expect([within("Canada").length, within("Mexico").length, abroad.length]).toEqual([791, 77, 869]);
+    expect([within("Canada").length, within("Mexico").length, abroad.length]).toEqual([848, 77, 926]);
     expect(new Set(abroad.map((s) => `${s.source}, ${s.year}`))).toEqual(new Set(["NACEI joint list of energy plants, 2017", "Wikipedia, 2026", "HIFLD LNG terminals, 2019"]));
     // Pemex's six older refineries can take in 1.64 million barrels a day, and Olmeca 340,000.
     expect(of("refineries").filter((s) => s.state!.endsWith("Mexico")).reduce((a, s) => a + s.size!, 0)).toBe(1_980_000);
@@ -58,6 +58,24 @@ describe("the plants", () => {
     expect(brief(named("power", "Altamira II"))).toMatch(/^Gas-fired power plant · \d{3} MW$/);
     expect(since(named("lng", "LNG Canada"))).toBe(COUNTRY);
     expect(about(named("lng", "Altamira LNG")).rows).toEqual([["Can turn liquid to gas", "1.12 billion ft³ a day"], ["It can hold", "1.9 million barrels"]]);
+  });
+
+  test("a gas store in Canada says what it holds and gives, and is never coloured as one that rests, gives or takes", () => {
+    const stores = of("stores");
+    expect(stores.length).toBe(57);
+    expect(new Set(stores.map((s) => s.state))).toEqual(new Set(["Alberta", "British Columbia", "Ontario", "Québec", "Saskatchewan"].map((p) => `${p}, Canada`)));
+    // The list's own total, in million cubic feet.
+    expect(Math.abs(stores.reduce((a, s) => a + (s.size ?? 0), 0) - 948_564)).toBeLessThan(5);
+    expect(about(named("stores", "AECO Suffield"))).toEqual({ kind: "Underground gas store", what: "Gas kept for the winter in a worn-out oil or gas field.", rows: [["Holds when full", "84 billion cubic feet"], ["Can give back", "1.8 billion ft³ a day"]] });
+    expect(about(named("stores", "Regina"))).toMatchObject({ what: "Gas kept for the winter in caverns washed out of salt.", rows: [["Holds when full", "2.6 billion cubic feet"]] });
+    expect(about(named("stores", "Heritage")).rows).toEqual([]);
+    expect(brief(named("stores", "Dimsdale"))).toBe("Underground gas store · 84 billion cubic feet");
+    expect([volume(287), volume(4238), volume(94_537)]).toEqual(["287 million cubic feet", "4.2 billion cubic feet", "95 billion cubic feet"]);
+    expect(new Set(stores.map(tint))).toEqual(new Set([QUIET]));
+    expect(QUIET).not.toBe(KINDS.stores.colour);
+    expect(tint(site({}))).toBe(KINDS.tanks.colour);
+    // At every zoom, as the American ones.
+    expect(new Set(stores.map(since))).toEqual(new Set([0]));
   });
 
   test("a capacity that can't be right is not shown", () => {
@@ -102,12 +120,13 @@ describe("what shows", () => {
   test("the biggest show from afar, and all of them close in", () => {
     const k = KINDS.tanks, at = (size?: number) => since(site({ size }));
     expect([at(k.full), at(k.far), at(k.near), at(k.near - 1), at()]).toEqual([0, COUNTRY, FEW, ONE * 0.8, ONE * 0.8]);
-    const shown = new Shown(all), seen = (scale: number) => all.filter((s) => shown.site(s, scale)).length;
+    // The gas stores all show at every zoom, and have a test of their own.
+    const shown = new Shown(all), rest = all.filter((s) => s.kind !== "stores"), seen = (scale: number) => rest.filter((s) => shown.site(s, scale)).length;
     // A phone with the country on it, a desk with the country, a state.
     expect(seen(1 / 13_000)).toBeLessThan(80);
     expect(seen(1 / 4400)).toBeLessThan(450);
     expect(seen(1 / 4400)).toBeGreaterThan(150);
-    expect(seen(ONE)).toBe(all.length);
+    expect(seen(ONE)).toBe(rest.length);
   });
 
   test("a button brings up all of a kind, whether none of it or only the biggest was on the map, and then takes it away", () => {

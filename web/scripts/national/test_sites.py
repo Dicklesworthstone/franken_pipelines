@@ -229,6 +229,16 @@ class Shipped(unittest.TestCase):
                 if isinstance(column, list) and name != "also":
                     self.assertEqual(len(column), k["count"], f"{kind} {name}")
 
+    def test_a_gas_store_in_canada_says_what_the_list_does_and_a_nought_is_no_figure(self):
+        k = shipped()["kinds"]["stores"]
+        at = {name: {c: k[c][i] for c in ("state", "size", "gives", "role", "known")} for i, name in enumerate(k["name"])}
+        self.assertEqual(at["AECO Suffield"], {"state": "Alberta, Canada", "size": 83_500, "gives": 1801, "role": "field", "known": sites.MILE})
+        self.assertEqual(at["Dimsdale"], {"state": "Alberta, Canada", "size": 83_943, "gives": None, "role": "field", "known": sites.MILE})
+        self.assertEqual(at["Regina"]["role"], "salt")
+        self.assertIsNone(at["Tipperary - Goderich"]["role"])
+        self.assertEqual({name for name, s in at.items() if s["size"] is None}, {"Heritage", "St. Clair 7-A-XI"})
+        self.assertNotIn(0, k["size"] + k["gives"])
+
     @unittest.skipUnless(TWIN and SOURCES, "NATIONAL_TWIN and NATIONAL_SOURCES don't say where the sources are")
     def test_the_file_is_what_the_sources_make_and_each_count_is_the_sources_own(self):
         with tempfile.TemporaryDirectory() as out, patch("builtins.print"):
@@ -238,9 +248,9 @@ class Shipped(unittest.TestCase):
         kinds = shipped()["kinds"]
         records = {kind: list(sites.features(SOURCES, pattern)) for kind, pattern in (("tanks", "terminals-us-*.json"), ("pumps", "pumps-us-*.json"), ("refineries", "refineries-us-*.json"), ("processing", "gas-plants-*.json"), ("crackers", "crackers-*.json"), ("rail", "crude-rail-0*.json"), ("reserve", "spr-*.json"))}
         # The joint list, record by record: each kept plant is at the place of one, and together they can do what the records say.
-        books = {"refineries": ("Refineries", "Atmospheric Distillation (Mb/d)", 1000, "size"), "processing": ("NaturalGasProcessingPlants", "Capacity (MMcf/d)", 1, "size"), "power": ("PowerPlantsAllGE100MW", "Natural Gas (MW)", 1, "mw"), "lng": ("LNG_ImportExportTerminals", "Regasification Capacity (Bcf/d)", 1000, "sends")}
+        books = {"refineries": ("Refineries", "Atmospheric Distillation (Mb/d)", 1000, "size"), "processing": ("NaturalGasProcessingPlants", "Capacity (MMcf/d)", 1, "size"), "power": ("PowerPlantsAllGE100MW", "Natural Gas (MW)", 1, "mw"), "lng": ("LNG_ImportExportTerminals", "Regasification Capacity (Bcf/d)", 1000, "sends"), "stores": ("NaturalGasUndergroundStorage", "Working Gas Capacity (MMcf)", 1, "size")}
         joint = {kind: list(sites.joint(SOURCES, name)) for kind, (name, *_) in books.items()}
-        dropped = {"refineries": 115_000, "processing": 8.83, "power": 0, "lng": 0}
+        dropped = {"refineries": 115_000, "processing": 8.83, "power": 0, "lng": 0, "stores": 0}
         for kind, (_, column, unit, ours) in books.items():
             k, n = kinds[kind], kinds[kind]["also"].index(sites.JOINT) + 1
             here = [i for i, e in enumerate(k["elsewhere"]) if e == n]
@@ -248,7 +258,8 @@ class Shipped(unittest.TestCase):
             self.assertLessEqual({(k["x"][i], k["y"][i]) for i in here}, places, kind)
             total = sum(float(r[column] or 0) for r in joint[kind] if r.get("Facility Name") not in sites.ASTRAY) * unit
             self.assertAlmostEqual(sum(k[ours][i] or 0 for i in here), total - dropped[kind], delta=0.001 * total, msg=kind)
-        self.assertEqual({kind: sum(e == kinds[kind]["also"].index(sites.JOINT) + 1 for e in kinds[kind]["elsewhere"] if e) for kind in books}, {"refineries": 26, "processing": 726, "power": 109, "lng": 4})
+        self.assertEqual({kind: sum(e == kinds[kind]["also"].index(sites.JOINT) + 1 for e in kinds[kind]["elsewhere"] if e) for kind in books}, {"refineries": 26, "processing": 726, "power": 109, "lng": 4, "stores": 57})
+        self.assertEqual(kinds["stores"]["listed"], len(joint["stores"]))
         for kind, found in records.items():
             self.assertEqual(kinds[kind]["listed"], len(found) + len(joint.get(kind, [])) + len(sites.OPENED.get(kind, [])), kind)
         with sqlite3.connect(f"file:{TWIN}/study/Power.sqlite?mode=ro&immutable=1", uri=True) as db:

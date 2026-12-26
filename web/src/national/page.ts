@@ -28,7 +28,7 @@ const layers = LAYERS.map(
   (l: Layer) => `<button type="button" class="nat-layer" data-layer="${l}" aria-pressed="true" style="--c:${PRODUCT[l].colour}"><i></i><span>${PRODUCT[l].name}</span><small>${grouped(Math.round(facts.totals[l].miles))} mi</small></button>`,
 ).join("");
 /** How many of each kind the map has. */
-export const counts = Object.fromEntries(ORDER.map((k) => [k, k === "compressors" ? facts.stations.length : k === "stores" ? stores : plants.kinds[k]!.count])) as Record<Kind, number>;
+export const counts = Object.fromEntries(ORDER.map((k) => [k, k === "compressors" ? facts.stations.length : k === "stores" ? stores + plants.kinds.stores!.count : plants.kinds[k]!.count])) as Record<Kind, number>;
 const every = Object.values(counts).reduce((a, b) => a + b, 0);
 const kinds = ORDER.map(
   (k) => `<button type="button" class="nat-layer" data-kind="${k}" aria-pressed="false" style="--c:${KINDS[k].colour}"><i class="nat-sign ${KINDS[k].shape}"></i><span>${KINDS[k].many}</span><small>${grouped(counts[k])}</small></button>`,
@@ -63,7 +63,7 @@ const SOURCES: [name: string, what: string, url: string][] = [
   ["HIFLD pumping stations", `The pump stations on oil and fuel lines, last checked in ${of("pumps").year}`, "https://services8.arcgis.com/llOiK2G4U90VVgb7/arcgis/rest/services/HIFLD_POL_Pumping_Stations/FeatureServer/0"],
   ["HIFLD LNG terminals", `Where the big LNG terminals stand, last checked in ${of("lng").also![0]!.year}`, "https://services8.arcgis.com/F4PZauczk4B8PwoA/arcgis/rest/services/LNG_Import_Export_Terminals_/FeatureServer/0"],
   ["EIA refineries", `Every refinery and the crude it can take in, January ${of("refineries").year}`, "https://www.eia.gov/petroleum/refinerycapacity/"],
-  ["North American Cooperation on Energy Information", `The refineries, gas plants, LNG terminals and gas-fired power plants of Canada and Mexico, ${of("processing").also![0]!.year}. Contains information licensed under the Open Government Licence – Canada`, "https://open.canada.ca/data/en/dataset/aae6619f-f9f3-435d-bc32-42decd58b674"],
+  ["North American Cooperation on Energy Information", `The refineries, gas plants, LNG terminals and gas-fired power plants of Canada and Mexico, and Canada’s gas stores, ${of("processing").also![0]!.year}. Contains information licensed under the Open Government Licence – Canada`, "https://open.canada.ca/data/en/dataset/aae6619f-f9f3-435d-bc32-42decd58b674"],
   ["LNG terminals in the news", `How many great tanks three terminals have: ${[["Saint John", "www.saintjohnlng.com/post/canaport-lng-announces-completion-of-third-tank"], ["Kitimat", "www.lngcanada.ca/news/coverage/lng-canada-raises-roof-on-storage-tank/"], ["Manzanillo", "www.ogj.com/pipelines-transportation/article/17267244/cfe-awards-lng-terminal-to-japanese-korean-group"]].map(([name, at]) => `<a class="txt" href="https://${at}">${name}</a>`).join(", ")}`, "https://www.lngcanada.ca/"],
   ["Wikipedia", `Three large plants opened since that list was made: ${[["LNG Canada", "en.wikipedia.org/wiki/LNG_Canada"], ["the Sturgeon refinery", "en.wikipedia.org/wiki/Sturgeon_Refinery"], ["the Olmeca refinery", "es.wikipedia.org/wiki/Refiner%C3%ADa_Olmeca"]].map(([name, at]) => `<a class="txt" href="https://${at}">${name}</a>`).join(", ")}`, "https://www.wikipedia.org/"],
   ["EIA Form 757", `Gas processing plants, what each can handle and what it took in, ${of("processing").year}`, "https://www.eia.gov/naturalgas/ngqs/"],

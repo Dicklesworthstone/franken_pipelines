@@ -2,7 +2,7 @@
  * The marks for plants on the map: one small quad for each, cut to its shape in the shader. They are sent to the graphics chip
  * once, and each fades in at the scale it is meant for, so that moving and zooming the map sends nothing.
  */
-import { growth, KINDS, SHAPES, type Shown, since, type Site, wideness } from "./sites";
+import { growth, KINDS, SHAPES, type Shown, since, type Site, tint, wideness } from "./sites";
 import type { View } from "./map";
 
 const VERTEX = `#version 300 es
@@ -72,7 +72,7 @@ const WORDS = 8;
 export function packed(list: Site[], shown: Shown): Float32Array<ArrayBuffer> {
   const out = new Float32Array(list.length * WORDS);
   list.forEach((s, i) => {
-    const { shape, colour } = KINDS[s.kind];
+    const { shape } = KINDS[s.kind], colour = tint(s);
     out.set([s.x, s.y, shown.off.has(s.kind) ? 0 : wideness(s), shown.all.has(s.kind) ? 0 : since(s), SHAPES.indexOf(shape), ...[1, 3, 5].map((k) => parseInt(colour.slice(k, k + 2), 16) / 255)], i * WORDS);
   });
   return out;

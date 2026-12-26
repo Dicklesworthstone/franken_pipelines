@@ -24,7 +24,7 @@ interface Mark {
 /** In the order of the buttons: gas first, then oil. */
 export const KINDS: Record<Kind, Mark> = {
   compressors: { many: "Compressors", one: "Compressor station", shape: "square", colour: "#e6fffa", full: 90_000, far: 55_000, near: 8_000 },
-  stores: { many: "Gas stores", one: "Underground gas store", shape: "square", colour: "#ccd6db", full: 1, far: 0, near: 0 },
+  stores: { many: "Gas stores", one: "Underground gas store", shape: "square", colour: "#ccd6db", full: 60_000, far: 0, near: 0 },
   processing: { many: "Gas plants", one: "Gas processing plant", shape: "triangle", colour: "#9df06f", full: 1_500, far: 400, near: 60 },
   lng: { many: "LNG", one: "LNG plant", shape: "diamond", colour: "#6fc8ff", full: 3_000_000, far: 900_000, near: 0 },
   power: { many: "Power plants", one: "Gas-fired power plant", shape: "cross", colour: "#fff3a8", full: 400, far: Infinity, near: 90 },
@@ -36,8 +36,14 @@ export const KINDS: Record<Kind, Mark> = {
   reserve: { many: "Oil reserve", one: "Strategic Petroleum Reserve", shape: "diamond", colour: "#ff8f4d", full: 70_000_000, far: 0, near: 0 },
 };
 export const ORDER = Object.keys(KINDS) as Kind[];
+/**
+ * The colour of a gas store in Canada. The American ones are drawn with the months, coloured by whether they give gas or take it.
+ * Nobody publishes that of a store in Canada, so it has a colour that says neither, nor that it rests.
+ */
+export const QUIET = "#7f98a3";
+export const tint = (s: Site) => (s.kind === "stores" ? QUIET : KINDS[s.kind].colour);
 /** The order they are drawn in, where one plant's mark lies on another's: a refinery over the tanks and rails that serve it. */
-const DRAWN: Kind[] = ["compressors", "pumps", "power", "rail", "tanks", "processing", "crackers", "refineries", "lng", "reserve"];
+const DRAWN: Kind[] = ["compressors", "stores", "pumps", "power", "rail", "tanks", "processing", "crackers", "refineries", "lng", "reserve"];
 
 /** One kind as its file has it: a column for each thing known of it, and a number for the company. */
 interface Listed {
@@ -80,6 +86,8 @@ export interface Site {
   caverns?: number;
   cracks?: number;
   took?: number;
+  /** The most gas a store can give in a day, million cubic feet. */
+  gives?: number;
   mw?: number;
   role?: string;
   tanks?: number;
@@ -126,6 +134,8 @@ export const COUNTRY = 1 / 6500, FEW = 1 / 2200, ONE = 1 / 700;
 const bulk = (s: Site) => s.size ?? (s.kind === "power" ? 0.048 * (s.mw ?? 0) : s.kind === "lng" ? 1000 * Math.max(s.makes ?? 0, s.sends ?? 0) : 0);
 /** The scale from which a plant shows: 0 for the ones that always do. */
 export function since(s: Site): number {
+  // As the American ones do, which the map draws with its months.
+  if (s.kind === "stores") return 0;
   const k = KINDS[s.kind], size = bulk(s);
   // The pump stations and rail terminals all come in together, between the two.
   return size >= k.full ? 0 : size >= k.far ? COUNTRY : size >= k.near ? FEW : ONE * 0.8;
@@ -190,6 +200,8 @@ const n = (v: number, digits = 0) => writers[digits]!.format(v);
 export const barrels = (v: number) => (v >= 1e6 ? `${n(v / 1e6, 1)} million barrels` : `${n(v)} barrels`);
 /** Million cubic feet a day, in words. */
 export const cubic = (v: number) => (v >= 1000 ? `${n(v / 1000, 2)} billion ft³ a day` : `${n(v, v < 10 ? 1 : 0)} million ft³ a day`);
+/** What a gas store holds, from million cubic feet. */
+export const volume = (v: number) => (v < 1000 ? `${n(v)} million cubic feet` : `${n(v / 1000, v < 20_000 ? 1 : 0)} billion cubic feet`);
 const joined = (words: string[]) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words.at(-1)}` : (words[0] ?? ""));
 const HOLDS: Record<string, string> = { c: "crude oil", f: "fuels", l: "propane and other gas liquids", b: "biofuel", a: "asphalt", k: "chemicals" };
 const WAYS: Record<string, string> = { p: "pipeline", m: "water", r: "rail", t: "truck" };
@@ -210,6 +222,8 @@ const WORKS: Record<string, [one: string, what: string]> = {
   upgrader: ["Oil sands upgrader", "Makes the tar of the oil sands into a light crude that a refinery can take."],
   asphalt: ["Asphalt refinery", "Makes asphalt for roads and roofs of heavy crude."],
 };
+/** What a gas store is in, in the words the American ones have. */
+const ROCKS: Record<string, string> = { field: "in a worn-out oil or gas field", salt: "in caverns washed out of salt" };
 const WHAT: Partial<Record<Kind, string>> = {
   compressors: "Squeezes the gas back up to pressure, so that it can go on down the line.",
   processing: "Takes the liquids and water out of raw gas, and sends dry gas on to the pipelines.",
@@ -247,6 +261,10 @@ export function about(s: Site): About {
   } else if (s.kind === "processing") {
     add("Can handle", s.size && cubic(s.size));
     add("Took in", s.took && cubic(s.took));
+  } else if (s.kind === "stores") {
+    what = `Gas kept for the winter ${ROCKS[s.role ?? ""] ?? "underground"}.`;
+    add("Holds when full", s.size && volume(s.size));
+    add("Can give back", s.gives && cubic(s.gives));
   } else if (s.kind === "power") {
     add("Burns", s.size && cubic(s.size));
     add("Its gas units can make", s.mw && `${n(s.mw)} MW`);
@@ -262,7 +280,7 @@ export function about(s: Site): About {
 /** The one figure that goes in a tip beside the pointer. */
 export function brief(s: Site): string {
   const { kind, rows } = about(s);
-  return rows[0] && bulk(s) ? `${kind} · ${rows.find(([k]) => /hold|Can|Burns/.test(k))?.[1] ?? rows[0][1]}` : kind;
+  return rows[0] && bulk(s) ? `${kind} · ${rows.find(([k]) => /[Hh]old|Can|Burns/.test(k))?.[1] ?? rows[0][1]}` : kind;
 }
 /** Where a plant is, in words. */
 export function whereabouts(s: Site, states: Record<string, string>): string {

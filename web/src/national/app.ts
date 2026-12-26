@@ -11,7 +11,7 @@ import type { Visit } from "./stand";
 import { atValve, type Slam, TAKE, type Valve, valve, wash } from "./surge";
 import { type Box, fit, NationalMap, ruler } from "./map";
 import { packed } from "./signs";
-import { about, barrels, brief, type Kind, KINDS, ORDER, Shown, type Site, siteAt, sites, type SitesFile, whereabouts } from "./sites";
+import { about, barrels, brief, type Kind, KINDS, ORDER, QUIET, Shown, type Site, siteAt, sites, type SitesFile, tint, volume, whereabouts } from "./sites";
 import { holds, spread, Tanks } from "./tanks";
 
 declare const LINES_URL: string, FLOW_URL: string, MONTHS_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, CANADA_URL: string, SITES_URL: string, TANKS_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
@@ -204,6 +204,7 @@ async function start() {
       if (kept.some((v) => v >= 0.5)) spots.push(["Store giving back", css(GIVES), dark]);
       if (kept.some((v) => v <= -0.5)) spots.push(["Store taking in", css(TAKES), dark]);
       if (kept.some((v) => Math.abs(v) < 0.5)) spots.push(["Store at rest", css(RESTS), dark]);
+      if (plants.some((s) => s.kind === "stores")) spots.push(["Canadian store", QUIET, dark]);
     }
     const abroad = LAYERS.find((l) => shown.has(l) && canada.some((p) => p.layer === l));
     if (abroad) spots.push(["Canadian flow point", PRODUCT[abroad].colour, "#fff"]);
@@ -435,7 +436,7 @@ async function start() {
   const headed = (s: Site) => {
     const { kind, what } = about(s), where = whereabouts(s, facts.states);
     const place = [where && `In ${esc(where)}`, s.company && `${where ? "run" : "Run"} by ${esc(s.company)}`].filter(Boolean).join(", ");
-    return `<p class="nat-kind" style="--c:${KINDS[s.kind].colour}"><i class="nat-sign ${KINDS[s.kind].shape}"></i>${kind}</p>
+    return `<p class="nat-kind" style="--c:${tint(s)}"><i class="nat-sign ${KINDS[s.kind].shape}"></i>${kind}</p>
 <h2>${esc(s.name)}</h2><p>${what}${place ? ` ${place}.` : ""}</p>`;
   };
   const sourced = (s: Site) => `<p class="nat-from">${esc(s.source)}, ${s.year}.${s.known === 2 ? " They give only its ZIP code or town, so its mark is at the middle of that." : s.known === 1 ? " It stands within about a mile of its mark." : ""}</p>`;
@@ -559,7 +560,7 @@ ${sourced(s)}${s.known < 2 ? `
   const keeping = () => {
     const s = year!.stores[storeOn]!, net = month < 0 ? 0 : s.net[month]!, state = esc(facts.states[s.state]!), share = month < 0 ? undefined : full(year!, s.state, month);
     const [lon, lat] = lonlat(s.x, s.y);
-    const rows: [string, string, string][] = [["Holds when full", s.holds < 1000 ? `${fmt(s.holds)} million cubic feet` : `${fmt(s.holds / 1000, s.holds < 20_000 ? 1 : 0)} billion cubic feet`, tag("reported", "Reported")]];
+    const rows: [string, string, string][] = [["Holds when full", volume(s.holds), tag("reported", "Reported")]];
     if (month >= 0) rows.push([`${net < 0 ? "Takes in during" : "Gives back in"} ${MONTHS[month]}`, Math.abs(net) < 0.5 ? "Next to nothing" : gasFlow(net * MMCFD), tag("modelled", "Worked out")]);
     if (share !== undefined) rows.push([`${state}’s stores at the end of ${MONTHS[month]}`, `${fmt(share * 100)}% full`, tag("reported", "Reported")]);
     if (s.feet) rows.push(["How deep", `${s.feet[0] === s.feet[1] ? "" : `${fmt(s.feet[0])} to `}${fmt(s.feet[1])} feet`, tag("reported", "Reported")]);
@@ -570,6 +571,12 @@ ${sourced(s)}${s.known < 2 ? `
 <dl>${rows.map(([k, v, t]) => `<div><dt>${k}</dt><dd>${v}</dd>${t}</div>`).join("")}</dl>
 <p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
     side.hidden = false;
+  };
+  const chooseStore = (i: number) => {
+    choose(-1, 0, 0);
+    storeOn = i;
+    keeping();
+    strokes();
   };
   /** The nearest store in reach of a place on the screen, or −1. */
   const storeAt = (sx: number, sy: number, reach: number) => {
@@ -608,12 +615,7 @@ ${sourced(s)}${s.known < 2 ? `
     let [plant, kept] = standingAt(sx, sy, 2, Math.min(reach, 14));
     if (plant < 0 && kept < 0 && reach > 9 && map.pick(sx, sy, 5, visible) < 0) [plant] = standingAt(sx, sy, 10, 0);
     if (plant >= 0) return choosePlant(plant);
-    if (kept >= 0) {
-      choose(-1, 0, 0);
-      storeOn = kept;
-      keeping();
-      return strokes();
-    }
+    if (kept >= 0) return chooseStore(kept);
     const link = map.pick(sx, sy, reach, visible), far = link < 0 && away ? map.pick(sx, sy, reach, (i) => shown.has(away!.about[i]!.layer), away) : -1;
     if (far >= 0) chooseAway(far);
     else choose(link, ...map.toMap(sx, sy));
@@ -936,7 +938,22 @@ ${sourced(s)}${s.known < 2 ? `
           go([s.x - 9000, s.y - 9000, s.x + 9000, s.y + 9000]);
         },
       }));
-    return [...states, ...companies, ...stations, ...works, ...points];
+    // The American gas stores, which come with the months.
+    const kept = (year?.stores ?? [])
+      .map((s, i) => ({ s, i, where: facts.states[s.state]! }))
+      .filter(({ s, where }) => has(`${s.name} ${s.company} ${KINDS.stores.many} ${KINDS.stores.one} ${where}`))
+      .sort((a, b) => b.s.holds - a.s.holds)
+      .slice(0, 5)
+      .map(({ s, i, where }) => ({
+        text: s.name,
+        under: `${KINDS.stores.one}, ${where}`,
+        go: () => {
+          if (kinds.off.delete("stores")) map.setSigns(packed(plants, kinds));
+          chooseStore(i);
+          go([s.x - 9000, s.y - 9000, s.x + 9000, s.y + 9000]);
+        },
+      }));
+    return [...states, ...companies, ...stations, ...works, ...kept, ...points];
   };
   const listed = () => {
     list.hidden = !input.value.trim();
@@ -989,7 +1006,7 @@ ${sourced(s)}${s.known < 2 ? `
     await stand({ link, x, y }, {
       name: s.name,
       kind,
-      colour: KINDS[s.kind].colour,
+      colour: tint(s),
       reach,
       rows: [
         ...rows.map(([k, v]): [string, string, string, string] => [k, esc(v), "reported", "Reported"]),

@@ -90,9 +90,9 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.waitForTimeout(2500);
     await shot("1-country");
     const spots = () => text("spots").then((t) => t.split("\n").map((s) => s.trim()).filter(Boolean).join(", "));
-    need(`over the whole country the key to the squares reads ${await spots()}`, (await spots()) === "Underground store, Canadian flow point");
     // The plants. On a phone and in a low window their buttons wait behind their heading.
     await page.waitForSelector("[data-national][data-plants]", { timeout: 20_000 });
+    need(`over the whole country the key to the squares reads ${await spots()}`, (await spots()) === "Underground store, Canadian store, Canadian flow point");
     const drawer = page.locator(".nat-plants"), kind = (k: string) => page.locator(`[data-kind="${k}"]`), state = (k: string) => kind(k).getAttribute("aria-pressed");
     need(`the plants' buttons start ${phone ? "open" : "closed"}`, (await drawer.evaluate((d) => (d as HTMLDetailsElement).open)) === !phone);
     if (phone) await page.click(".nat-plants summary");
@@ -104,7 +104,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     need(`with the stores off the key to the squares reads ${await spots()}`, (await spots()) === "Canadian flow point" && (await state("stores")) === "false");
     await kind("stores").click();
     await page.click('[data-layer="gas"]');
-    need(`with the gas lines off the key to the squares reads ${await spots()}`, (await spots()) === "Underground store, Canadian flow point");
+    need(`with the gas lines off the key to the squares reads ${await spots()}`, (await spots()) === "Underground store, Canadian store, Canadian flow point");
     await page.click('[data-layer="gas"]');
     await kind("pumps").click();
     need("pressing for pumps brings up all of them", (await state("pumps")) === "true");
@@ -120,6 +120,9 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     };
     const abroad = [await choose("empress", /Gas processing plant.*Medicine Hat/), await choose("lng canada", /LNG export terminal/), await choose("tula", /Oil refinery/)];
     need(`plants in Mexico and Canada read ${abroad.join(" / ")}`, /Medicine Hat, Alberta, Canada, run by Plains Midstream Canada\. Can handle [\d.]+ billion/.test(abroad[0]!) && /Kitimat, British Columbia, Canada, .* 1\.84 billion ft³ a day .* Wikipedia, 2026\./.test(abroad[1]!) && /Tula de Allende, Hidalgo, Mexico, run by Pemex\. Can take in 315,000 barrels a day .* NACEI .*, 2017\./.test(abroad[2]!));
+    const kept = [await choose("aeco suffield", /Underground gas store/), await choose("leidy gas store", /Underground gas store, Pennsylvania/)];
+    need(`gas stores in Canada and at home read ${kept.join(" / ")}`, /In Alberta, Canada, run by Niska Gas Storage\. Holds when full 84 billion cubic feet Reported Can give back 1\.8 billion ft³ a day .* NACEI .*, 2017\./.test(kept[0]!) && /Underground store Leidy .* under Pennsylvania/.test(kept[1]!));
+    await choose("tula", /Oil refinery/);
     // Tula is over 500 km from any line on the map of the United States.
     await page.click('[data-do="yard"]', { timeout: 20_000 });
     await page.waitForSelector(".nat-stand [data-view=tanks]", { timeout: 60_000 });
@@ -355,7 +358,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
       await page.click(`[data-month="${m}"]`);
       need(`month ${m + 1} is solved beside the store`, await dated(m));
       const key = await spots();
-      need(`close to the stores in month ${m + 1} the key reads ${key}`, /^Store .*Canadian flow point$/.test(key) && (await state("compressors")) === "true" && key.includes(m ? "Store taking in" : "Store giving back") && !key.includes("Underground store"));
+      need(`close to the stores in month ${m + 1} the key reads ${key}`, /^Store .*Canadian store, Canadian flow point$/.test(key) && (await state("compressors")) === "true" && key.includes(m ? "Store taking in" : "Store giving back") && !key.includes("Underground store"));
       await page.locator(".nat-map").click();
       const store = await text("side");
       need(`the store at Leidy reads ${store.replace(/\s+/g, " ").slice(0, 300)}`, /Underground store\s+Leidy/.test(store) && reads.test(store) && /Pennsylvania’s stores at the end of \w+\s+\d+% full/.test(store));

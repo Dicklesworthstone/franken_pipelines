@@ -92,8 +92,13 @@ CONVERTED = {"North Atlantic (NARL)"}
 ASTRAY = {"Altos Hornos de México", "Cogeneración De Energía Limpia De Cosoleacaque", "Energía San Luis de la Paz", "Energía de Ramos", "Fuerza y Energía de Hermosillo", "México Generadora De Energía"}
 # How many tanks a terminal has, which the joint list doesn't say. From its owner, and from the Oil & Gas Journal.
 GREAT = {"Canaport": 3, "Terminal KMS": 2}
-# Names that the joint list has in another form, or an old one.
+# The joint list calls this one a salt dome, in a reef of limestone.
+REEF = {"Tipperary - Goderich"}
+# Names that the joint list has in another form, or an old one, or misspelt.
 SAID = {
+    "Dismdale": "Dimsdale",
+    "Mcleod": "McLeod",
+    "Port Colbourne": "Port Colborne",
     "Canaport": "Saint John LNG",
     "Terminal Altamira": "Altamira LNG",
     "Terminal KMS": "Manzanillo LNG",
@@ -188,7 +193,7 @@ def beyond(out, sources, name, about):
     out.also.append(JOINT)
     seen = {}
     for r in joint(sources, name):
-        mexico, title = r["Country"] == "Mexico", r.get("Facility Name") or r["Terminal Name"]
+        mexico, title = r["Country"] == "Mexico", r.get("Facility Name") or r.get("Terminal Name") or r["Field Name"]
         more = about(r)
         company = abroad(r.get("Operator Name") or r["Owner Name (Company)"], mexico, True)
         at = float(r["Longitude"]), float(r["Latitude"])
@@ -329,6 +334,18 @@ def processing(sources):
     return beyond(out, sources, "NaturalGasProcessingPlants", lambda r: {"size": round(float(r["Capacity (MMcf/d)"]), 2) or None})
 
 
+def stores(sources):
+    """Canada's underground gas stores: what can be taken out of each, million cubic feet, and the most in a day. The American ones
+    are in months.bin.gz, with what each does in a month. Of one in Canada nobody publishes that."""
+    rocks = {"Depleted Field": "field", "Salt Dome": "salt"}
+
+    def about(r):
+        size, gives = (round(float(r[c])) or None for c in ("Working Gas Capacity (MMcf)", "Maximum Daily Delivery (MMcf/d)"))
+        return {"size": size, "gives": gives, "role": None if r["Field Name"] in REEF else rocks[r["Field Type"]]}
+
+    return beyond(Listing(**JOINT), sources, "NaturalGasUndergroundStorage", about)
+
+
 def rail(sources):
     """Where crude oil went on and off trains in 2017 and 2018 (EIA)."""
     out = Listing("EIA crude oil rail terminals", 2018)
@@ -430,7 +447,7 @@ def lng(twin, sources):
 
 def main(twin, sources, out):
     companies = {}
-    kinds = {"lng": lng(twin, sources), "refineries": refineries(sources), "processing": processing(sources), "tanks": tanks(sources), "reserve": reserve(sources), "pumps": pumps(sources), "crackers": crackers(sources), "power": power(twin, sources), "rail": rail(sources)}
+    kinds = {"lng": lng(twin, sources), "refineries": refineries(sources), "processing": processing(sources), "tanks": tanks(sources), "reserve": reserve(sources), "pumps": pumps(sources), "crackers": crackers(sources), "power": power(twin, sources), "rail": rail(sources), "stores": stores(sources)}
     made = {"unit": UNIT, "kinds": {k: v.columns(companies) for k, v in kinds.items()}}
     made["companies"] = list(companies)
     with open(f"{out}/sites.json.gz", "wb") as f:
