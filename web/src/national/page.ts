@@ -6,9 +6,12 @@ import type { Canada, Facts, Layer } from "./data";
 import { LAYERS, lines, unpack } from "./data";
 import { PRODUCT } from "./look";
 import { average, moving } from "./oil";
+import { type Kind, KINDS, ORDER, type SitesFile } from "./sites";
 
 export const facts: Facts = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/facts.json"), "utf8"));
 const canada: Canada = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/canada.json"), "utf8"));
+export const plants: SitesFile = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data/national/sites.json.gz")))));
+const stores: number = unpack(Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data/national/months.bin.gz")))).head.stores.length;
 const net = lines(unpack(Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data/national/lines.bin.gz")))));
 const oil = moving(net, facts);
 /** Miles an hour for the average barrel. */
@@ -24,6 +27,13 @@ const bcf = (v: number) => grouped(Math.round(Math.abs(v)));
 const layers = LAYERS.map(
   (l: Layer) => `<button type="button" class="nat-layer" data-layer="${l}" aria-pressed="true" style="--c:${PRODUCT[l].colour}"><i></i><span>${PRODUCT[l].name}</span><small>${grouped(Math.round(facts.totals[l].miles))} mi</small></button>`,
 ).join("");
+/** How many of each kind the map has. */
+export const counts = Object.fromEntries(ORDER.map((k) => [k, k === "compressors" ? facts.stations.length : k === "stores" ? stores : plants.kinds[k]!.count])) as Record<Kind, number>;
+const every = Object.values(counts).reduce((a, b) => a + b, 0);
+const kinds = ORDER.map(
+  (k) => `<button type="button" class="nat-layer" data-kind="${k}" aria-pressed="false" style="--c:${KINDS[k].colour}"><i class="nat-sign ${KINDS[k].shape}"></i><span>${KINDS[k].many}</span><small>${grouped(counts[k])}</small></button>`,
+).join("");
+const of = (k: Kind) => plants.kinds[k]!;
 const colours = [["product", "Product"], ["flow", "Flow"], ["pressure", "Pressure"], ["size", "Size"], ["company", "Company"]]
   .map(([v, text]) => `<button type="button" data-colour="${v}" aria-pressed="${v === "product"}">${text}</button>`)
   .join("");
@@ -49,27 +59,36 @@ const SOURCES: [name: string, what: string, url: string][] = [
   ["PHMSA annual reports", `Each operator’s miles of pipe by size and its barrel-miles, ${facts.year}, or an earlier year where a line was sold or the latest report can’t be right`, "https://www.phmsa.dot.gov/data-and-statistics/pipeline/gas-distribution-gas-gathering-gas-transmission-hazardous-liquids"],
   ["PHMSA underground storage reports", `Where each gas store lies, how deep, what it holds, and what it gave back and took in, ${facts.year}`, "https://www.phmsa.dot.gov/data-and-statistics/pipeline/gas-distribution-gas-gathering-gas-transmission-hazardous-liquids"],
   ["HIFLD compressor stations", "Where stations stand, with units and horsepower", "https://catalog-old.data.gov/dataset/natural-gas-compressor-stations"],
+  ["HIFLD petroleum terminals", `Tank farms, what each holds and how it moves, last checked in ${of("tanks").year}`, "https://services5.arcgis.com/HDRa0B57OVrv2E1q/arcgis/rest/services/Petroleum_Terminals/FeatureServer/0"],
+  ["HIFLD pumping stations", `The pump stations on oil and fuel lines, last checked in ${of("pumps").year}`, "https://services8.arcgis.com/llOiK2G4U90VVgb7/arcgis/rest/services/HIFLD_POL_Pumping_Stations/FeatureServer/0"],
+  ["HIFLD LNG terminals", `Where the big LNG terminals stand, last checked in ${of("lng").also!.year}`, "https://services8.arcgis.com/F4PZauczk4B8PwoA/arcgis/rest/services/LNG_Import_Export_Terminals_/FeatureServer/0"],
+  ["EIA refineries", `Every refinery and the crude it can take in, January ${of("refineries").year}`, "https://www.eia.gov/petroleum/refinerycapacity/"],
+  ["EIA Form 757", `Gas processing plants, what each can handle and what it took in, ${of("processing").year}`, "https://www.eia.gov/naturalgas/ngqs/"],
+  ["EIA energy atlas", `Ethylene crackers, ${of("crackers").year}, and crude oil rail terminals, ${of("rail").year}`, "https://atlas.eia.gov/"],
+  ["PHMSA LNG reports", `What each LNG plant can chill, warm and hold, ${of("lng").year}`, "https://www.phmsa.dot.gov/data-and-statistics/pipeline/gas-distribution-gas-gathering-gas-transmission-hazardous-liquids"],
+  ["US Department of Energy", "The Strategic Petroleum Reserve’s four sites and their caverns", "https://www.energy.gov/hgeo/opr/strategic-petroleum-reserve"],
   ["Terrain Tiles on AWS", "Ground height. USGS 3DEP, SRTM and others, by Mapzen", "https://registry.opendata.aws/terrain-tiles/"],
   ["USGS National Map", "The ground in photographs: from aeroplanes close in, and from space, by NASA and Landsat, further out", "https://basemap.nationalmap.gov/"],
   ["USGS and USDA aerial photographs", "The ground close to you in the 3D view, half a metre to a pixel", "https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer"],
   ["National Hydrography Dataset", "Lakes, rivers and shores in the 3D view, by the USGS", "https://www.usgs.gov/national-hydrography/national-hydrography-dataset"],
   ["OpenStreetMap", "Lines in Canada and Mexico, as far as volunteers have drawn them. Open Database License", "https://www.openstreetmap.org/copyright"],
   ["Canada Energy Regulator", `Flow past ${canada.points.length} points on Canada’s pipelines, ${canada.year}. Contains information licensed under the Open Government Licence – Canada`, canada.source],
-  ["US Census Bureau", "State outlines", "https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html"],
+  ["US Census Bureau", "State outlines, and the middle of each town and ZIP code", "https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html"],
 ];
 
 export const page = () => `<section class="nat" data-national aria-label="National pipeline map">
-<canvas class="nat-map" tabindex="0" role="application" aria-label="Map of the country’s pipelines. Arrow keys move it, plus and minus zoom, Enter picks the line at the centre."></canvas>
+<canvas class="nat-map" tabindex="0" role="application" aria-label="Map of the country’s pipelines. Arrow keys move it, plus and minus zoom, Enter picks the plant or line at the centre."></canvas>
 <span class="nat-cross" aria-hidden="true"></span>
 <div class="nat-tip" data-slot="tip" hidden></div>
 <div class="nat-top">
   <div class="nat-card nat-head">
     <h1>${title("The country’s pipelines, *running*.")}</h1>
     <p>${miles} miles from the federal map. The gas is solved on your device.</p>
-    <label class="nat-find">${icon("search")}<span class="sr">Find a company, station or state</span><input type="search" placeholder="Find a company, station or state" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="nat-found" aria-autocomplete="list"></label>
+    <label class="nat-find">${icon("search")}<span class="sr">Find a company, plant or state</span><input type="search" placeholder="Find a company, plant or state" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="nat-found" aria-autocomplete="list"></label>
     <ul id="nat-found" role="listbox" aria-label="Matches" hidden></ul>
   </div>
   <div class="nat-card nat-layers" role="group" aria-label="What to show">${layers}</div>
+  <details class="nat-card nat-plants"><summary><i class="nat-fold"></i><span>Plants and stations</span><small>${grouped(every)}</small></summary><div role="group" aria-label="Plants and stations to show">${kinds}</div></details>
   <div class="nat-card nat-colour"><div class="seg mini" role="group" aria-label="Colour lines by">${colours}</div></div>
 </div>
 <aside class="nat-card nat-side" aria-live="polite" data-slot="side" hidden></aside>
@@ -100,6 +119,7 @@ ${eyebrow("How it works")}
 <div><h3>The seasons</h3><p>${copy("Pick a month and the whole country changes. January burns far more gas than May, and much of the difference comes back out of the ground, from old gas fields, water-bearing rock and salt caverns filled over the summer. Each month’s production, use, storage and border trade are EIA’s own figures, state by state, and your browser balances the network again for every one. A store’s part in its state’s month is the part it played in the year.")}</p></div>
 <div><h3>The reports</h3><p>${copy(`Gas goes where contracts send it, and not only where it flows most easily. So each line over a state border gets a push toward the flow EIA reports there, weighed against friction, and the solver balances the whole country again with those pushes in. Fitted to every report at once, the map’s flows miss them by ${pct(facts.checks.fitted_error)}.`)}</p></div>
 <div><h3>The oil</h3><p>${copy(`Oil and fuel travel at a slow walk. The average barrel makes ${walk.toFixed(1)} mph, so 100 miles takes it ${Math.round(100 / walk)} hours. Each company’s speed comes from the barrel-miles it reported and what its pipes hold, and on the Trans-Alaska line it lands within 1% of the operator’s own figures. Of the ${oil.reports} volumes, ${older} come from an earlier report. Those lines have been sold since, or the latest report gives a speed no working pipe could have, or under a third of the usual volume.${unfit} What friction takes on the way is the solver’s work too.`)}</p></div>
+<div><h3>The plants</h3><p>${copy(`Pipelines run between things, and the map has ${grouped(every)} of them: plants that clean raw gas, compressors and pumps along the way, tank farms, refineries, power plants, and terminals that chill gas into a liquid for ships. The biggest show from far off, and the rest come up as you move in. Press a button to bring up a whole kind at once. Then pick a plant and see it from the air.`)}</p></div>
 <div><h3>A slammed valve</h3><p>${copy("Pick an oil line and slam a valve shut on it. The oil stops, its pressure jumps, and the jump runs off along the pipe at the speed of sound, more than 1,600 miles an hour. It splits where lines join, turns back at the tanks where they end, and fades as it spends itself on the oil still moving ahead. At the valve the pressure keeps climbing for minutes, because the oil still on its way packs the line. Past the valve the pressure drops just as far, because the oil there runs on. The solver follows it all in steps of a tenth of a second. It has only the pipe in its way: no pumps, and none of the relief valves that catch such a jump on a real line. Its oil also never breaks. In a real line with less pressure to lose than the drop, the oil would boil and pull apart there.")}</p></div>
 <div><h3>The routes</h3><p>${copy("EIA’s routes are drawn for maps, so a line can sit some way from the pipe itself. To dig, call [811](https://call811.com) first.")}</p></div>
 </div>

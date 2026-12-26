@@ -51,7 +51,7 @@ for (const [font, pkg, file] of [
   emit(`fonts/${pkg}-license.txt`, readFileSync(join(dir, "LICENSE")));
 }
 
-for (const file of ["lines.bin.gz", "flow.bin.gz", "months.bin.gz", "facts.json", "states.json", "canada.json"]) emit(`data/national/${file}`, readFileSync(join(root, "data/national", file)));
+for (const file of ["lines.bin.gz", "flow.bin.gz", "months.bin.gz", "facts.json", "states.json", "canada.json", "sites.json.gz"]) emit(`data/national/${file}`, readFileSync(join(root, "data/national", file)));
 emit("data/openstreetmap/canada-mexico.geojson.gz", readFileSync(join(root, "data/openstreetmap/canada-mexico.geojson.gz")));
 
 const styles = join(root, "src/styles");
@@ -93,6 +93,7 @@ const bundle = await Bun.build({
     MONTHS_URL: JSON.stringify(version("/data/national/months.bin.gz")),
     FACTS_URL: JSON.stringify(version("/data/national/facts.json")),
     STATES_URL: JSON.stringify(version("/data/national/states.json")),
+    SITES_URL: JSON.stringify(version("/data/national/sites.json.gz")),
     CANADA_URL: JSON.stringify(version("/data/national/canada.json")),
     ABROAD_URL: JSON.stringify(version("/data/openstreetmap/canada-mexico.geojson.gz")),
     FILINGS: JSON.stringify(Object.fromEntries(filings.map((f) => [f.replace(/\.\w+$/, ""), version(`/filings/${f}`)]))),

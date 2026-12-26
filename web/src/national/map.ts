@@ -5,6 +5,7 @@
  */
 import type { Lines } from "./data";
 import { Relief } from "./relief";
+import { Signs } from "./signs";
 
 const VERTEX = `#version 300 es
 precision highp float;
@@ -123,6 +124,10 @@ export class NationalMap {
   private laid = new Float32Array(0);
   private stroked: { data: Float32Array<ArrayBuffer>; count: number } = { data: new Float32Array(0), count: 0 };
   private relief?: Relief;
+  private signs?: Signs;
+  private signed = new Float32Array(0);
+  /** The plant whose mark is ringed, by its place in `setSigns`, or −1. */
+  picked = -1;
   readonly view: View = { x: 0, y: 0, scale: 1 };
   width = 1;
   height = 1;
@@ -149,6 +154,7 @@ export class NationalMap {
       this.setMotion(this.motion);
       this.setStrokes(this.stroked.data, this.stroked.count);
       this.setBeneath(this.laid);
+      this.setSigns(this.signed);
     });
     this.resize();
   }
@@ -182,6 +188,7 @@ export class NationalMap {
     this.network = this.batch(f, k / 6, false);
     this.strokes = this.batch(new Float32Array(0), 0, true);
     this.beneath = this.batch(new Float32Array(0), 0, true);
+    this.signs = new Signs(gl, linked);
     // Strokes have no link of their own, and WebGL asks for a whole number there all the same.
     gl.vertexAttribI4ui(2, 0, 0, 0, 0);
   }
@@ -231,6 +238,12 @@ export class NationalMap {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.beneath.buffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
     this.beneath.count = data.length / 8;
+    this.redraw();
+  }
+  /** The marks for plants, over everything else, as `packed` in signs.ts lays them out. */
+  setSigns(data: Float32Array<ArrayBuffer>) {
+    this.signed = data;
+    this.signs!.set(data);
     this.redraw();
   }
   /** Strokes over the network, eight numbers each: x0 y0 x1 y1 in metres, red green blue from 0 to 1, width in pixels. */
@@ -295,6 +308,7 @@ export class NationalMap {
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, b.count);
     }
     gl.bindVertexArray(null);
+    this.signs?.draw(this.view, this.width, this.height, this.picked);
     this.onDraw?.();
     if (this.moving) this.redraw();
   }
