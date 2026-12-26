@@ -4,6 +4,7 @@
  * national map of franken_railroads (web/src/national/map.ts there), by the same owner.
  */
 import type { Lines } from "./data";
+import { PIECE } from "./finer";
 import { Relief } from "./relief";
 import { Signs } from "./signs";
 
@@ -22,6 +23,7 @@ uniform int mode;
 uniform sampler2D style;
 uniform highp sampler2D motion;
 uniform float boost;
+uniform bool follow;
 out vec4 colour;
 out float across;
 out float halfWidth;
@@ -36,6 +38,17 @@ void main() {
   if (mode == 1) {
     look = vec4(tint.rgb, 1.0);
     width = tint.a;
+  } else if (mode == 2) {
+    // A line of the close map. If it is also one of the network's, the network's gas runs along it, and it may take its colour from there.
+    look = vec4(tint.rgb, 1.0);
+    width = tint.a * 255.0 / 16.0 * boost;
+    if (link != 0u) {
+      uint of = (link & 0x7fffffffu) - 1u;
+      ivec2 at = ivec2(int(of % 512u), int(of / 512u));
+      float runs = texelFetch(motion, at, 0).g * (link >= 0x80000000u ? -1.0 : 1.0);
+      stream = vec2(sign(runs) * (before + c.x * distance(a0, a1)), abs(runs));
+      if (follow) look.rgb = texelFetch(style, at, 0).rgb;
+    }
   } else {
     ivec2 at = ivec2(int(link % 512u), int(link / 512u));
     look = texelFetch(style, at, 0);
@@ -116,6 +129,13 @@ export class NationalMap {
   private strokes!: Batch;
   /** Lines from elsewhere, drawn beneath the network. */
   private beneath!: Batch;
+  /** The close map's lines, a batch to a square, and the names of the squares to draw. */
+  private close = new Map<string, Batch>();
+  near: string[] = [];
+  /** Whether close lines that are also the network's take its colours. */
+  follow = false;
+  /** Called when the graphics chip has been taken away and given back, and the close lines have to be sent again. */
+  onRestored: (() => void) | null = null;
   private styleTex!: WebGLTexture;
   private motionTex!: WebGLTexture;
   private readonly rows: number;
@@ -155,6 +175,7 @@ export class NationalMap {
       this.setStrokes(this.stroked.data, this.stroked.count);
       this.setBeneath(this.laid);
       this.setSigns(this.signed);
+      this.onRestored?.();
     });
     this.resize();
   }
@@ -163,7 +184,7 @@ export class NationalMap {
     const gl = this.gl;
     this.relief = new Relief(gl, () => this.redraw());
     this.program = linked(gl, VERTEX, FRAGMENT);
-    this.where = Object.fromEntries(["centre", "scale", "size", "mode", "style", "motion", "boost", "time"].map((n) => [n, gl.getUniformLocation(this.program, n)]));
+    this.where = Object.fromEntries(["centre", "scale", "size", "mode", "style", "motion", "boost", "time", "follow"].map((n) => [n, gl.getUniformLocation(this.program, n)]));
     const texture = (format: number) => {
       const t = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D, t);
@@ -185,18 +206,19 @@ export class NationalMap {
         gone += Math.hypot(f[k + 2]! - f[k]!, f[k + 3]! - f[k + 1]!);
         k += 6;
       }
-    this.network = this.batch(f, k / 6, false);
-    this.strokes = this.batch(new Float32Array(0), 0, true);
-    this.beneath = this.batch(new Float32Array(0), 0, true);
+    this.network = this.batch(f, k / 6, "network");
+    this.strokes = this.batch(new Float32Array(0), 0, "strokes");
+    this.beneath = this.batch(new Float32Array(0), 0, "strokes");
+    this.close.clear();
     this.signs = new Signs(gl, linked);
     // Strokes have no link of their own, and WebGL asks for a whole number there all the same.
     gl.vertexAttribI4ui(2, 0, 0, 0, 0);
   }
-  private batch(f: Float32Array, count: number, tinted: boolean): Batch {
-    const gl = this.gl, vao = gl.createVertexArray()!, buffer = gl.createBuffer()!, stride = tinted ? 32 : 24;
+  private batch(f: Float32Array | Uint8Array, count: number, of: "network" | "strokes" | "close"): Batch {
+    const gl = this.gl, vao = gl.createVertexArray()!, buffer = gl.createBuffer()!, stride = { network: 24, strokes: 32, close: PIECE }[of];
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, f, tinted ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, f, of === "strokes" ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
     const floats = (at: number, n: number, offset: number) => {
       gl.enableVertexAttribArray(at);
       gl.vertexAttribPointer(at, n, gl.FLOAT, false, stride, offset);
@@ -204,12 +226,18 @@ export class NationalMap {
     };
     floats(0, 2, 0);
     floats(1, 2, 8);
-    if (tinted) floats(4, 4, 16);
+    if (of === "strokes") floats(4, 4, 16);
     else {
+      const at = of === "close" ? 20 : 16;
       gl.enableVertexAttribArray(2);
-      gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, stride, 16);
+      gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, stride, at);
       gl.vertexAttribDivisor(2, 1);
-      floats(3, 1, 20);
+      floats(3, 1, at + 4);
+    }
+    if (of === "close") {
+      gl.enableVertexAttribArray(4);
+      gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, stride, 16);
+      gl.vertexAttribDivisor(4, 1);
     }
     gl.bindVertexArray(null);
     return { vao, buffer, count };
@@ -238,6 +266,17 @@ export class NationalMap {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.beneath.buffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
     this.beneath.count = data.length / 8;
+    this.redraw();
+  }
+  /** One square of the close map, as `pieces` in finer.ts lays it out, in place of what it had. Nothing takes it off the chip. */
+  setClose(name: string, data: Uint8Array | null) {
+    const gl = this.gl, had = this.close.get(name);
+    if (had) {
+      gl.deleteVertexArray(had.vao);
+      gl.deleteBuffer(had.buffer);
+      this.close.delete(name);
+    }
+    if (data) this.close.set(name, this.batch(data, data.length / PIECE, "close"));
     this.redraw();
   }
   /** The marks for plants, over everything else, as `packed` in signs.ts lays them out. */
@@ -301,8 +340,10 @@ export class NationalMap {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.motionTex);
     gl.uniform1i(u.motion!, 1);
-    for (const [b, mode] of [[this.beneath, 1], [this.network, 0], [this.strokes, 1]] as const) {
-      if (!b.count) continue;
+    gl.uniform1i(u.follow!, Number(this.follow));
+    const close = this.near.map((name) => [this.close.get(name), 2] as const);
+    for (const [b, mode] of [[this.beneath, 1] as const, ...close, [this.network, 0] as const, [this.strokes, 1] as const]) {
+      if (!b?.count) continue;
       gl.uniform1i(u.mode!, mode);
       gl.bindVertexArray(b.vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, b.count);
@@ -319,12 +360,20 @@ export class NationalMap {
     if (!grid) this.grids.set(from, (grid = index(from)));
     return grid;
   }
+  /** Lets go of what was worked out for picking among some lines that are no longer drawn. */
+  forget(from: Shapes) {
+    this.grids.delete(from);
+  }
   /** The links that may pass within `reach` metres of a point. */
   within(x: number, y: number, reach: number) {
     return [...this.gridOf(this.net).within(x - reach, y - reach, x + reach, y + reach)];
   }
   /** The link nearest a point on the screen, within `reach` pixels, or −1. */
   pick(sx: number, sy: number, reach: number, keep: (link: number) => boolean, from: Shapes = this.net): number {
+    return this.nearest(sx, sy, reach, keep, from)[0];
+  }
+  /** The same, with how many pixels off it is. */
+  nearest(sx: number, sy: number, reach: number, keep: (link: number) => boolean, from: Shapes = this.net): [link: number, off: number] {
     const grid = this.gridOf(from), [mx, my] = this.toMap(sx, sy), r = reach / this.view.scale;
     let best = -1, near = r * r;
     for (const link of grid.within(mx - r, my - r, mx + r, my + r)) {
@@ -335,7 +384,7 @@ export class NationalMap {
         if (d < near) (near = d), (best = link);
       }
     }
-    return best;
+    return [best, best < 0 ? Infinity : Math.sqrt(near) * this.view.scale];
   }
 }
 

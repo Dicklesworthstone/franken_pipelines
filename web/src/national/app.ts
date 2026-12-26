@@ -2,6 +2,7 @@
 import { $, $$, esc, fmt, reduced } from "../client/lib";
 import { type Calendar, calendar, columns, drawn, full, MONTHS, rock } from "./calendar";
 import { type Abroad, abroad, type Canada, type Facts, fetched, flowFile, type Layer, LAYERS, lines, unzipped } from "./data";
+import { Finer, follows, pieces, shows, type Square, tints, told } from "./finer";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
 import { albers, basis, bore, type Colour, drag, gasFlow, HP, LEGEND, lonlat, long, MMCFD, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, stroll, style, wide, within } from "./look";
@@ -15,6 +16,7 @@ import { about, barrels, brief, type Kind, KINDS, ORDER, QUIET, Shown, type Site
 import { holds, spread, Tanks } from "./tanks";
 
 declare const LINES_URL: string, FLOW_URL: string, MONTHS_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, CANADA_URL: string, SITES_URL: string, TANKS_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
+declare const FINER: { side: number; urls: Record<string, string> };
 
 /** Seconds of the network's own time in each step of the solver. */
 const STEP = 1800;
@@ -41,6 +43,13 @@ interface Chosen {
   /** Where on the map it was picked, metres. */
   x: number;
   y: number;
+  /** The line of the close map that was picked, where that stands in for the link. */
+  fine?: Fine;
+}
+/** A line of the close map. */
+interface Fine {
+  s: Square;
+  line: number;
 }
 
 async function got<T>(url: string): Promise<T> {
@@ -73,7 +82,51 @@ async function start() {
   /** What friction takes in each line past the gas ones, Pa a metre, once the solver has said. */
   let loss: Float64Array | undefined;
   const lost = (link: number) => (moves(net.company[link]!, layerOf(link)) && loss?.[link - net.gas]) || undefined;
-  const paint = () => map.setStyle(style(net, colour, shown, now, (c, layer) => moves(c, layer)?.barrels, company));
+  /** Every pipeline in Texas and under federal waters, once the map is near. Its lines take the place of the federal map's drawings of
+   *  the same pipe, `given`, and each square is painted again when what it was painted for, `worn`, has changed. */
+  const finer = new Finer(FINER.urls, FINER.side, () => looked(), (name, s) => {
+    map.setClose(name, null);
+    map.forget(s);
+    worn.delete(name);
+  });
+  const given = new Set<number>(), worn = new Map<string, string>();
+  let fineOn: (Fine & { x: number; y: number }) | undefined;
+  const listing = ({ s, line }: Fine) => told(s.rows[s.row[line]!]!);
+  const tracing = ({ s, line }: Fine, out: number[]) => {
+    for (let k = s.starts[line]!; k < s.starts[line + 1]! - 1; k++) out.push(...s.points.subarray(k * 2, k * 2 + 4), 1, 1, 1, 4.5);
+  };
+  const dress = () => {
+    const as = [colour, company >= 0, ...LAYERS.filter((l) => shown.has(l))].join();
+    map.follow = follows(colour, company >= 0);
+    for (const name of map.near) {
+      if (worn.get(name) === as) continue;
+      const s = finer.squares.get(name)!;
+      map.setClose(name, pieces(s, tints(s.rows, colour, shown, company >= 0), net));
+      worn.set(name, as);
+    }
+  };
+  map.onRestored = () => {
+    worn.clear();
+    dress();
+  };
+  /** Brings the squares in view to the map, and takes them off it when it draws back. */
+  const nearer = () => {
+    const names = finer.look(map.view, map.width, map.height, gliding > 0);
+    if (names.join() === map.near.join()) return;
+    map.near = names;
+    given.clear();
+    for (const name of names) for (const link of finer.squares.get(name)!.hidden) given.add(link);
+    el.dataset.near = String(names.reduce((n, name) => n + finer.squares.get(name)!.links, 0));
+    paint();
+    legend();
+    strokes();
+  };
+  const paint = () => {
+    const out = style(net, colour, shown, now, (c, layer) => moves(c, layer)?.barrels, company);
+    for (const link of given) out[link * 4 + 3] = 0;
+    map.setStyle(out);
+    dress();
+  };
   const move = (flows: ArrayLike<number>) => {
     const at = downstream(flow, flows, lengths), v = new Float32Array(net.links * 2);
     for (let i = 0; i < net.gas; i++) {
@@ -173,7 +226,9 @@ async function start() {
     for (const ring of Object.values(outlines).flat()) for (let i = 0; i + 3 < ring.length; i += 2) out.push(ring[i]! * 100, ring[i + 1]! * 100, ring[i + 2]! * 100, ring[i + 3]! * 100, 0.2, 0.31, 0.31, 0.8);
     if (shutRuns.size) for (let i = 0; i < net.gas; i++) if (shutRuns.has(flow.run[i]! - 1)) along(i, [1, 0.45, 0.45], 5, out);
     // The picked line steps back while a wave runs on it.
-    if (chosen) along(chosen.link, slammed?.slam ? [0.42, 0.48, 0.5] : [1, 1, 1], slammed?.slam ? 3 : 4.5, out);
+    if (chosen?.fine && !slammed?.slam) tracing(chosen.fine, out);
+    else if (chosen) along(chosen.link, slammed?.slam ? [0.42, 0.48, 0.5] : [1, 1, 1], slammed?.slam ? 3 : 4.5, out);
+    if (fineOn) tracing(fineOn, out);
     if (away && awayOn >= 0) for (let k = away.starts[awayOn]!; k < away.starts[awayOn + 1]! - 1; k++) out.push(...away.points.subarray(k * 2, k * 2 + 4), 1, 1, 1, 4.5);
     // The gas stores: by what they hold over a year, and in a month by what they give or take. A stroke with no length is drawn
     // as a square dot.
@@ -208,6 +263,7 @@ async function start() {
     }
     const abroad = LAYERS.find((l) => shown.has(l) && canada.some((p) => p.layer === l));
     if (abroad) spots.push(["Canadian flow point", PRODUCT[abroad].colour, "#fff"]);
+    if (map.near.some((name) => finer.squares.get(name)!.rows.some((r) => r[2] >= LAYERS.length))) spots.push(["Carbon dioxide and others", "#a9bcc4", dark]);
     const now = spots.map(([name, fill, edge]) => `<li style="--c:${fill};--e:${edge}">${name}</li>`).join("");
     if (now !== keyed) slot("spots").innerHTML = keyed = now;
   };
@@ -218,7 +274,7 @@ async function start() {
     else if (colour === "company") at.innerHTML = "<b>By company</b><p>Each owner has a colour of its own. Pick a line for its name.</p>";
     else {
       const { name, marks } = LEGEND[colour];
-      const note = { flow: `Gas ${tag("modelled", "Simulated")} Liquids ${tag("reported", "Company average")}`, pressure: tag("modelled", "Simulated"), size: tag("assumed", "Estimated") }[colour];
+      const note = { flow: `Gas ${tag("modelled", "Simulated")} Liquids ${tag("reported", "Company average")}`, pressure: tag("modelled", "Simulated"), size: map.near.length ? `Trunk lines ${tag("assumed", "Estimated")} Texas and the sea ${tag("reported", "Listed")}` : tag("assumed", "Estimated") }[colour];
       at.innerHTML = `<b>${name}</b><div class="nat-ramp" style="background:linear-gradient(90deg,${RAMP.map((c) => `rgb(${c})`).join()})"></div><div class="nat-marks">${marks.map(([x, text]) => `<span style="--x:${x}">${text}</span>`).join("")}</div><p>${note}</p>`;
     }
   };
@@ -440,17 +496,19 @@ async function start() {
 <h2>${esc(s.name)}</h2><p>${what}${place ? ` ${place}.` : ""}</p>`;
   };
   const sourced = (s: Site) => `<p class="nat-from">${esc(s.source)}, ${s.year}.${s.known === 2 ? " They give only its ZIP code or town, so its mark is at the middle of that." : s.known === 1 ? " It stands within about a mile of its mark." : ""}</p>`;
+  /** Whether two names begin with the same word, and so are one business's. */
+  const known = (a: string, b: string) => a.split(" ")[0]!.toLowerCase() === b.split(" ")[0]!.toLowerCase();
   const facing = () => {
     if (!chosen) return;
     // A compressor station is shown with the line it stands on.
     const works = plantOn < 0 ? undefined : plants[plantOn]!;
     const i = chosen.link, layer = layerOf(i), owner = ownerOf(i), r = runOf(i), shut = shutRuns.has(r), place = pumped(i);
-    const rows: [name: string, value: string, tag: string][] = [];
+    const rows: [name: string, value: string, tag: string][] = [], listed = chosen.fine && listing(chosen.fine);
     if (i < net.gas) {
       const q = now.flow[i]!, p = now.pressure[i] ?? 0;
       rows.push(["Gas moving", shut ? "None: shut" : gasFlow(q), tag("modelled", "Simulated")]);
       if (p) rows.push(["Pressure", `${fmt(p / PSI)} psi`, tag("modelled", "Simulated")]);
-      if (p && !shut) rows.push(["Gas speed", `${fmt(speed(q, p, net.inches[i]!, net.strands[i]!, flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
+      if (p && !shut && !listed?.size) rows.push(["Gas speed", `${fmt(speed(q, p, net.inches[i]!, net.strands[i]!, flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
     } else {
       const m = moves(net.company[i]!, layer), l = lost(i), year = facts.companies[net.company[i]!]!.barrels_year?.[layer];
       if (m) rows.push(["In the company’s average pipe", `${fmt(m.barrels)} barrels a day`, tag("reported", `Reported${year ? ` for ${year}` : ""}`)], ["Average speed", stroll(m.speed), tag("modelled", "Worked out")]);
@@ -462,7 +520,8 @@ async function start() {
         if (slam.half) rows.splice(2, 0, ["Its front is down to half in", `${fmt(slam.half / 1609.344)} miles`, tag("modelled", "Simulated")]);
       }
     }
-    rows.push([basis(net.known[i]!), `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag("assumed", "Estimated")]);
+    if (listed?.size) rows.push(["Pipe", listed.size, tag("reported", "Listed")]);
+    else rows.push([basis(net.known[i]!), `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag("assumed", "Estimated")]);
     const st = works ? undefined : station(i), above = rows.length;
     if (st) rows.push(["Compressor station", `${esc(st.name)}${st.hp ? `, ${fmt(st.hp)} hp` : ""}`, tag("reported", "Listed")]);
     if (place >= 0 && ready) {
@@ -489,17 +548,18 @@ async function start() {
     const stop = place >= 0 && ready ? act("stop", stopped.has(place) ? "Start the station" : "Stop the station", stopped.has(place)) : "";
     patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
 ${works ? headed({ ...works, state: here }) : `<p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}${kind ? ` · ${kind}` : ""}</p>
-<h2>${esc(owner.name)}</h2><p>${long(net.miles[i]! / 1000)} drawn here${where}, of ${long(owner.miles[layer] ?? 0)} on the map</p>`}
-<dl>${rows.map(([k, v, t]) => `<div><dt>${k}</dt><dd>${v}</dd>${t}</div>`).join("")}</dl>${works ? sourced(works) : ""}
+${listed ? `<h2>${esc(listed.operator)}</h2><p>${esc(listed.words)}${known(listed.operator, owner.name) ? "" : ` The federal map has it under ${esc(owner.name)}.`}</p>` : `<h2>${esc(owner.name)}</h2><p>${long(net.miles[i]! / 1000)} drawn here${where}, of ${long(owner.miles[layer] ?? 0)} on the map</p>`}`}
+<dl>${rows.map(([k, v, t]) => `<div><dt>${k}</dt><dd>${v}</dd>${t}</div>`).join("")}</dl>${works ? sourced(works) : listed ? `<p class="nat-from">${listed.source}, December 2026.</p>` : ""}
 <div class="nat-acts"><button type="button" class="btn go sm" data-do="stand"${standing ? ' aria-busy="true"' : ""}>${standing ? "Loading the ground…" : "Stand here in 3D"}</button>${works ? stop : ""}${i >= net.gas && ready && moves(net.company[i]!, layer) ? act("slam", slammed ? "Open the valve" : "Slam a valve shut", !!slammed) : ""}${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${works ? "" : stop}${works ? act("closer", "See it from the air") : ""}${act("whole", "Whole company")}</div>
 <p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
     side.hidden = false;
   };
-  const choose = (link: number, x: number, y: number, plant = -1) => {
-    chosen = link < 0 ? null : { link, x, y };
+  const choose = (link: number, x: number, y: number, plant = -1, fine?: Fine) => {
+    chosen = link < 0 ? null : { link, x, y, fine };
     slammed = undefined;
     quiet();
     awayOn = pointOn = storeOn = -1;
+    fineOn = undefined;
     plantOn = map.picked = plant;
     if (company >= 0) {
       company = -1;
@@ -518,6 +578,23 @@ ${works ? headed({ ...works, state: here }) : `<p class="nat-kind" style="--c:${
     patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
 <p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}</p>
 <h2>${esc(operator ?? "Operator not given")}</h2><p>A line in ${country === "CA" ? "Canada" : "Mexico"}, drawn by OpenStreetMap’s volunteers. <a class="txt" href="https://www.openstreetmap.org/way/${way}">See it there</a></p>${rows ? `<dl>${rows}</dl>` : ""}`);
+    side.hidden = false;
+    strokes();
+  };
+  /** A line of the close map. Where it is also on the federal map, that map's panel has its gas and what can be done with it. */
+  const chooseFine = (fine: Fine, x: number, y: number) => {
+    const link = fine.s.link[fine.line]!;
+    // A stretch of the federal map's own line, carried over, has nothing of its own to say.
+    if (link >= 0) return choose(link, x, y, -1, fine.s.rows[fine.s.row[fine.line]!]![3] === 3 ? undefined : fine);
+    choose(-1, 0, 0);
+    fineOn = { ...fine, x, y };
+    const t = listing(fine), [lon, lat] = lonlat(x, y);
+    patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
+<p class="nat-kind" style="--c:${t.colour}"><i></i>${t.name}${t.kind ? ` · ${t.kind}` : ""}</p>
+<h2>${esc(t.operator)}</h2><p>${esc(t.words)}</p>
+${t.size ? `<dl><div><dt>Pipe</dt><dd>${t.size}</dd>${tag("reported", "Listed")}</div></dl>` : ""}
+<p class="nat-from">${t.source}, December 2026.</p>
+<p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
     side.hidden = false;
     strokes();
   };
@@ -607,16 +684,29 @@ ${sourced(s)}${s.known < 2 ? `
     });
     return best;
   };
-  /** Picks whatever is at a point on the screen: a flow point first, then a plant or a store, the federal map, and the lines beyond it. */
+  /** The nearest line of the close map in reach, and how many pixels off it is. */
+  const fineAt = (sx: number, sy: number, reach: number) => {
+    let best: Fine | undefined, near = Infinity;
+    for (const name of map.near) {
+      const s = finer.squares.get(name)!, [line, off] = map.nearest(sx, sy, reach, (i) => shows(s.rows[s.row[i]!]!, shown), s);
+      if (off < near) [best, near] = [{ s, line }, off];
+    }
+    return { best, near };
+  };
+  /** Lines of the federal map that are drawn: those with a line of the close map in their place aren't. */
+  const there = (link: number) => visible(link) && !given.has(link);
+  /** Picks whatever is at a point on the screen: a flow point first, then a plant or a store, the nearest line, and the lines abroad. */
   const touch = (sx: number, sy: number, reach: number) => {
     const point = pointAt(sx, sy, Math.min(reach, 18));
     if (point >= 0) return choosePoint(point);
     // What lies under the point comes first. A finger or the keyboard's cross may also mean a plant beside it, if no line is there.
     let [plant, kept] = standingAt(sx, sy, 2, Math.min(reach, 14));
-    if (plant < 0 && kept < 0 && reach > 9 && map.pick(sx, sy, 5, visible) < 0) [plant] = standingAt(sx, sy, 10, 0);
+    if (plant < 0 && kept < 0 && reach > 9 && map.pick(sx, sy, 5, there) < 0) [plant] = standingAt(sx, sy, 10, 0);
     if (plant >= 0) return choosePlant(plant);
     if (kept >= 0) return chooseStore(kept);
-    const link = map.pick(sx, sy, reach, visible), far = link < 0 && away ? map.pick(sx, sy, reach, (i) => shown.has(away!.about[i]!.layer), away) : -1;
+    const [link, off] = map.nearest(sx, sy, reach, there), { best, near } = fineAt(sx, sy, reach);
+    if (best && near <= off) return chooseFine(best, ...map.toMap(sx, sy));
+    const far = link < 0 && away ? map.pick(sx, sy, reach, (i) => shown.has(away!.about[i]!.layer), away) : -1;
     if (far >= 0) chooseAway(far);
     else choose(link, ...map.toMap(sx, sy));
   };
@@ -628,10 +718,17 @@ ${sourced(s)}${s.known < 2 ? `
     if (r.width <= 760) return [6, top.bottom - r.top, r.width - 6, (side.hidden ? foot.top : side.getBoundingClientRect().top) - r.top];
     return [top.right - r.left + 8, 12, side.hidden ? r.width - 12 : side.getBoundingClientRect().left - r.left, r.height - 12];
   };
-  let gliding = 0, size = 0, wrote = 0;
+  /** The next picture of a flight, or 0 when the map isn't flying. */
+  let gliding = 0;
+  let size = 0, wrote = 0;
+  const halt = () => {
+    cancelAnimationFrame(gliding);
+    gliding = 0;
+  };
   const looked = () => {
     map.redraw();
     buttons();
+    nearer();
     const b = map.view.scale > 1 / 700 ? 2 : map.view.scale > 1 / 2200 ? 1 : 0;
     if (b !== size) {
       size = b;
@@ -647,11 +744,13 @@ ${sourced(s)}${s.known < 2 ? `
   };
   const go = (box: Box, atOnce = false) => {
     const to = fit(box, map.width, map.height, clear()), from = { ...map.view };
-    cancelAnimationFrame(gliding);
+    halt();
     if (atOnce || reduced) {
       Object.assign(map.view, to);
       return looked();
     }
+    // The close map's squares where it will land are on their way before it does.
+    finer.look(to, map.width, map.height);
     const began = performance.now();
     const glide = () => {
       const t = Math.min(1, (performance.now() - began) / 700), e = 1 - (1 - t) ** 3;
@@ -660,15 +759,15 @@ ${sourced(s)}${s.known < 2 ? `
       const wide = 1 / to.scale - 1 / from.scale, s = Math.abs(wide) < 1 ? e : (1 / map.view.scale - 1 / from.scale) / wide;
       map.view.x = from.x + (to.x - from.x) * s;
       map.view.y = from.y + (to.y - from.y) * s;
+      gliding = t < 1 ? requestAnimationFrame(glide) : 0;
       looked();
-      if (t < 1) gliding = requestAnimationFrame(glide);
     };
     glide();
   };
   const [x0, y0, x1, y1] = net.lower48;
   const country: Box = [Math.max(x0, -2_400_000), Math.max(y0, 250_000), Math.min(x1, 2_300_000), Math.min(y1, 3_200_000)];
   const zoom = (by: number, sx = map.width / 2, sy = map.height / 2) => {
-    cancelAnimationFrame(gliding);
+    halt();
     const [mx, my] = map.toMap(sx, sy);
     map.view.scale = Math.min(1 / 4, Math.max(1 / 9000, map.view.scale * by));
     const [nx, ny] = map.toMap(sx, sy);
@@ -708,13 +807,17 @@ ${sourced(s)}${s.known < 2 ? `
     canvas.setPointerCapture(e.pointerId);
     touches.set(e.pointerId, local(e));
     if (touches.size === 1) moved = 0;
-    cancelAnimationFrame(gliding);
+    if (gliding) {
+      halt();
+      looked();
+    }
     tip.hidden = true;
   });
   const hover = (at: { x: number; y: number }) => {
-    const point = pointAt(at.x, at.y, 9), [plant, kept] = point < 0 ? standingAt(at.x, at.y, 2, 8) : [-1, -1], spot = Math.max(point, plant, kept), link = spot < 0 ? map.pick(at.x, at.y, 7, visible) : -1;
-    canvas.style.cursor = link < 0 && spot < 0 ? "" : "pointer";
-    tip.hidden = link < 0 && spot < 0;
+    const point = pointAt(at.x, at.y, 9), [plant, kept] = point < 0 ? standingAt(at.x, at.y, 2, 8) : [-1, -1], spot = Math.max(point, plant, kept), [link, off] = spot < 0 ? map.nearest(at.x, at.y, 7, there) : [-1, Infinity];
+    const { best, near } = spot < 0 ? fineAt(at.x, at.y, 7) : { best: undefined, near: Infinity };
+    canvas.style.cursor = link < 0 && spot < 0 && !best ? "" : "pointer";
+    tip.hidden = link < 0 && spot < 0 && !best;
     if (tip.hidden) return;
     tip.style.translate = `${Math.max(8, Math.min(at.x + 14, map.width - 260))}px ${Math.max(8, at.y - 58)}px`;
     if (point >= 0) {
@@ -729,6 +832,11 @@ ${sourced(s)}${s.known < 2 ? `
     if (kept >= 0) {
       const s = year!.stores[kept]!, net = month < 0 ? 0 : s.net[month]!;
       tip.innerHTML = `<b>${esc(s.name)}</b>${Math.abs(net) < 0.5 ? `Gas store · ${fmt(s.holds / 1000, 1)} billion ft³` : `${net > 0 ? "Gives" : "Takes in"} ${gasFlow(net * MMCFD)}`}`;
+      return;
+    }
+    if (best && near <= off) {
+      const t = listing(best);
+      tip.innerHTML = `<b>${esc(t.operator)}</b>${t.name}${t.size ? ` · ${t.size}` : ""}`;
       return;
     }
     const q = link < net.gas ? now.flow[link]! : 0;
@@ -808,6 +916,12 @@ ${sourced(s)}${s.known < 2 ? `
       const { x, y } = plants[plantOn]!;
       go([x - 1500, y - 1000, x + 1500, y + 1000]);
     } else if (what === "yard") void visit(plantOn);
+    else if (what === "texas") {
+      // Midland, in the middle of the country's busiest oil field.
+      const [x, y] = albers(-102.08, 31.9);
+      choose(-1, 0, 0);
+      go([x - 45_000, y - 45_000, x + 45_000, y + 45_000]);
+    }
     else if (!chosen) return;
     else if (what === "whole") whole(net.company[chosen.link]!);
     else if (what === "stand") void stand(chosen);
@@ -854,7 +968,7 @@ ${sourced(s)}${s.known < 2 ? `
       const l = b.dataset.layer as Layer;
       if (!shown.delete(l)) shown.add(l);
       b.setAttribute("aria-pressed", String(shown.has(l)));
-      if ((chosen && !visible(chosen.link)) || (pointOn >= 0 && !shown.has(canada[pointOn]!.layer))) choose(-1, 0, 0);
+      if ((chosen && !visible(chosen.link)) || (fineOn && !shows(fineOn.s.rows[fineOn.s.row[fineOn.line]!]!, shown)) || (pointOn >= 0 && !shown.has(canada[pointOn]!.layer))) choose(-1, 0, 0);
     } else {
       colour = b.dataset.colour as Colour;
       for (const o of $$(el, "[data-colour]")) o.setAttribute("aria-pressed", String(o === b));

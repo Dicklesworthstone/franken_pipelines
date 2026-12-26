@@ -54,6 +54,7 @@
 .nat-head { padding: 1rem 1rem 0.9rem; position: relative; z-index: 2; }
 .nat-head h1 { font-size: 1.5rem; line-height: 1.14; letter-spacing: -0.02em; font-weight: 650; text-wrap: balance; }
 .nat-head p { color: var(--soft); font-size: 0.875rem; line-height: 1.45; margin-top: 0.4rem; }
+.nat-head p .txt { font: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; text-decoration-line: underline; }
 .nat-find { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.8rem; padding: 0 0.7rem; height: 2.6rem; border: 1px solid var(--line-2); border-radius: 10px; background: rgb(4 11 13 / 0.7); }
 .nat-find:focus-within { border-color: var(--marker); }
 .nat-find .ico { width: 1.05rem; flex: none; color: var(--muted); }

@@ -1,0 +1,272 @@
+"""The close map of Texas and federal waters. With NATIONAL_SOURCES set, the shipped files are also held to the two lists they are from."""
+import glob
+import gzip
+import json
+import os
+import re
+import unittest
+from collections import defaultdict
+from functools import cache
+
+import numpy as np
+
+import finer
+from fit import unpack
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATA = f"{HERE}/../../data/national"
+SOURCES = os.environ.get("NATIONAL_SOURCES")
+
+
+@cache
+def about():
+    with open(f"{DATA}/finer/about.json") as f:
+        return json.load(f)
+
+
+@cache
+def shipped():
+    """Every square: {(x, y): (rows, arrays, corners in metres, where each line's corners end)}."""
+    out = {}
+    for x, y in about()["tiles"]:
+        head, a = unpack(f"{DATA}/finer/{x}.{y}.bin.gz")[:2]
+        out[x, y] = head["rows"], a, np.column_stack([a["x"], a["y"]]) * float(head["unit"]), np.cumsum(a["count"].astype(np.int64))
+    return out
+
+
+def lengths(points, ends):
+    """Miles of each line."""
+    steps = np.hypot(*np.diff(points, axis=0).T)
+    steps[ends[:-1] - 1] = 0
+    along = np.concatenate([[0], np.cumsum(steps)])
+    return (along[ends - 1] - along[np.concatenate([[0], ends[:-1]])]) / finer.MILE
+
+
+def texas(**more):
+    return {"OPERATOR": "PLAINS PIPELINE, L.P.", "SYSTEM_NAME": "CACTUS II PIPELINE", "COMMODITY": "CRUDE OIL", "SYSTEM_TYPE": "Crude Transmission", "STATUS": "In Service", "DIAMETER": 26, **more}
+
+
+def sea(**more):
+    return {"STATUS_CODE": "ACT", "PROD_CODE": "GAS", "PPL_SIZE_CODE": "12", "SDE_COMPANY_DESG": "HIGH ISLAND OFFSHORE SYSTEM LL", **more}
+
+
+class OneRecord(unittest.TestCase):
+    def test_a_line_keeps_what_the_state_says_of_it(self):
+        gas, crude = finer.PRODUCTS.index("gas"), finer.PRODUCTS.index("crude")
+        self.assertEqual(finer.texan(texas()), ("Plains Pipeline", "Cactus II", crude, finer.KINDS.index("transmission"), 26, 26))
+        self.assertEqual(finer.texan(texas(COMMODITY="NATURAL GAS", SYSTEM_TYPE="Gas Gathering", DIAMETER=4.5)), ("Plains Pipeline", "", gas, finer.KINDS.index("gathering"), 4.5, 4.5))
+        self.assertEqual(finer.PRODUCTS[finer.texan(texas(COMMODITY="CARBON DIOXIDE"))[2]], "carbon dioxide")
+
+    def test_a_line_keeps_what_the_federal_list_says_of_it(self):
+        self.assertEqual(finer.offshore(sea()), ("High Island Offshore System", "", finer.PRODUCTS.index("gas"), finer.KINDS.index("offshore"), 12.75, 12.75))
+        self.assertEqual(finer.offshore(sea(PPL_SIZE_CODE="06-010"))[4:], (6.63, 10.75))
+        self.assertEqual([finer.across(c) for c in ("06", "010", "08 5/8", "24", "4.5")], [6.63, 10.75, 8.62, 24, 4.5])
+
+    def test_what_is_out_of_use_or_isnt_a_pipeline_is_left_out(self):
+        self.assertEqual(finer.texan(texas(STATUS="Abandoned")), "not in service")
+        self.assertEqual(finer.texan(texas(COMMODITY="FULL WELL STREAM WATER")), "carries no oil or gas")
+        for status in ("ABN", "REM", "OUT", "PABN", "PROP", "CNCL"):
+            self.assertEqual(finer.offshore(sea(STATUS_CODE=status)), "not in service", status)
+        for code in ("CBLP", "CBLC", "UMB", "UMBH", "CSNG", "H2O", "CHEM", "AIR", "SERV", "TEST", None):
+            self.assertEqual(finer.offshore(sea(PROD_CODE=code)), "carries no oil or gas", code)
+
+    def test_a_system_is_named_only_if_it_is_a_known_pipeline(self):
+        for name in ("SAMSON LONE STAR LP ROLAND ANDERSON GAS*", "KUENEMANN", "D17-4-4", "", None):
+            self.assertEqual(finer.texan(texas(SYSTEM_NAME=name))[1], "", name)
+
+    def test_operators_are_called_what_people_call_them(self):
+        for listed, said in {
+            "ENTERPRISE PRODUCTS OPERATINGLLC": "Enterprise Products Operating",
+            "ENBRIDGE OFFSHORE (GAS GATHERI": "Enbridge Offshore (Gas Gathering)",
+            "DAUPHIN ISLAND GATHERING PARTN": "Dauphin Island Gathering Partners",
+            "BP EXPLORATION & PRODUCTION IN": "BP Exploration & Production",
+            "KINDER MORGAN CO2 COMPANY, L.P.": "Kinder Morgan CO2",
+            "LLOG EXPLORATION OFFSHORE LLC": "LLOG Exploration Offshore",
+            "BRAZOS MIDSTREAM OPRTNG III, LLC": "Brazos Midstream Operating III",
+            "ENBRIDGE OFFSHORE FACILITIES, ": "Enbridge Offshore Facilities",
+        }.items():
+            self.assertEqual(finer.called(listed), said)
+
+    def test_a_person_isnt_named_but_a_company_called_after_one_is(self):
+        for person in ("DOE, JANE Q.", "ROE, R.J.", "JANE Q. DOE", "J Q PUBLIC", "", None):
+            self.assertEqual(finer.called(person), "", person)
+        self.assertEqual(finer.called("DOE, JANE Q. COMPANY, L.P."), "Jane Q. Doe Co")
+        self.assertEqual(finer.called("DOE, JANE INC"), "Jane Doe Inc")
+        self.assertEqual(finer.called("DOE, JANE NATURAL GAS CORP"), "Jane Doe Natural Gas Corp")
+        # Without its last word this would read as a person's name.
+        self.assertEqual(finer.called("JANE Q. PUBLIC, LLC"), "Jane Q. Public LLC")
+        self.assertEqual(finer.called("J Q PUBLIC, INC."), "J Q Public Inc")
+
+
+class Joining(unittest.TestCase):
+    def line(self, *points):
+        return np.array(points, float)
+
+    def test_pieces_are_joined_end_to_end_and_never_through_a_junction(self):
+        a, b, c = self.line((0, 0), (10, 0)), self.line((20, 5), (10, 0)), self.line((20, 5), (30, 5))
+        whole, = finer.joined([a, b, c])
+        self.assertEqual(sorted(whole[:, 0].tolist()), [0, 10, 20, 30])
+        self.assertAlmostEqual(finer.miles(whole), sum(map(finer.miles, (a, b, c))))
+        self.assertEqual(len(finer.joined([a, b, self.line((10, 0), (10, 50))])), 3)
+
+    def test_a_line_listed_twice_is_drawn_once(self):
+        a = self.line((0, 0), (4000, 0))
+        self.assertEqual(len(finer.joined([a, a[::-1].copy()])), 1)
+
+
+class OnePipeDrawnTwice(unittest.TestCase):
+    """Acme's line on the national map is 40 km long, and what the state lists beside it differs from test to test."""
+
+    ours = np.array([[0, 0], [40_000, 0]], float)
+
+    def twins(self, listed, operator, company="Acme Pipeline"):
+        # A second company's line keeps the first from being the only one there is to match.
+        other = np.array([[0, 90_000], [40_000, 90_000]], float)
+        return finer.Twins([self.ours, other], [7, 8], [company, "Other Gas"], [True, True], [np.array(listed, float)], [operator])
+
+    def test_the_companys_own_line_beside_it_is_the_same_pipe(self):
+        t = self.twins([[0, 400], [40_000, 900]], "Acme Operating")
+        self.assertEqual((t.hidden, t.rest), ([7], []))
+        self.assertEqual([link for link, _ in t.parts(0)], [7])
+
+    def test_so_is_that_of_whoever_has_bought_it(self):
+        self.assertEqual(self.twins([[0, 400], [40_000, 900]], "Buyer Midstream").hidden, [7])
+
+    def test_one_that_is_far_off_or_runs_across_it_is_another(self):
+        for listed in ([[0, 3600], [40_000, 3600]], [[20_000, -20_000], [20_000, 20_000]]):
+            t = self.twins(listed, "Acme Operating")
+            self.assertEqual(t.hidden, [])
+            self.assertEqual([link for link, _ in t.parts(0)], [-1])
+
+    def test_a_strangers_line_that_runs_with_it_for_a_while_is_another(self):
+        t = self.twins([[0, 400], [6000, 400]], "Stranger Oil")
+        self.assertEqual(t.hidden, [])
+        self.assertEqual([link for link, _ in t.parts(0)], [-1])
+
+    def test_what_runs_on_past_the_list_is_carried_over(self):
+        listed = [[0, 400], [30_000, 400], [30_500, 9000]]
+        t = self.twins(listed, "Acme Operating")
+        self.assertEqual(t.hidden, [7])
+        (link, rest), = t.rest
+        self.assertEqual(link, 7)
+        self.assertLess(abs(rest[0][0] - 30_000), 2500)
+        self.assertEqual(rest[-1].tolist(), [40_000, 0])
+        (first, one), (second, two) = t.parts(0)
+        self.assertEqual((first, second), (7, -1))
+        self.assertLess(abs(one[-1][0] - 30_000), 600)
+        self.assertAlmostEqual(finer.miles(one) + finer.miles(two), finer.miles(np.array(listed, float)))
+
+    def test_a_short_gap_in_the_list_is_no_reason_to_draw_the_sketch(self):
+        t = finer.Twins([self.ours], [7], ["Acme Pipeline"], [True], [np.array(q, float) for q in ([[0, 400], [18_000, 400]], [[22_000, 400], [40_000, 400]])], ["Acme Operating"] * 2)
+        self.assertEqual((t.hidden, t.rest), ([7], []))
+
+    def test_names_are_alike_by_the_first_word_that_tells(self):
+        for a, b in (("Kinder Morgan Texas Pipeline Co", "Kinder Morgan Tejas Pipeline"), ("ONEOK", "ONEOK NGL Pipeline"), ("NuStar Energy", "NuStar Logistics"), ("Northern Natural Gas Co", "Northern Natural Gas Co."), ("Texas Eastern Transmission Co", "Texas Eastern Transmission")):
+            self.assertTrue(finer.alike(a, b), (a, b))
+        for a, b in (("Texas Eastern Transmission Co", "Texas Pipeline"), ("Gulf South Pipeline Co", "Gulf Energy Storage Services"), ("El Paso Natural Gas Co", "El Toro Resources"), ("Northern Natural Gas Co", "Northern Border Pipeline")):
+            self.assertFalse(finer.alike(a, b), (a, b))
+
+    def test_a_known_sale_counts_where_the_buyer_has_only_a_part(self):
+        listed = [np.array([[0, 400], [8000, 400]], float)]
+        for product, hidden in (("gas", [7]), ("crude", [])):
+            self.assertEqual(finer.Twins([self.ours], [7], ["El Paso Texas Pipeline Co"], [True], listed, ["Enterprise Products Operating"], product).hidden, hidden, product)
+
+
+class TheFiles(unittest.TestCase):
+    def test_every_square_holds_its_own_lines(self):
+        self.assertEqual(sorted(f"{x}.{y}.bin.gz" for x, y in about()["tiles"]), sorted(f for f in os.listdir(f"{DATA}/finer") if f.endswith(".gz")))
+        for (x, y), (rows, a, points, ends) in shipped().items():
+            self.assertEqual(ends[-1], len(points))
+            self.assertLess(a["row"].max(), len(rows))
+            self.assertTrue((a["count"] >= 2).all())
+            middles = (points[1:] + points[:-1])[np.setdiff1d(np.arange(len(points) - 1), ends[:-1] - 1)] / 2
+            # A straight piece is in the square that its middle is in, give or take the rounding of its ends.
+            self.assertTrue((np.abs(middles - (np.array([x, y]) + 0.5) * about()["side"]) <= about()["side"] / 2 + 2).all(), (x, y))
+
+    def test_the_miles_are_those_of_the_lists(self):
+        found = defaultdict(float)
+        for rows, a, points, ends in shipped().values():
+            np.add.at(by := np.zeros(len(rows)), a["row"], lengths(points, ends))
+            for row, v in zip(rows, by):
+                if finer.KINDS[row[3]] != "federal":
+                    found[row[3] == finer.KINDS.index("offshore"), finer.PRODUCTS[row[2]]] += v
+        for i, folder in enumerate(("texas-pipelines", "offshore-pipelines")):
+            for product, t in about()["sources"][folder]["products"].items():
+                listed = t["miles"] - t["repeated"]
+                self.assertLess(abs(found.pop((bool(i), product)) - listed), 0.005 * listed, (folder, product))
+        self.assertEqual(dict(found), {})
+
+    def test_no_line_has_a_telephone_number_a_code_or_a_person_for_a_name(self):
+        names = {row[0] for rows, *_ in shipped().values() for row in rows if finer.KINDS[row[3]] != "federal"}
+        self.assertGreater(len(names), 1000)
+        for name in names:
+            self.assertNotRegex(name, r"\d{3}\D?\d{4}|@|http")
+            # A person is listed surname first, with a comma. No company here is but those with a part or a place after theirs.
+            self.assertRegex(name.partition(",")[2], r"^$|Division|Inc\.-|Chemco")
+            if not finer.BUSINESS.search(name.upper()):
+                self.assertNotRegex(name, r"^[A-Z][a-z]*\.? [A-Z]\.? [A-Z][a-z]{2,}$")
+        self.assertLessEqual({row[1] for rows, *_ in shipped().values() for row in rows}, {"", *finer.SYSTEMS.values()})
+
+    def test_the_links_they_stand_in_for_are_the_national_maps(self):
+        head = unpack(f"{DATA}/lines.bin.gz")[0]
+        given = set()
+        for _, a, _, _ in shipped().values():
+            self.assertLessEqual(a["link"].max(), head["links"])
+            given.update(a["hidden"].tolist())
+        self.assertLess(max(given), head["links"])
+        self.assertGreater(len(given), 1000)
+
+
+@unittest.skipUnless(SOURCES, "needs NATIONAL_SOURCES")
+class AgainstTheLists(unittest.TestCase):
+    def test_nothing_in_use_is_missing_and_no_line_is_more_than_four_metres_off(self):
+        """Corners taken from all over both lists, each held to a line of its own operator, product, kind and size."""
+        rng, spots = np.random.default_rng(1063), []
+        for page in sorted(glob.glob(f"{SOURCES}/texas-pipelines/*.json.gz"))[7::60] + sorted(glob.glob(f"{SOURCES}/offshore-pipelines/*.json.gz"))[2::9]:
+            with gzip.open(page) as f:
+                features = json.load(f)["features"]
+            reads, before = finer.texan if "texas" in page else finer.offshore, len(spots)
+            for i in rng.permutation(len(features)):
+                said, paths = reads(features[i]["attributes"]), (features[i].get("geometry") or {}).get("paths") or []
+                if isinstance(said, tuple) and paths and len(spots) < before + 60:
+                    corner = paths[0][rng.integers(len(paths[0]))]
+                    spots.append((said, finer.albers(np.array(corner[:1]), np.array(corner[1:2]))[0]))
+        self.assertGreater(len(spots), 500)
+        off = []
+        for said, spot in spots:
+            best, (x, y) = np.inf, np.floor(spot / finer.SIDE).astype(int).tolist()
+            # A straight piece is kept in the square that its middle is in, which may be the next one to its corner's.
+            for square in ((x + i, y + j) for i in (-1, 0, 1) for j in (-1, 0, 1)):
+                if square not in shipped():
+                    continue
+                rows, a, points, ends = shipped()[square]
+                mine = np.isin(np.repeat(a["row"], a["count"]), [i for i, r in enumerate(rows) if tuple(r) == said])
+                mine[ends - 1] = False
+                s = np.flatnonzero(mine)
+                if len(s):
+                    p, d = points[s], points[s + 1] - points[s]
+                    t = np.clip(((spot - p) * d).sum(1) / np.maximum((d * d).sum(1), 1e-9), 0, 1)
+                    best = min(best, float(np.hypot(*(p + t[:, None] * d - spot).T).min()))
+            off.append(best)
+        worst = int(np.argmax(off))
+        self.assertLess(off[worst], 4, spots[worst])
+
+    def test_the_totals_are_those_of_the_lists(self):
+        """Miles by product read straight from every page, and compared with what the build says it found."""
+        pages = sorted(glob.glob(f"{SOURCES}/offshore-pipelines/*.json.gz"))
+        miles, listed = defaultdict(float), 0
+        for page in pages:
+            with gzip.open(page) as f:
+                for q in json.load(f)["features"]:
+                    listed += 1
+                    if q["attributes"]["STATUS_CODE"] == "ACT" and q["attributes"]["PROD_CODE"] in finer.PRODUCED:
+                        for path in (q.get("geometry") or {}).get("paths") or []:
+                            p = np.array(path)[:, :2]
+                            miles[finer.PRODUCED[q["attributes"]["PROD_CODE"]]] += finer.miles(finer.albers(p[:, 0], p[:, 1]))
+        self.assertGreater(listed, 17_000)
+        for product, t in about()["sources"]["offshore-pipelines"]["products"].items():
+            self.assertAlmostEqual(miles[product], t["miles"], delta=0.1)
+
+
+if __name__ == "__main__":
+    unittest.main()

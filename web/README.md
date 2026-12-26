@@ -45,7 +45,7 @@ FERC filings are public records. Values are as filed. Each pipeline carries the 
 | Path | What it does |
 |---|---|
 | `scripts/national/` | Builds the map's files in Python with numpy and scipy. `network.py` joins the lines, `facts.py` reads the public sources, `model.py` sizes the pipes from what each operator reports in each state and balances the flows, `check.py` scores the flows against EIA, `fit.py` fits them to EIA's border reports |
-| `data/national/` | What the page downloads: `lines.bin.gz`, `flow.bin.gz`, `months.bin.gz` (each month's gas at every place, and the underground stores of the United States), `facts.json`, `states.json`, `canada.json`, the flows Canada's pipelines report, and `sites.json.gz`, the plants |
+| `data/national/` | What the page downloads: `lines.bin.gz`, `flow.bin.gz`, `months.bin.gz` (each month's gas at every place, and the underground stores of the United States), `facts.json`, `states.json`, `canada.json`, the flows Canada's pipelines report, and `sites.json.gz`, the plants. `finer/` has every pipeline in Texas and under federal waters, in squares 100 km wide that are fetched as they come into view |
 | `data/openstreetmap/` | Lines in Canada and Mexico, and `tanks.bin.gz`, the storage tanks beside the plants. Both are under the Open Database License, so keep them in files of their own |
 | `data/overhead/` | The ground round each plant abroad that has a 3D view, from space: ESA WorldCover's picture of 2021, under CC BY 4.0 (`credit.json`) |
 | `flow/` | The network solver, in Rust. FrankenSim's sparse factorization finds the starting flows and the order that `net.rs` eliminates each time step in. `bun run wasm flow` builds it |
@@ -58,6 +58,7 @@ python3 -B scripts/national/abroad.py TWIN SOURCES           # rebuild data/open
 python3 -B scripts/national/canada.py TWIN                   # rebuild data/national/canada.json
 python3 -B scripts/national/sites.py TWIN SOURCES            # rebuild data/national/sites.json.gz, the plants on the map
 python3 -B scripts/national/tanks.py SOURCES                 # then rebuild data/openstreetmap/tanks.bin.gz, which counts tanks by plant
+python3 -B scripts/national/finer.py SOURCES                 # rebuild data/national/finer, the lines of Texas and federal waters, after build.py. Several minutes
 python3 -B scripts/national/overhead.py                      # then cut the ground for any plant abroad that has none, needs Pillow
 python3 -B scripts/national/photos.py SOURCES                # which photographs the USGS has, if its coverage changes: data/national/photos.json
 python3 -B scripts/national/check.py TWIN SOURCES 2025 2024  # score the flows
@@ -71,6 +72,8 @@ bun scripts/national/alliance.ts TWIN/study/Gas.sqlite       # score the solver 
 EIA's state-to-state flows never size a pipe or place any gas: `check.py` scores the plain model on them, so keep them out of `gasnet.py`. Only `fit.py` uses them. It gives each run over a state border a drive toward the reported flow, and scores the result on borders whose reports it kept from the fit. The page shows those scores and predictions, never the fitted ones as if they were blind. Links the map doesn't draw are supposed by `ties.py` and never shown as pipe. The page tags pipe sizes Estimated and flows Simulated.
 
 The plants come from public lists that also have street addresses and telephone numbers. `sites.py` never reads those, and tests look for them in what it writes. Canada's and Mexico's are from the list the three governments keep together (NACEI), last issued in 2017, and `OPENED` in `sites.py` has the large ones opened since. That list puts six power plants miles from where they are, so `ASTRAY` leaves them out. Canada's gas stores come from it too. Nobody publishes what one of those takes in and gives back each month, so they have a colour of their own and stay as they are when a month is picked. PHMSA gives an LNG plant's ZIP code and no position, so most stand at the middle of their ZIP code and their panels say so. `src/national/sites.ts` has the kinds, when each shows and what its panel says, and `signs.ts` draws their marks.
+
+The close map's lines are the ones Texas's Railroad Commission and BSEE list as in use, on the routes their operators filed. `finer.py` fetches both lists if `SOURCES` hasn't got them. It never asks for the contacts' telephone numbers, leaves out the names of operators who are private people, and names a system only if it is in `SYSTEMS`, since the rest are often called after leases, and leases after people. EIA's drawing of the same pipe gives way to the filed one when the map is close. `Twins` decides which are the same by who runs a line and how near and how far the two run together.
 
 The storage tanks stand where OpenStreetMap's volunteers drew them and as wide as they drew them. Few say how high a tank is, so `tall` in `src/national/tanks.ts` works out the rest from the width, and the 3D view says so. `farm.ts` draws them. Each is counted with the nearest plant within a mile, so run `tanks.py` again after `sites.py`.
 

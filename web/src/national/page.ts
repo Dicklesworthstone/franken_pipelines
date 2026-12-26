@@ -12,6 +12,10 @@ export const facts: Facts = JSON.parse(readFileSync(join(import.meta.dir, "../..
 const canada: Canada = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/canada.json"), "utf8"));
 export const plants: SitesFile = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data/national/sites.json.gz")))));
 const stores: number = unpack(Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data/national/months.bin.gz")))).head.stores.length;
+/** What the close map holds of the pipelines in Texas and under federal waters. */
+export const finer: { side: number; tiles: [number, number][]; sources: Record<"texas-pipelines" | "offshore-pipelines", { products: Record<string, { miles: number; repeated: number; ours: number }> }> } = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/finer/about.json"), "utf8"));
+/** Miles of them, each pipe once. */
+export const closer = grouped(Math.round(Object.values(finer.sources).flatMap((s) => Object.values(s.products)).reduce((n, p) => n + p.miles - p.repeated, 0)));
 const net = lines(unpack(Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data/national/lines.bin.gz")))));
 const oil = moving(net, facts);
 /** Miles an hour for the average barrel. */
@@ -52,6 +56,8 @@ const table = borders
 
 const SOURCES: [name: string, what: string, url: string][] = [
   ["EIA pipeline maps", "The routes and owners of every line drawn", "https://www.eia.gov/maps/layer_info-m.php"],
+  ["Railroad Commission of Texas pipeline data", "Every pipeline the state lists in service, with its operator, its size and the route on file, December 2026", "https://www.rrc.texas.gov/resource-center/research/data-sets-available-for-download/"],
+  ["BOEM and BSEE pipeline data", "Every oil and gas line in use under federal waters, December 2026", "https://www.data.boem.gov/Main/Mapping.aspx"],
   ["EIA natural gas data", `Production, use, storage and border trade by month, and state-to-state flow, ${facts.year}`, "https://www.eia.gov/naturalgas/data.php"],
   ["EIA gas reserves", `How the gas of Texas, New Mexico, Louisiana and California is split between producing districts, ${facts.districts.TX!.year}`, "https://www.eia.gov/naturalgas/crudeoilreserves/"],
   ["Railroad Commission of Texas", "The counties in each of the state’s oil and gas districts", "https://rrc.texas.gov/about-us/locations/oil-gas-counties-districts"],
@@ -87,7 +93,7 @@ export const page = () => `<section class="nat" data-national aria-label="Nation
 <div class="nat-top">
   <div class="nat-card nat-head">
     <h1>${title("The country’s pipelines, *running*.")}</h1>
-    <p>${miles} miles from the federal map. The gas is solved on your device.</p>
+    <p>${miles} miles from the federal map, its gas solved on your device. <button type="button" class="txt" data-do="texas" title="Every working pipeline the state has on file">Go close in Texas</button></p>
     <label class="nat-find">${icon("search")}<span class="sr">Find a company, plant or state</span><input type="search" placeholder="Find a company, plant or state" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="nat-found" aria-autocomplete="list"></label>
     <ul id="nat-found" role="listbox" aria-label="Matches" hidden></ul>
   </div>
@@ -125,7 +131,7 @@ ${eyebrow("How it works")}
 <div><h3>The oil</h3><p>${copy(`Oil and fuel travel at a slow walk. The average barrel makes ${walk.toFixed(1)} mph, so 100 miles takes it ${Math.round(100 / walk)} hours. Each company’s speed comes from the barrel-miles it reported and what its pipes hold, and on the Trans-Alaska line it lands within 1% of the operator’s own figures. Of the ${oil.reports} volumes, ${older} come from an earlier report. Those lines have been sold since, or the latest report gives a speed no working pipe could have, or under a third of the usual volume.${unfit} What friction takes on the way is the solver’s work too.`)}</p></div>
 <div><h3>The plants</h3><p>${copy(`Pipelines run between things, and the map has ${grouped(every)} of them: plants that clean raw gas, compressors and pumps along the way, tank farms, refineries, power plants, and terminals that chill gas into a liquid for ships. The biggest show from far off, and the rest come up as you move in. Press a button to bring up a whole kind at once. Then pick a plant and see it from the air, or stand among its tanks in 3D: tens of thousands of them are where they really are, and as wide as they really are.`)}</p></div>
 <div><h3>A slammed valve</h3><p>${copy("Pick an oil line and slam a valve shut on it. The oil stops, its pressure jumps, and the jump runs off along the pipe at the speed of sound, more than 1,600 miles an hour. It splits where lines join, turns back at the tanks where they end, and fades as it spends itself on the oil still moving ahead. At the valve the pressure keeps climbing for minutes, because the oil still on its way packs the line. Past the valve the pressure drops just as far, because the oil there runs on. The solver follows it all in steps of a tenth of a second. It has only the pipe in its way: no pumps, and none of the relief valves that catch such a jump on a real line. Its oil also never breaks. In a real line with less pressure to lose than the drop, the oil would boil and pull apart there.")}</p></div>
-<div><h3>The routes</h3><p>${copy("EIA’s routes are drawn for maps, so a line can sit some way from the pipe itself. To dig, call [811](https://call811.com) first.")}</p></div>
+<div><h3>The routes</h3><p>${copy(`EIA’s routes are drawn for maps, so a line can sit some way from the pipe itself. Come close in Texas or the Gulf and the map changes to the routes that operators file with the state and with the federal offshore bureaus. That is ${closer} miles, from the trunk lines down to the small pipes that gather oil and gas from the wells, each with its operator and its real size. Where EIA has the same pipe, the gas you see running along it is the solver’s. To dig, call [811](https://call811.com) first.`)}</p></div>
 </div>
 <h3>Sources</h3>
 <ul class="nat-sources">${SOURCES.map(([name, what, url]) => `<li><a class="txt" href="${url}">${name}</a><span>${what}</span></li>`).join("")}</ul>

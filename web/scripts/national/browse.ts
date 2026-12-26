@@ -27,6 +27,8 @@ const KINDS: [name: string, type: BrowserType, launch: Parameters<BrowserType["l
   ["safari", webkit, {}],
   ["firefox", firefox, { firefoxUserPrefs: { "webgl.force-enabled": true } }],
 ];
+/** Where a gathering line is, and a gas trunk line that both EIA and the state have. */
+const GATHERS = "-102.0676,31.8974,15", TRUNK = "-102.0890,31.1505,15";
 const SIZES: [name: string, width: number, height: number][] = [["desk", 1440, 900], ["phone", 390, 844]];
 
 /** Waits until everything the page asked for has come. Playwright's own "networkidle" is met once a page and stays met. */
@@ -84,6 +86,12 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
   try {
     const drawn = await stripes(page);
     await page.route(SHARPER, (route) => route.fulfill(drawn));
+    // The squares of the close map that the page has asked for.
+    const squares: string[] = [];
+    page.on("request", (r) => {
+      const square = /\/finer\/(-?\d+\.-?\d+)\.bin\.gz/.exec(r.url());
+      if (square) squares.push(square[1]!);
+    });
     await page.goto(`${server.url.href}map/`);
     await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
     const solved = await page.locator("[data-national]").getAttribute("data-solved");
@@ -118,6 +126,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
       await page.waitForTimeout(1500);
       return (await text("side")).replace(/\s+/g, " ");
     };
+    need(`over the whole country the page fetched ${squares.length} squares of the close map`, squares.length === 0);
     const abroad = [await choose("empress", /Gas processing plant.*Medicine Hat/), await choose("lng canada", /LNG export terminal/), await choose("tula", /Oil refinery/)];
     need(`plants in Mexico and Canada read ${abroad.join(" / ")}`, /Medicine Hat, Alberta, Canada, run by Plains Midstream Canada\. Can handle [\d.]+ billion/.test(abroad[0]!) && /Kitimat, British Columbia, Canada, .* 1\.84 billion ft³ a day .* Wikipedia, 2026\./.test(abroad[1]!) && /Tula de Allende, Hidalgo, Mexico, run by Pemex\. Can take in 315,000 barrels a day .* NACEI .*, 2017\./.test(abroad[2]!));
     const kept = [await choose("aeco suffield", /Underground gas store/), await choose("leidy gas store", /Underground gas store, Pennsylvania/)];
@@ -132,11 +141,51 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await shot("1-tula");
     await page.keyboard.press("Escape");
     await page.waitForSelector(".nat-stand", { state: "detached" });
+    squares.length = 0;
     const sabine = await choose("sabine pass lng", /LNG terminal/);
     need(`Sabine Pass reads ${sabine}`, /LNG terminal Sabine Pass LNG Terminal .* In Louisiana, run by .* Can turn gas to liquid 5\.1 billion ft³ a day .* PHMSA LNG annual reports, 2025\./.test(sabine));
     await page.click('[data-do="closer"]');
     await page.waitForTimeout(3000);
     await shot("1-plant");
+    // Every line in Texas. The way here from Tula crosses the whole state, and only the squares at its end are fetched.
+    need(`at Sabine Pass the page fetched ${squares.length} squares of the close map`, squares.length > 0 && squares.length <= 4 && new Set(squares).size === squares.length);
+    await page.click('[data-slot="side"] [data-do="close"]');
+    squares.length = 0;
+    const near = (at: string) => async () => {
+      await page.goto(`${server.url.href}map/#at=${at}`);
+      await page.reload();
+      await page.waitForSelector("[data-national][data-solved][data-near]", { timeout: 60_000 });
+      await come();
+      await page.waitForTimeout(600);
+    };
+    await near("-102.08,31.9,60")();
+    const lines = Number(await page.locator("[data-national]").getAttribute("data-near"));
+    need(`round Midland the map has ${lines} lines in ${squares.length} squares`, lines > 5000 && squares.length <= (phone ? 4 : 6));
+    await shot("1-midland");
+    const enter = async () => {
+      await page.locator(".nat-map").focus();
+      await page.keyboard.press("Enter");
+      return (await page.locator('[data-slot="side"]').isHidden()) ? "nothing" : (await text("side")).replace(/\s+/g, " ");
+    };
+    await near(GATHERS)();
+    const gathers = await enter();
+    need(`a gathering line near Midland reads ${gathers.slice(0, 260)}`, /Gathering line .+ from the wells to a plant, to tanks or to a larger line\. Pipe [\d.]+ inches across Listed Listed by the Railroad Commission of Texas, December 2026\./i.test(gathers));
+    await shot("1-gathering");
+    // With its product off it is gone, and so is its panel.
+    const product = await page.evaluate(() => document.querySelector(".nat-side .nat-kind")!.textContent!.split(" · ")[0]!.trim()), toggle = page.locator(".nat-layer[data-layer]", { hasText: product });
+    await toggle.click();
+    need(`with ${product} off, the panel of a line of it stays`, await page.locator('[data-slot="side"]').isHidden());
+    const other = await enter();
+    need(`with ${product} off, the cross still finds ${other.slice(0, 80)}`, !other.startsWith(`× ${product}`));
+    if (!(await page.locator('[data-slot="side"]').isHidden())) await page.click('[data-slot="side"] [data-do="close"]');
+    await toggle.click();
+    // A trunk line that EIA has too: who runs it today and its real size, with the solver's gas and the way in beside it.
+    await near(TRUNK)();
+    const trunk = await enter();
+    need(`a trunk line on both maps reads ${trunk.slice(0, 400)}`, /Natural gas .+ Gas moving [\d.,]+ (m|b)illion ft³ a day Simulated .*Pipe [\d.]+ inches across Listed .*Listed by the Railroad Commission of Texas, December 2026\./i.test(trunk) && !/Gas speed|Estimated/.test(trunk));
+    need("a trunk line on both maps has no way to stand beside it", (await page.locator('[data-slot="side"] [data-do="stand"]').count()) === 1);
+    await shot("1-trunk");
+    await page.click('[data-slot="side"] [data-do="close"]');
     // With the terminal in the middle of the screen, a click finds it there, or a finger on a phone, and so does the keyboard.
     await come();
     await page.goto(`${server.url.href}map/#at=-93.870,29.748,40`);
