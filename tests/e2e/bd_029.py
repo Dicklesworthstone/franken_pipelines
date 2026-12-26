@@ -250,8 +250,10 @@ def validate_run(path, summary, run_id, runs, config):
     require(parent == dict(base, matrix_digest=matrix_digest, **{
         key: log["trace_digest"] for key, log in logs.items()
     }) and int(rows[1]["vt_ns"]) == total_vt == int(rows[-1]["vt_ns"]), "matrix identity")
+    # The probe's matrix row also states all_boundaries_ge_1000 (main.rs); the driver holds it to its own recount.
+    require(min(hits.values()) >= 1000, "boundary hits below 1000")
     counts = dict(seed_count=1000, total_cases=20000, exact_replays=20000, passed_cases=20000,
-                  failed_cases=0, recipe_count=20)
+                  failed_cases=0, recipe_count=20, all_boundaries_ge_1000=True)
     require(value(rows[1]["expected"]) == counts and value(rows[1]["observed"])
             == dict(counts, **{"hits_" + k: v for k, v in hits.items()}), "matrix coverage")
     authority = bytearray(b"fpline.lab.e2e_trace.v1\0" + raw(matrix_digest))
