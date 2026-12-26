@@ -184,7 +184,8 @@ def reduced(n, stations):
     for i in moving:
         beside[n.a[i]].append(i)
         beside[n.b[i]].append(i)
-    fixed = {g for g, mine in beside.items() if len(mine) != 2 or n.put[g] != 0 or g in stations or mine[0] == mine[1]}
+    used = np.any([n.put, *n.months], axis=0)
+    fixed = {g for g, mine in beside.items() if len(mine) != 2 or used[g] or g in stations or mine[0] == mine[1]}
     while True:
         runs, run, sign, before, halfway = walked(n, moving, beside, fixed)
         if not halfway:
@@ -193,6 +194,41 @@ def reduced(n, stations):
     places = sorted(fixed)
     number = {g: k for k, g in enumerate(places)}
     return places, [(number[s], number[t], *rest) for s, t, *rest in runs], run, sign, before
+
+
+def calendar(n, places, path):
+    """Each month's gas at every place of the short network, and the country's stores: what each holds, what it gives or takes
+    each month, and how full its state's stores are when the month ends. Volumes are in million cubic feet, a day's or in all."""
+    states = sorted(n.account)
+    by = [{s: n.year.account(s, m) for s in states} for m in range(1, 13)]
+    total = {way: Counter() for way in ("gave", "took")}
+    for f in n.stores:
+        for way in total:
+            total[way][f["state"]] += f[way]
+    stores = []
+    for f in n.stores:
+        s = f["state"]
+        if s not in n.account or not (f["holds"] or f["gave"] or f["took"]):
+            continue
+        x, y = albers(*f["at"])
+        part = {way: f[way] / total[way][s] if total[way][s] else 0 for way in total}
+        entry = {"name": spoken(f["name"], short=True) if len(f["name"]) > 3 else f["name"], "company": spoken(f["operator"], short=True), "state": s, "x": round(x / UNIT), "y": round(y / UNIT), "holds": round(f["holds"]), "rock": f["rock"], "net": [round((a[s]["gave"] * part["gave"] - a[s]["took"] * part["took"]) / d, 2) for a, d in zip(by, facts.DAYS)]}
+        for name in ("feet", "since"):
+            if f[name]:
+                entry[name] = f[name]
+        stores.append(entry)
+    kinds = {"made": "production", "used": "consumption", "power": "power", "gave": "gave", "took": "took"}
+    nation = [{k: round(sum(a[s][name] for s in states) / d) for k, name in kinds.items()} for a, d in zip(by, facts.DAYS)]
+    holds = Counter()
+    for f in n.stores:
+        holds[f["state"]] += f["holds"]
+    full = {s: [round(v) for m in range(1, 13) if (v := n.year.stored(s, m)) is not None] for s in states if holds[s]}
+    # A place's twelve figures go side by side, and each keeps 16 of its 24 bits: that packs to a fifth, and a month still
+    # balances far closer than the browser's solver asks.
+    put = np.array(n.months, "<f4")[:, places].T.ravel()
+    p = Packer()
+    p.add("put", "f", ((put.view("<u4") + np.uint32(0x80)) & np.uint32(0xFFFFFF00)).view("<f4"))
+    return p.write(path, {"year": facts.YEAR, "places": len(places), "days": facts.DAYS, "stores": stores, "nation": nation, "holds": {s: round(v) for s, v in holds.items() if s in n.account}, "stored": {s: v for s, v in full.items() if len(v) == 12}})
 
 
 def walked(n, moving, beside, fixed):
@@ -355,6 +391,8 @@ def main(twin, sources, out):
     p.add("before", "f", before)
     flow_bytes = p.write(f"{out}/flow.bin.gz", {"places": len(places), "runs": len(runs), "links": gas_links, "unit": UNIT, "year": facts.YEAR, "zrt": model.ZRT, "rho": model.RHO, "rough": model.ROUGH})
 
+    month_bytes = calendar(n, places, f"{out}/months.bin.gz")
+
     p = Packer()
     for name in ("a", "b"):
         p.add(name, "I", columns[name], 1)
@@ -392,6 +430,10 @@ def main(twin, sources, out):
             "least_error": round(check.least(got, truth), 4),
             "simple_rule_error": round(check.error(check.shared(balance, room), truth), 4),
             "imbalance": n.solved["imbalance"],
+            # For the year and for each month: gas in less gas out as EIA reports them, as a share of all that is used. The use
+            # of homes, shops and factories is then scaled to close it.
+            "year_off_by": round(float(n.notes["off by"]), 4),
+            "months_off_by": [round(v, 4) for v in n.notes["months off by"]],
             "joined": n.report["joins"],
             "joined_by_chance": n.report["by_chance"],
             # For each product: [metres, joins found out to there past the last band, the same by chance].
@@ -403,7 +445,7 @@ def main(twin, sources, out):
     }
     with open(f"{out}/facts.json", "w") as f:
         json.dump(body, f, separators=(",", ":"), ensure_ascii=False)
-    print(json.dumps({"lines.bin.gz": line_bytes, "flow.bin.gz": flow_bytes, "links": len(columns["a"]), "points": len(inner), "places": len(places), "runs": len(runs), "companies": len(company), "totals": body["totals"], "checks": body["checks"]}, indent=1, default=str))
+    print(json.dumps({"lines.bin.gz": line_bytes, "flow.bin.gz": flow_bytes, "months.bin.gz": month_bytes, "links": len(columns["a"]), "points": len(inner), "places": len(places), "runs": len(runs), "companies": len(company), "totals": body["totals"], "checks": body["checks"]}, indent=1, default=str))
 
 
 if __name__ == "__main__":

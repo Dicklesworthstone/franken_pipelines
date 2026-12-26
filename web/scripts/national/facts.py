@@ -44,6 +44,7 @@ PLACES = {
     "Cove Point": (-76.41, 38.39), "Elba Island": (-80.99, 32.08), "Fort Lauderdale": (-80.12, 26.09),
     "Otay Mesa": (-116.94, 32.55), "Marysville": (-82.47, 42.91), "Port of Del Bonita": (-112.79, 49.0), "Port Huron": (-82.42, 42.98),
 }
+DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 SMALL = 100  # a point with no position here may carry up to this much, in million cubic feet: truck and barge loads
 
 
@@ -290,16 +291,49 @@ class Terrain:
         return total
 
 
+def stores(twin):
+    """The country's underground gas stores as PHMSA has them: where each lies, what it holds, and what it gave back and took in
+    over the year, in million cubic feet. A field may be several reservoirs, each reported on its own."""
+    archive = f"{twin}/sources/phmsagas_underground_natural_gas_storage_2017_present.zip"
+    deep = defaultdict(list)
+    for r in table(archive, f"UNGS AR {YEAR} Part C.csv"):
+        deep[r["REPORT_NUMBER"], r["PARTB_UNGS_FACILITY_NAME"]].append(r)
+    out = []
+    for r in table(archive, f"UNGS AR {YEAR} Part B.csv"):
+        rock = deep[r["REPORT_NUMBER"], r["PARTB_UNGS_FACILITY_NAME"]]
+        feet = [number(c[k]) for c in rock for k in ("PARTC_RESERVOIR_MIN_DEPTH_FT", "PARTC_RESERVOIR_MAX_DEPTH_FT") if number(c[k]) > 0]
+        since = [int(number(c["PARTC_IN_SERVICE_YEAR"])) for c in rock if number(c["PARTC_IN_SERVICE_YEAR"]) > 1900]
+        out.append({
+            "name": r["PARTB_UNGS_FACILITY_NAME"].strip(),
+            "operator": r["OPERATOR_NAME"].strip(),
+            "key": key(r["OPERATOR_NAME"]),
+            "state": r["PARTB_LOCATION_STATE_ABBR"],
+            "at": (number(r["PARTB_LOCATION_LONGITUDE"]), number(r["PARTB_LOCATION_LATITUDE"])),
+            "holds": 1000 * number(r["PARTB_WORKING_GAS_CAPACITY_BCF"]),
+            "gave": 1000 * number(r["PARTB_VOL_WTHDRWN_AT_FCLTY_BCF"]),
+            "took": 1000 * number(r["PARTB_VOL_INJCTD_AT_FCLTY_BCF"]),
+            "rock": sorted({c["PARTC_RESERVOIR_TYPE"].strip() for c in rock if c["PARTC_RESERVOIR_TYPE"].strip()}),
+            "feet": (min(feet), max(feet)) if feet else None,
+            "since": min(since, default=None),
+        })
+    return out
+
+
 class GasYear:
-    """The year's gas account for each state, and what crossed the border at each point, in million cubic feet (EIA)."""
+    """The year's gas account for each state, and what crossed the border at each point, in million cubic feet (EIA). Every
+    figure can be had for a month of it, numbered from 1, in place of the year."""
 
     def __init__(self, twin):
-        self.series = {}
+        self.series, self.months = {}, {}
         with zipfile.ZipFile(f"{twin}/baseline/research-twin/sources/NG.zip") as z, z.open("NG.txt") as f:
             for line in f:
                 s = json.loads(line)
-                if s.get("f") == "A" and s.get("units") == "Million Cubic Feet":
+                if s.get("units") != "Million Cubic Feet":
+                    continue
+                if s.get("f") == "A":
                     self.series[s["series_id"]] = s
+                elif s.get("f") == "M":
+                    self.months[s["series_id"]] = {int(d[4:]): float(v) for d, v in s["data"] if d.startswith(str(YEAR)) and v is not None}
         self.states = sorted({m[1] for i in self.series if (m := re.fullmatch(r"NG\.NA1490_S(\w\w)_2\.A", i))})
 
     def value(self, series, missing=0.0):
@@ -307,25 +341,61 @@ class GasYear:
         v = next((v for y, v in s["data"] if y == str(YEAR)), None) if s else None
         return missing if v is None else float(v)
 
-    def account(self, state):
+    def of(self, series, month=None):
+        """A yearly series, or a month of it. Months EIA leaves out share what the others leave of the year, by their days."""
+        year = self.value(series)
+        if month is None:
+            return year
+        given = self.months.get(series[:-1] + "M", {})
+        if month in given:
+            return given[month]
+        days = sum(d for m, d in enumerate(DAYS, 1) if m not in given)
+        return max(year - sum(given.values()), 0) * DAYS[month - 1] / days
+
+    def account(self, state, month=None):
+        if month is not None:
+            return self.monthly(state, month)
         return {
             "production": self.value(f"NG.NA1160_S{state}_2.A"),
             "consumption": self.value(f"NG.NA1490_S{state}_2.A"),
             "power": self.value(f"NG.N3045{state}2.A"),
             "from_storage": self.value(f"NG.N5070{state}2.A"),
+            "gave": self.value(f"NG.N5060{state}2.A"),
+            "took": self.value(f"NG.N5050{state}2.A"),
             "from_states": self.value(f"NG.NA1260_S{state}_2.A"),
             "from_abroad": self.value(f"NG.NA1290_S{state}_2.A"),
         }
+
+    def monthly(self, state, month):
+        """A month's account. EIA gives what homes, shops, factories and power plants used by month, and the rest, burned at
+        wells, plants and compressors, only by year. That is taken to follow the state's production, or the days where it has none."""
+        got = lambda name, when: self.of(name.format(state), when)
+        used = lambda when: sum(got(s, when) for s in ("NG.N3010{}2.A", "NG.N3020{}2.A", "NG.N3035{}2.A", "NG.N3045{}2.A"))
+        made, year = got("NG.NA1160_S{}_2.A", month), got("NG.NA1160_S{}_2.A", None)
+        fuel = max(got("NG.NA1490_S{}_2.A", None) - used(None), 0)
+        gave, took = got("NG.N5060{}2.A", month), got("NG.N5050{}2.A", month)
+        return {
+            "production": made,
+            "consumption": used(month) + fuel * (made / year if year else DAYS[month - 1] / sum(DAYS)),
+            "power": got("NG.N3045{}2.A", month),
+            "from_storage": gave - took,
+            "gave": gave,
+            "took": took,
+        }
+
+    def stored(self, state, month):
+        """Gas in the state's stores that can be drawn, at the end of a month."""
+        return self.months.get(f"NG.N5020{state}2.M", {}).get(month)
 
     def pipeline_fuel(self):
         """Gas burned to move gas through pipelines and local mains, for the whole country."""
         return self.value("NG.N9170US2.A")
 
-    def offshore(self):
+    def offshore(self, month=None):
         """Gas brought ashore from federal waters of the Gulf."""
-        return self.value("NG.N9050FX2.A")
+        return self.of("NG.N9050FX2.A", month)
 
-    def points(self):
+    def points(self, month=None):
         """Border and export points: {(name, state, kind): volume}, kind being pipe-in, pipe-out or ship-out. Where EIA gives
         a terminal's shipments only by country, the countries are added up."""
         out, by_country = Counter(), Counter()
@@ -340,11 +410,11 @@ class GasYear:
             elif re.fullmatch(r"Liquefied Natural Gas Exports( to All Countries)?", what, re.I):
                 kind = "ship-out"
             elif re.fullmatch(r"(Liquefied Natural Gas )?Exports to [\w .]+?( Liquefied Natural Gas)?", what, re.I) and "Liquefied" in what:
-                by_country[town, state, "ship-out"] += self.value(i)
+                by_country[town, state, "ship-out"] += self.of(i, month)
                 continue
             else:
                 continue
-            if v := self.value(i):
+            if v := self.of(i, month):
                 out[town, state, kind] = max(out[town, state, kind], v)
         return {**{k: v for k, v in by_country.items() if v and k not in out}, **out}
 

@@ -9,6 +9,7 @@ import struct
 import tempfile
 import types
 import unittest
+import zipfile
 from collections import Counter
 from unittest.mock import patch
 
@@ -187,6 +188,10 @@ class Names(unittest.TestCase):
     def test_spellings_of_one_company_agree(self):
         for a, b in (("Transcontinental Gas Pipe Line Company, LLC", "TRANSCONTINENTAL GAS PIPE LINE CO"), ("GAS  TRANSMISSION NORTHWEST LLC", "Gas Transmission Northwest")):
             self.assertEqual(names.key(a), names.key(b))
+
+    def test_a_name_in_capitals_is_written_as_its_owner_writes_it(self):
+        for filed, said in (("CENTERPOINT ENERGY RESOURCES CORP., DBA CENTERPOINT ENERGY MINNESOTA GAS", "CenterPoint Energy Minnesota Gas"), ("DTE GAS COMPANY", "DTE Gas"), ("NATURAL GAS PIPELINE CO OF AMERICA (KMI)", "Natural Gas Pipeline Co of America"), ("CRANBERRY PIPELINE CORP (WV)", "Cranberry Pipeline Corp (WV)"), ("MOUNTAINWEST PIPELINE, LLC", "MountainWest Pipeline")):
+            self.assertEqual(names.spoken(filed, short=True), said)
 
     def test_a_name_one_source_misspells_still_finds_its_company(self):
         for a, b in (("Mohave Pipeline Co", "Mojave Pipeline Co"), ("Ozark Gas Tranmission", "Ozark Gas Transmission, LLC"), ("Millenium Pipeline", "Millennium Pipeline Co")):
@@ -404,16 +409,21 @@ class Sizes(unittest.TestCase):
 
 class Reducing(unittest.TestCase):
     @staticmethod
-    def cut(ends, put, miles=None):
+    def cut(ends, put, miles=None, months=()):
         a, b = np.array(ends).T
         size = len(ends)
-        n = types.SimpleNamespace(links=ends, a=a, b=b, put=np.array(put, float), k=np.full(size, 2.0), q=np.zeros(size), inches=np.full(size, 24), strands=np.ones(size, int), miles=np.array(miles or [1.0] * size))
+        n = types.SimpleNamespace(links=ends, a=a, b=b, put=np.array(put, float), months=[np.array(m, float) for m in months], k=np.full(size, 2.0), q=np.zeros(size), inches=np.full(size, 24), strands=np.ones(size, int), miles=np.array(miles or [1.0] * size))
         return build.reduced(n, {})
 
     def test_a_plain_line_becomes_one_run_with_all_its_resistance(self):
         places, runs, run, sign, before = self.cut([(0, 1), (2, 1), (2, 3)], [5, 0, 0, -5])
         self.assertEqual((places, len(runs), runs[0][:3]), ([0, 3], 1, (0, 1, 6.0)))
         self.assertEqual((list(run), list(sign), list(before)), ([0, 0, 0], [1, -1, 1], [0, 2, 4]))
+
+    def test_a_place_that_only_some_months_use_keeps_its_place(self):
+        # A store at 1 that gives back in a year just what it took in.
+        places, runs, *_ = self.cut([(0, 1), (1, 2), (2, 3)], [5, 0, 0, -5], months=[[5, 3, 0, -8], [5, -3, 0, -2]])
+        self.assertEqual((places, len(runs)), ([0, 1, 3], 2))
 
     def test_a_line_that_comes_back_to_its_start_is_cut_in_two(self):
         # Gas goes from 0 to 1. A loop leaves 1 by way of 2, 3 and 4 and comes back to it.
@@ -708,6 +718,171 @@ class Spoken(unittest.TestCase):
     def test_the_word_cut_from_an_operator_comes_back_from_its_label(self):
         self.assertEqual(network.whole("MIDSTREAM PARTNERS", "Magellan"), "MAGELLAN MIDSTREAM PARTNERS")
         self.assertEqual(network.whole("SHELL MIDSTREAM PARTNERS", "Zydeco"), "SHELL MIDSTREAM PARTNERS")
+
+class Months(unittest.TestCase):
+    """The gas of each month. The account is made up: a state that makes a little, burns more, and stores some for the winter."""
+
+    WINTER = [900, 800, 500, 300, 200, 200, 250, 250, 200, 250, 450, 700]
+    GAVE = [600, 500, 200, 0, 0, 0, 0, 0, 0, 0, 100, 400]
+    TOOK = [0, 0, 0, 200, 300, 300, 250, 250, 250, 200, 0, 0]
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        os.makedirs(f"{self.folder.name}/baseline/research-twin/sources")
+
+    def year(self, series):
+        """A GasYear read from a file of these: {id: (yearly figure, [monthly figures, None where EIA gives none] or None)}."""
+        rows = []
+        for i, (whole, months) in series.items():
+            rows.append({"series_id": f"{i}.A", "name": f"{i}, Annual", "f": "A", "units": "Million Cubic Feet", "data": [[str(facts.YEAR), whole], [str(facts.YEAR - 1), 7]]})
+            if months:
+                rows.append({"series_id": f"{i}.M", "name": f"{i}, Monthly", "f": "M", "units": "Million Cubic Feet", "data": [[f"{facts.YEAR}{m:02d}", v] for m, v in enumerate(months, 1)] + [[f"{facts.YEAR - 1}01", 7]]})
+        with zipfile.ZipFile(f"{self.folder.name}/baseline/research-twin/sources/NG.zip", "w") as z:
+            z.writestr("NG.txt", "\n".join(map(json.dumps, rows)))
+        return facts.GasYear(self.folder.name)
+
+    def account(self):
+        return self.year({
+            "NG.NA1490_SOH_2": (sum(self.WINTER) + 1200 + 90, None),
+            "NG.NA1160_SOH_2": (900, [100] * 6 + [50] * 6),
+            "NG.N3010OH2": (sum(self.WINTER), self.WINTER),
+            "NG.N3045OH2": (1200, [100] * 12),
+            "NG.N5060OH2": (sum(self.GAVE), self.GAVE),
+            "NG.N5050OH2": (sum(self.TOOK), self.TOOK),
+        })
+
+    def test_a_month_has_eias_own_figures_and_the_rest_follows_production(self):
+        a = self.account().account("OH", 1)
+        self.assertEqual((a["production"], a["power"], a["gave"], a["took"]), (100, 100, 600, 0))
+        # 90 is burned at the wells and plants over a year in which 900 is made, so a month that makes 100 burns 10.
+        self.assertAlmostEqual(a["consumption"], 900 + 100 + 10)
+
+    def test_a_month_eia_leaves_out_gets_what_the_others_leave_by_its_days(self):
+        y = self.year({"NG.N3010OH2": (1000, [100, 100, None, 100, 100, None] + [50] * 6), "NG.N3020OH2": (365, None)})
+        # March and June share the 300 that is left, 31 days to 30.
+        self.assertAlmostEqual(y.of("NG.N3010OH2.A", 3), 300 * 31 / 61)
+        self.assertAlmostEqual(y.of("NG.N3010OH2.A", 6), 300 * 30 / 61)
+        self.assertEqual(y.of("NG.N3010OH2.A", 4), 100)
+        self.assertAlmostEqual(y.of("NG.N3020OH2.A", 2), 28)
+
+    def placed(self, y, month=None):
+        # The last is the end of a line in the Gulf, which every map of the country has.
+        nodes = [(-83.0, 40.0), (-83.0, 41.0), (-82.0, 40.0), (-82.0, 41.0), (-90.0, 28.0)]
+        account = {"OH": y.account("OH", month)}
+        stores = [{"key": "A", "state": "OH", "at": (-83.0, 41.0), "gave": 300, "took": 100}, {"key": "B", "state": "OH", "at": (-82.0, 41.0), "gave": 100, "took": 100}, {"key": "C", "state": "OH", "at": (-70.0, 41.0), "gave": 900, "took": 900}]
+        wells = [{"key": "X", "owner": "X", "at": (-83.0, 40.0), "hp": 100}]
+        days = facts.DAYS[month - 1] if month else sum(facts.DAYS)
+        put, kinds, notes = model.place(nodes, np.array(["OH"] * 4 + [""]), np.array([1, 2, 1, 2, 1]), np.array([True] * 4 + [False]), account, 0, {}, {}, 0, [], wells, set(), stores, days)
+        # Back to million cubic feet over the days in question.
+        return {k: v / model.M3S * days / 365 for k, v in kinds.items()}, put
+
+    def test_a_store_gives_in_winter_and_takes_in_summer_by_what_it_did_in_the_year(self):
+        y = self.account()
+        january, put = self.placed(y, 1)
+        np.testing.assert_allclose(january["storage"], [0, 600 * 300 / 400, 0, 600 * 100 / 400, 0], atol=1e-9)
+        self.assertAlmostEqual(put.sum(), 0)
+        july, _ = self.placed(y, 7)
+        np.testing.assert_allclose(july["storage"], [0, -125, 0, -125, 0], atol=1e-9)
+
+    def test_the_twelve_months_add_up_to_the_year_at_every_place(self):
+        y = self.account()
+        months = [self.placed(y, m)[0] for m in range(1, 13)]
+        whole, _ = self.placed(y)
+        for kind in ("field", "storage", "power"):
+            np.testing.assert_allclose(sum(m[kind] for m in months), whole[kind], atol=1e-9, err_msg=kind)
+
+    def test_a_store_joins_its_own_companys_line_where_one_is_in_reach(self):
+        # The first two places are 7 miles apart and the third is far off.
+        nodes = [(-83.0, 40.0), (-83.0, 40.1), (-83.0, 42.0), (-90.0, 28.0)]
+        gas = {"OH": {"production": 100, "consumption": 100, "power": 0, "from_storage": 0, "gave": 80, "took": 80}}
+        wells = [{"key": "X", "owner": "X", "at": (-83.0, 42.0), "hp": 1}]
+        store = {"key": "A", "state": "OH", "at": (-83.0, 40.0), "gave": 80, "took": 20}
+        def at(own):
+            _, kinds, _ = model.place(nodes, np.array(["OH"] * 3 + [""]), np.ones(4, int), np.array([True] * 3 + [False]), {"OH": {**gas["OH"], "took": 20}}, 0, {}, {}, 0, [], wells, set(), [store], own=own)
+            return np.flatnonzero(kinds["storage"]).tolist()
+        self.assertEqual(at({}), [0])
+        self.assertEqual(at({"B": np.array([1])}), [0])
+        self.assertEqual(at({"A": np.array([1, 2])}), [1])
+        self.assertEqual(at({"A": np.array([2])}), [0])
+
+    def test_what_a_month_misses_balance_by_is_kept_as_a_share_of_its_use(self):
+        # 100 made and 50 from storage against 120 used leaves 30 over, a quarter of the use.
+        gas = {"OH": {"production": 100, "consumption": 120, "power": 0, "from_storage": 50, "gave": 80, "took": 30}}
+        store = {"key": "A", "state": "OH", "at": (-83.0, 40.0), "gave": 80, "took": 30}
+        put, _, notes = model.place([(-83.0, 40.0), (-83.0, 41.0), (-90.0, 28.0)], np.array(["OH", "OH", ""]), np.array([1, 1, 1]), np.array([True, True, False]), gas, 0, {}, {}, 0, [], [{"key": "X", "owner": "X", "at": (-83.0, 40.0), "hp": 1}], set(), [store])
+        self.assertAlmostEqual(notes["off by"], 30 / 120)
+        self.assertAlmostEqual(put.sum(), 0)
+
+    def test_with_no_store_near_a_line_storage_lessens_what_is_brought_in(self):
+        gas = {"OH": {"production": 100, "consumption": 150, "power": 0, "from_storage": 50, "gave": 80, "took": 30}}
+        args = [(-83.0, 40.0), (-83.0, 41.0), (-90.0, 28.0)], np.array(["OH", "OH", ""]), np.array([1, 1, 1]), np.array([True, True, False]), gas, 0, {}, {}, 0, [], [{"key": "X", "owner": "X", "at": (-83.0, 40.0), "hp": 1}], set()
+        _, kinds, notes = model.place(*args, [{"key": "C", "state": "OH", "at": (-70.0, 41.0), "gave": 1, "took": 1}])
+        self.assertEqual(np.abs(kinds["storage"]).sum(), 0)
+        self.assertAlmostEqual(notes["other use scaled by"], 1)
+
+    def test_no_month_on_the_site_misses_balance_by_a_twentieth_before_it_is_adjusted(self):
+        with open(os.path.join(os.path.dirname(__file__), "../../data/national/facts.json"), encoding="utf-8") as f:
+            off = json.load(f)["checks"]["months_off_by"]
+        self.assertEqual(len(off), 12)
+        # Twelve figures of exactly nothing would mean they were taken after the adjustment.
+        self.assertGreater(max(map(abs, off)), 0)
+        self.assertLess(max(map(abs, off)), 0.05)
+
+    def test_a_link_with_no_way_round_it_carries_all_that_lies_beyond_it(self):
+        # 0 - 1 = 2 - 3 - 4, with two links side by side between 1 and 2, a ring 2 - 3 - 5, and a piece 6 - 7 of its own.
+        a, b = np.array([0, 1, 2, 2, 3, 3, 5, 6]), np.array([1, 2, 1, 3, 4, 5, 2, 7])
+        summer, winter = np.array([9.0, 0, -4, 0, -5, 0, 1, -1]), np.array([2.0, -1, -9, 0, 8, 0, -3, 3])
+        np.testing.assert_allclose(model.forced(8, a, b, [summer, winter]), [9, 0, 0, 0, 8, 0, 0, 3])
+
+    def test_what_is_forced_is_what_the_flows_give_whatever_the_pipes(self):
+        rng = np.random.default_rng(3)
+        for _ in range(20):
+            count = 30
+            a = np.arange(1, count)
+            b = np.array([rng.integers(0, i) for i in a])
+            a, b = np.concatenate([a, rng.integers(0, count, 6)]), np.concatenate([b, rng.integers(0, count, 6)])
+            put = rng.normal(size=count)
+            put -= put.mean()
+            most = model.forced(count, a, b, [put])
+            moving = a != b
+            one, two = (np.abs(model.flows(count, a[moving], b[moving], rng.uniform(0.1, 10, moving.sum()), put)[0]) for _ in range(2))
+            forced = most[moving] > 0
+            np.testing.assert_allclose(one[forced], most[moving][forced], atol=1e-6)
+            # The rest do depend on the pipes.
+            self.assertTrue((np.abs(one - two)[~forced] > 1e-6).any() or forced.all())
+
+    def test_every_piece_balances_and_the_main_one_hardly_changes(self):
+        put = np.array([5.0, -3.0, -2.0, 4.0, -1.0, 2.0])
+        level = model.level(put, np.array([0, 0, 0, 1, 1, 2]))
+        np.testing.assert_allclose(level, [5, -3, -2, 1, -1, 0])
+
+    def test_the_calendar_file_has_each_months_gas_and_what_the_stores_did(self):
+        y = self.account()
+        y.months["NG.N5020OH2.M"] = dict(enumerate(range(1000, 2200, 100), 1))
+        store = {"name": "DEEP-LAKE FIELD", "operator": "EXAMPLE DTE GAS CO, LLC", "state": "OH", "at": (-83.0, 41.0), "holds": 2000.0, "gave": 5.0, "took": 4.0, "rock": ["Salt Cavern"], "feet": (900.0, 1200.0), "since": 1950}
+        n = types.SimpleNamespace(account={"OH": {}}, year=y, stores=[store, {**store, "state": "AK"}, {**store, "holds": 0.0, "gave": 0.0, "took": 0.0}], months=[np.array([0, 1.1, 0, -3.3]) * m for m in range(1, 13)])
+        path = f"{self.folder.name}/months.bin.gz"
+        build.calendar(n, [1, 3], path)
+        head, arrays, _ = fit.unpack(path)
+        np.testing.assert_allclose(arrays["put"].reshape(2, 12), [[v * m for m in range(1, 13)] for v in (1.1, -3.3)], rtol=1 / 2**16)
+        [s] = head["stores"]
+        self.assertEqual((s["name"], s["company"], s["state"], s["holds"], s["feet"], s["since"], s["rock"]), ("Deep-Lake Field", "Example DTE Gas Co", "OH", 2000, [900, 1200], 1950, ["Salt Cavern"]))
+        self.assertEqual((s["net"][0], s["net"][4]), (round(600 / 31, 2), round(-300 / 31, 2)))
+        self.assertEqual(head["stored"], {"OH": list(range(1000, 2200, 100))})
+        self.assertEqual(head["nation"][0]["gave"], round(600 / 31))
+
+
+class Stores(unittest.TestCase):
+    def test_a_store_is_read_with_its_rock_and_never_with_a_well_named_for_a_person(self):
+        b = [{"REPORT_NUMBER": "1", "OPERATOR_NAME": "EXAMPLE GAS CO", "PARTB_UNGS_FACILITY_NAME": "Deep Field ", "PARTB_LOCATION_STATE_ABBR": "OH", "PARTB_LOCATION_LATITUDE": "41", "PARTB_LOCATION_LONGITUDE": "-83", "PARTB_WORKING_GAS_CAPACITY_BCF": "1,002.5", "PARTB_VOL_WTHDRWN_AT_FCLTY_BCF": "3", "PARTB_VOL_INJCTD_AT_FCLTY_BCF": "2"}]
+        rock = {"REPORT_NUMBER": "1", "PARTB_UNGS_FACILITY_NAME": "Deep Field ", "PARTC_RESERVOIR_TYPE": "Salt Cavern", "PARTC_INDICATOR_WELL_TEXT": "A. Person 3"}
+        c = [{**rock, "PARTC_RESERVOIR_MIN_DEPTH_FT": "3000", "PARTC_RESERVOIR_MAX_DEPTH_FT": "4000", "PARTC_IN_SERVICE_YEAR": "1980"}, {**rock, "PARTC_RESERVOIR_MIN_DEPTH_FT": "0", "PARTC_RESERVOIR_MAX_DEPTH_FT": "5000", "PARTC_IN_SERVICE_YEAR": "1975"}]
+        with patch.object(facts, "table", lambda archive, member: b if "Part B" in member else c):
+            [s] = facts.stores("nowhere")
+        self.assertEqual((s["name"], s["holds"], s["gave"], s["took"], s["feet"], s["since"], s["rock"]), ("Deep Field", 1002500, 3000, 2000, (3000, 5000), 1975, ["Salt Cavern"]))
+        self.assertNotIn("Person", json.dumps(s))
+
 
 if __name__ == "__main__":
     unittest.main()

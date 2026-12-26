@@ -77,8 +77,8 @@ FILED_BY = {
 WRITTEN = {
     w.upper(): w
     for w in (
-        "ANR BCE BP CEP CHS CITGO DCP EPIC ETC HPH II III IPOC KO LA LLC LNG LOOP LP MARS MBR ME MIGC MPLX NEXUS NFCDA NGL O&G ONEOK PNGTS SCOOP TC TPL TX UNEV URSA US USA UTOS VM WBI WFS XTO "
-        "AlaTenn CenterPoint EnLink ExxonMobil LaSalle MarkWest MidAmerican NorthWestern NuStar SemGas SoCalGas TransCanada TransColorado TransMontaigne TransOk "
+        "ANR BCE BP CEP CHS CITGO DCP DTE DTM EPIC EQT ETC HPH II III IPOC KO KY LA LCRA LLC LNG LOOP LP MARS MBR ME MIGC MPLX NEXUS NFCDA NGL NGO O&G ONEOK PNGTS SCOOP SDO SEMCO SG TC TPL TX UGI UNEV URSA US USA UTOS VM WBI WFS WSP WV WWM XTO "
+        "AlaTenn CenterPoint EnLink ExxonMobil LaSalle MarkWest MidAmerican MountainWest NorthWestern NuStar SemGas SoCalGas TransCanada TransColorado TransMontaigne TransOk "
         "of and as"
     ).split()
 }
@@ -87,6 +87,8 @@ MENDED = [
     (r"\bCOLONIALPIPELINE\b", "Colonial Pipeline"),
     (r"\bTrans Pecos\b", "Trans-Pecos"),
     (r"\s*\(Sold to[^)]*\)", ""),
+    (r"\s*\((KMI|CVGS)\)", ""),
+    (r"^.*,? DBA ", ""),
     (r"\bTrans\b(?!-)", "Transmission"),
     (r"\bPL\b|\bP L\b", "Pipeline"),
 ]

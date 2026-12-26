@@ -5,6 +5,7 @@ EIA reports production, use and border trade by state or by crossing, never by p
   production     on the field compressor stations of the state (those of companies with no line on the map), by horsepower
   offshore gas   on the outer ends of the lines in federal waters
   power plants   on the line nearest each plant, by the gas each burned
+  storage        on the line nearest each underground store, by the gas each gave back and took in over the year
   other use      on the ends of the branch lines of the state, evenly
   border trade   on the line nearest each crossing or terminal
 
@@ -62,16 +63,17 @@ def merged(count, ties):
     return np.array([number.setdefault(union.find(n), len(number)) for n in range(count)])
 
 
-def place(nodes, state, degree, onshore, gas, offshore, points, places, small, plants, stations, mapped):
+def place(nodes, state, degree, onshore, gas, offshore, points, places, small, plants, stations, mapped, stores=(), days=365, own={}):
     """Net gas put in at each node (standard m³/s; below zero where it leaves), balanced over the whole network, and what
-    each part came to. `onshore` marks nodes inside a state; `mapped` holds the operators that have a line on the map."""
+    each part came to. `onshore` marks nodes inside a state; `mapped` holds the operators that have a line on the map. The
+    volumes are those of so many `days`. `own` lists the nodes on each operator's lines."""
     put = np.zeros(len(nodes))
     xy = np.array([albers(*n[:2]) for n in nodes])
     tree = cKDTree(xy)
     by_state = defaultdict(list)
     for n in np.flatnonzero((degree == 1) & onshore):
         by_state[state[n]].append(n)
-    kinds = {"field": np.zeros(len(nodes)), "offshore": np.zeros(len(nodes)), "power": np.zeros(len(nodes)), "other": np.zeros(len(nodes)), "border": np.zeros(len(nodes))}
+    kinds = {"field": np.zeros(len(nodes)), "offshore": np.zeros(len(nodes)), "power": np.zeros(len(nodes)), "storage": np.zeros(len(nodes)), "other": np.zeros(len(nodes)), "border": np.zeros(len(nodes))}
     missed = defaultdict(float)
     field = defaultdict(list)
     typical = np.median([s["hp"] for s in stations if s["hp"]])
@@ -99,7 +101,27 @@ def place(nodes, state, degree, onshore, gas, offshore, points, places, small, p
         burned = sum(v for _, v in here)
         for n, v in here:
             kinds["power"][n] -= a["power"] * v / burned
-        rest = a["consumption"] - (a["power"] if burned else 0) - a["from_storage"]
+        rest = a["consumption"] - (a["power"] if burned else 0)
+        held = []
+        for f in stores:
+            if f["state"] == code:
+                # A store fills and empties through its own company's line where one is in reach, and else through the nearest.
+                at = albers(*f["at"])
+                its = np.asarray(own.get(f["key"], ()), int)
+                d, n = tree.query(at)
+                if len(its):
+                    away = np.hypot(*(xy[its] - at).T)
+                    if away.min() < NEAR:
+                        d, n = away.min(), its[away.argmin()]
+                if d < NEAR:
+                    held.append((n, f))
+        for way, sign in (("gave", 1), ("took", -1)):
+            total = sum(f[way] for _, f in held)
+            for n, f in held if total else ():
+                kinds["storage"][n] += sign * a[way] * f[way] / total
+            if not total:
+                # With no store near a line, what storage gives the state is that much less brought in for its use.
+                rest -= sign * a.get(way, 0)
         for n in by_state[code]:
             kinds["other"][n] -= rest / len(by_state[code])
     sea = np.flatnonzero((degree == 1) & ~onshore & (xy[:, 1] < albers(-90, 29.8)[1]) & (np.array([n[0] for n in nodes]) > -97.5) & (np.array([n[0] for n in nodes]) < -87))
@@ -115,11 +137,64 @@ def place(nodes, state, degree, onshore, gas, offshore, points, places, small, p
             missed["border"] += v
     inflow = kinds["field"].sum() + kinds["offshore"].sum() + np.maximum(kinds["border"], 0).sum()
     out = -np.minimum(kinds["border"], 0).sum() - kinds["power"].sum()
-    scale = (inflow - out) / -kinds["other"].sum()
+    scale = (inflow - out + kinds["storage"].sum()) / -kinds["other"].sum()
+    # What comes in less what goes out as reported, as a share of all that is used.
+    off = sum(v.sum() for v in kinds.values()) / -(kinds["other"] + kinds["power"]).sum()
     kinds["other"] *= scale
     for v in kinds.values():
         put += v
-    return put * M3S, {k: v * M3S for k, v in kinds.items()}, {"other use scaled by": scale, **missed}
+    unit = M3S * 365 / days
+    return put * unit, {k: v * unit for k, v in kinds.items()}, {"other use scaled by": scale, "off by": off, **missed}
+
+
+def level(put, piece):
+    """The same gas with every piece of the network in balance by itself. Where a piece is given more than it uses, or uses more
+    than it is given, the larger side comes down to the smaller."""
+    sides = [np.bincount(piece, np.maximum(way * put, 0)) for way in (1, -1)]
+    least = np.minimum(*sides)
+    into, out = (np.divide(least, side, out=np.zeros_like(side), where=side > 0) for side in sides)
+    return put * np.where(put > 0, into[piece], out[piece])
+
+
+def forced(count, a, b, loads):
+    """The most that any of `loads` sends through each link that has no way round it, and 0 for every other link. All that is put
+    in beyond such a link has to cross it, whatever the pipes are like."""
+    ends, order = np.concatenate([a, b]), np.argsort(np.concatenate([a, b]), kind="stable")
+    first = np.searchsorted(ends[order], np.arange(count + 1)).tolist()
+    far, link = np.concatenate([b, a])[order].tolist(), (order % max(len(a), 1)).tolist()
+    seen, low, came, back = [-1] * count, [0] * count, [-1] * count, [-1] * count
+    visited, at = [], first[:count]
+    for root in range(count):
+        if seen[root] >= 0:
+            continue
+        seen[root] = low[root] = len(visited)
+        visited.append(root)
+        here = root
+        while here >= 0:
+            if at[here] < first[here + 1]:
+                i = at[here]
+                at[here] += 1
+                there = far[i]
+                if link[i] == came[here] or there == here:
+                    continue
+                if seen[there] < 0:
+                    seen[there] = low[there] = len(visited)
+                    visited.append(there)
+                    came[there], back[there] = link[i], here
+                    here = there
+                else:
+                    low[here] = min(low[here], seen[there])
+            else:
+                if back[here] >= 0:
+                    low[back[here]] = min(low[back[here]], low[here])
+                here = back[here]
+    beyond, most = np.array(loads, float).T.copy(), np.zeros(len(a))
+    for place in reversed(visited):
+        if back[place] >= 0:
+            beyond[back[place]] += beyond[place]
+            if low[place] == seen[place]:
+                most[came[place]] = np.abs(beyond[place]).max()
+    return most
 
 
 def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=None):

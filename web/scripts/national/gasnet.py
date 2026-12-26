@@ -52,7 +52,19 @@ def build(twin, sources):
     year = facts.GasYear(twin)
     account = {s: year.account(s) for s in year.states if s not in ("AK", "HI")}
     stations = facts.stations(sources)
-    put, kinds, notes = model.place([nodes[i] for i in first], group_state, degree, group_state != "", account, year.offshore(), year.points(), facts.PLACES, facts.SMALL, facts.plants(twin), stations, set(operator))
+    stores, plants = facts.stores(twin), facts.plants(twin)
+    piece = model.merged(count, zip(a, b))
+    own = {o: np.unique(np.concatenate([a[operator == o], b[operator == o]])) for o in {f["key"] for f in stores} & set(operator)}
+
+    def load(month=None):
+        """What each place puts in on an average day of the year, or of one month."""
+        gas = {s: year.account(s, month) for s in account}
+        put, kinds, notes = model.place([nodes[i] for i in first], group_state, degree, group_state != "", gas, year.offshore(month), year.points(month), facts.PLACES, facts.SMALL, plants, stations, set(operator), stores, facts.DAYS[month - 1] if month else sum(facts.DAYS), own)
+        return model.level(put, piece), kinds, notes
+
+    put, kinds, notes = load()
+    each = [load(m) for m in range(1, 13)]
+    months, notes["months off by"] = [m for m, *_ in each], [float(said["off by"]) for *_, said in each]
 
     reported = {k: v for (layer, k), v in facts.sizes(twin, states.names).items() if layer == "gas"}
     everyone = sum((facts.whole(v) for v in reported.values()), Counter())
@@ -71,4 +83,12 @@ def build(twin, sources):
             inches, strands = model.diameters(busy, a, b, miles, owner, stocked)
             factor = model.border_factors(a, b, a_state, b_state, operator, inches, strands, room)
             inches, strands, factor = model.fitted(np.abs(q), inches, strands, factor, miles, owner, stocked)
-    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, stations=stations, known=owner != "", inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())
+    # A store gives back in winter what it took in over the summer, so over a year its line looks idle and gets a small pipe. A
+    # line with no way round it is opened up for its busiest month. The others are left alone: there gas takes an easier way,
+    # and a wider pipe would only draw it off the way it goes over the year.
+    most = model.forced(count, a, b, months)
+    one = most > 0
+    inches[one], strands[one], factor[one] = model.fitted(most[one], inches[one], strands[one], factor[one], miles[one], owner[one], stocked)
+    k = model.resistance(miles, inches, strands) / factor**2
+    q[moving], potential, solved = model.flows(count, a[moving], b[moving], k[moving], put, last)
+    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, months=months, year=year, stores=stores, stations=stations, known=owner != "", inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())
