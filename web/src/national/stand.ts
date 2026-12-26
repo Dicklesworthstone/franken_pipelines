@@ -18,10 +18,12 @@ import { clouds, Stage } from "../scene/stage";
 import { clear, shell, Stream } from "./bore";
 import type { Layer, Station } from "./data";
 import { earthworks, type Heap, heap, rounded } from "./earthwork";
+import { farm, foot, footprints, settle } from "./farm";
 import { grass } from "./grass";
 import { type Cut, flat, type Ground, ground, laid, shores } from "./ground";
 import { albers, basis, drag, gasFlow, lonlat, PRODUCT, PSI, speed, stroll } from "./look";
 import type { Moving } from "./oil";
+import type { Tank } from "./tanks";
 import { ashore } from "./water";
 import { outlook, Woods } from "./woods";
 
@@ -50,6 +52,18 @@ export interface Spot {
   station?: Station;
   running: boolean;
   lines: { link: number; layer: Layer; points: Float32Array }[];
+  /** The storage tanks round about. */
+  tanks: Tank[];
+  /** The plant whose tanks are looked at, if it isn't the line that is. Then no pipe is dug up, and `link` is the nearest line. */
+  visit?: Visit;
+}
+export interface Visit {
+  name: string;
+  kind: string;
+  colour: string;
+  /** How far its tanks reach from the middle, metres. */
+  reach: number;
+  rows: [name: string, value: string, flag: string, text: string][];
 }
 
 /** Metres of soil over the pipe. Federal rules ask for 30 to 36 inches over most lines, 49 CFR 192.327 and 195.248. */
@@ -181,11 +195,13 @@ export async function open(spot: Spot): Promise<void> {
   let { lon, lat, plane, local, turn } = frame(spot), moved = 0, afloat = false;
   const box = document.createElement("dialog");
   box.className = "nat-stand";
-  box.setAttribute("aria-label", `${spot.owner} in 3D`);
+  const visit = spot.visit;
+  box.setAttribute("aria-label", `${visit?.name ?? spot.owner} in 3D`);
   const canvas = document.createElement("canvas"), stage = new Stage({ place: "day", clouds: await (sky ??= clouds()), detail: 2048, haze: 0.000028 }, canvas);
   const { renderer, scene, camera } = stage;
-  const hole = dig(spot.inches, spot.strands), { half, round } = hole, spoil = heap(hole, hole.pipes, hole.od), own = spot.lines.find((l) => l.link === spot.link);
-  const cut: Cut = { turn, half, round };
+  const hole = dig(spot.inches, spot.strands), { half, round } = hole, spoil = heap(hole, hole.pipes, hole.od), own = visit ? undefined : spot.lines.find((l) => l.link === spot.link);
+  // Cut nowhere, if nothing is dug up.
+  const none: [number, number] = [-1e5, -1e5], cut: Cut = { turn, half: visit ? none : half, round };
   let land: Ground;
   try {
     const path = own ? laid(own.points, local) : [], asked = shores(lon, lat), here = ground(renderer, lon, lat, cut, stage.towards, path, asked);
@@ -205,7 +221,7 @@ export async function open(spot: Spot): Promise<void> {
     } else if (own && !bank) {
       // Far out there is none, and the sea is left whole.
       afloat = true;
-      cut.half = [-1e5, -1e5];
+      cut.half = none;
     }
     land = there ?? (await here);
   } catch (e) {
@@ -216,8 +232,11 @@ export async function open(spot: Spot): Promise<void> {
   // The soil's tiles are drawn before anything that wears them, and not in the middle of the first frame.
   grains(renderer);
   soilTint.value.copy(soilOf(land));
-  const dug = trench(spot, land, turn, spoil), lines = routes(spot, land, local);
-  if (!afloat) scene.add(dug.group, grass(land, cut, spoil, matchMedia("(pointer: coarse)").matches), posts(spot, land, local));
+  const dug = trench(spot, land, turn, spoil), lines = routes(spot, land, local), bare = afloat || !!visit;
+  // The map's line may cross a tank that the pipe goes round. None is drawn over the cut.
+  const tanks = settle(spot.tanks, land, local).filter((t) => bare || Math.hypot(t.x, t.z) > t.wide / 2 + 12), under = footprints(tanks);
+  scene.add(farm(tanks, land));
+  if (!bare) scene.add(dug.group, grass(land, cut, spoil, matchMedia("(pointer: coarse)").matches), posts(spot, land, local));
   scene.add(lines.group);
 
   let dirty = true, over = false, finer = false;
@@ -225,30 +244,40 @@ export async function open(spot: Spot): Promise<void> {
   /* Speed of what is in the pipe, along the way the line is drawn. */
   const gas = spot.layer === "gas";
   const pace = gas ? (spot.pressure && spot.flow ? speed(spot.flow, spot.pressure, spot.inches, spot.strands, spot.gas) * Math.sign(spot.flow) : 0) : (spot.oil?.speed ?? 0);
-  const stream = pace && !afloat ? new Stream(dug.window, spot.bore, pace, PRODUCT[spot.layer].colour, spot.layer) : undefined;
+  const stream = pace && !bare ? new Stream(dug.window, spot.bore, pace, PRODUCT[spot.layer].colour, spot.layer) : undefined;
   if (stream) {
     stream.mesh.position.set(0, 0, dug.z);
     dug.pipe.add(stream.mesh);
   }
-  const rows: [string, string, string, string][] = [];
+  let rows: [string, string, string, string][] = [];
   if (gas && spot.flow) rows.push(["Gas moving", gasFlow(spot.flow), "modelled", "Simulated"]);
   if (gas && spot.pressure) rows.push(["Pressure", `${fmt(spot.pressure / PSI)} psi`, "modelled", "Simulated"]);
   if (gas && pace) rows.push(["Gas speed", `${fmt(Math.abs(pace) * 2.23694, 1)} mph`, "modelled", "Simulated"]);
   if (spot.oil) rows.push(["In the company’s average pipe", `${fmt(spot.oil.barrels)} barrels a day`, "reported", "Reported"], ["Average speed", stroll(spot.oil.speed), "modelled", "Worked out"]);
   if (spot.loss) rows.push(["Lost to friction", drag(spot.loss), "modelled", "Simulated"]);
   rows.push([basis(spot.known), `${spot.inches} inches${spot.strands > 1 ? `, ${spot.strands} side by side` : ""}`, "assumed", "Estimated"], ...(afloat ? [] : ([["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]] as [string, string, string, string][])));
+  if (visit) rows = [...visit.rows, ...rows.filter(([name]) => name === "Ground here")];
   const usgs = [land.aerial && "real photographs", land.shored && (land.aerial ? "shores" : "real shores")].filter(Boolean).join(" and ");
-  box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${PRODUCT[spot.layer].colour}"><i></i>${PRODUCT[spot.layer].name}</p><h2>${esc(spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>
+  box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${visit?.colour ?? PRODUCT[spot.layer].colour}"><i></i>${visit?.kind ?? PRODUCT[spot.layer].name}</p><h2>${esc(visit?.name ?? spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>
 <div class="nat-stand-foot"><dl>${rows.map(([k, v, kind, t]) => `<div><dt>${k}</dt><dd>${v}</dd><span class="flag ${kind}">${t}</span></div>`).join("")}</dl>
-<div class="nat-acts">${afloat ? "" : `<button type="button" class="btn sm" data-view="pipe" aria-pressed="true">At the pipe</button>`}<button type="button" class="btn sm" data-view="hill" aria-pressed="${afloat}">${afloat ? "Over the water" : "From a hill"}</button><button type="button" class="btn sm" data-view="air" aria-pressed="false">From the air</button>${spot.station ? `<button type="button" class="btn sm" data-view="station" aria-pressed="false">${esc(spot.station.name)} station</button>` : ""}</div>
-<p>${moved ? `The line runs under water here, so this is the nearest dry ground on it, ${moved < 300 ? `${fmt(moved * 3.28084)} feet` : `${fmt(moved / 1609.344, 1)} miles`} along. ` : ""}Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>${usgs ? `, ${usgs} from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>` : ""}. The line follows EIA’s map, so the pipe itself can lie some way off. ${afloat ? "The pipe is on the bottom, under open water." : "The dig, the clear length of pipe, the clearing round it, posts, inspector and any station are drawn in, and so are the trees, which stand where the photograph shows them."}${land.aerial ? "" : " No aerial photograph covers this place, so its colours come from pictures from space and the nearest photographs."}${land.shored || afloat ? "" : " The shores didn’t come this time, so the dig may stand in water."}${land.whole ? "" : " Some of the photographs didn’t come, and coarser ones stand in for them."}</p></div>`;
+<div class="nat-acts">${visit ? `<button type="button" class="btn sm" data-view="tanks" aria-pressed="true">Its tanks</button><button type="button" class="btn sm" data-view="foot" aria-pressed="false">Beside one</button>` : `${afloat ? "" : `<button type="button" class="btn sm" data-view="pipe" aria-pressed="true">At the pipe</button>`}<button type="button" class="btn sm" data-view="hill" aria-pressed="${afloat}">${afloat ? "Over the water" : "From a hill"}</button>`}<button type="button" class="btn sm" data-view="air" aria-pressed="false">From the air</button>${spot.station ? `<button type="button" class="btn sm" data-view="station" aria-pressed="false">${esc(spot.station.name)} station</button>` : ""}</div>
+<p>${moved ? `The line runs under water here, so this is the nearest dry ground on it, ${moved < 300 ? `${fmt(moved * 3.28084)} feet` : `${fmt(moved / 1609.344, 1)} miles`} along. ` : ""}Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>${usgs ? `, ${usgs} from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>` : ""}. ${tanks.length ? `Each tank stands where <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> drew it, as wide as they drew it. ${tanks.every((t) => t.measured) ? "They gave its height too" : tanks.some((t) => t.measured) ? "Most heights are estimated from the widths" : "Heights are estimated from the widths"}${tanks.some((t) => t.roof === "dome" && !t.measured) ? ", or under a dome from what the terminal says its tanks hold" : ""}, and roofs and stairs are drawn in. ` : ""}${visit ? "" : "The line follows EIA’s map, so the pipe itself can lie some way off. "}${visit ? "The inspector is drawn in, and so are the trees, which stand where the photograph shows them." : afloat ? "The pipe is on the bottom, under open water." : "The dig, the clear length of pipe, the clearing round it, posts, inspector and any station are drawn in, and so are the trees, which stand where the photograph shows them."}${land.aerial ? "" : " No aerial photograph covers this place, so its colours come from pictures from space and the nearest photographs."}${land.shored || bare ? "" : " The shores didn’t come this time, so the dig may stand in water."}${land.whole ? "" : " Some of the photographs didn’t come, and coarser ones stand in for them."}</p></div>`;
   box.prepend(canvas);
   document.body.append(box);
 
-  // An inspector on the far bank gives the pipe its scale.
+  // The widest tank, and where a visitor stands to look up at it.
+  const great = tanks.reduce<(typeof tanks)[number] | undefined>((a, t) => (Math.hypot(t.x, t.z) + t.wide / 2 < Math.min(1100, visit?.reach ?? 0) + 1 && t.wide > (a?.wide ?? 0) ? t : a), undefined) ?? tanks[0];
+  const beside = great && foot(under, great, stage.towards, (x, z) => land.water(x, z));
+  // An inspector on the far bank gives the pipe its scale, or the tank.
   let inspector: { step(seconds: number): void } | undefined;
   const bank = half[1] + 1, [bx, bz] = [-2.1 * Math.cos(turn) + bank * Math.sin(turn), -2.1 * Math.sin(turn) - bank * Math.cos(turn)];
-  if (!afloat) void crewOf([{ role: "operator", at: [bx, land.height(bx, bz), bz], to: [0, dug.y, 0], work: "tablet", seed: 31 }], scene)
+  let post: { at: [number, number, number]; to: [number, number, number] } | undefined;
+  if (!bare) post = { at: [bx, land.height(bx, bz), bz], to: [0, dug.y, 0] };
+  else if (visit && great && beside) {
+    const a = beside.yaw + 3 / great.wide, r = great.wide / 2 + 3.5, x = great.x + Math.cos(a) * r, z = great.z + Math.sin(a) * r;
+    post = { at: [x, land.height(x, z), z], to: [great.x, great.base + 2, great.z] };
+  }
+  if (post) void crewOf([{ role: "operator", ...post, work: "tablet", seed: 31 }], scene)
     .then((c) => {
       inspector = c;
       dirty = true;
@@ -287,7 +316,7 @@ export async function open(spot: Spot): Promise<void> {
   let woods: Woods | undefined;
   const plant = async () => {
     const from = [new THREE.Vector3(), ...(spot.station ? [stand] : [])], yard = spot.station ? 62 : 0;
-    const keep = (x: number, z: number) => Math.hypot(x, z) < 12 || Math.hypot(x - stand.x, z - stand.z) < yard;
+    const keep = (x: number, z: number) => (!bare && Math.hypot(x, z) < 12) || Math.hypot(x - stand.x, z - stand.z) < yard || !!under(x, z, 14);
     woods = await Woods.plant(renderer, scene, camera, land, { lon, lat, from, keep, light: matchMedia("(pointer: coarse)").matches, over: () => over });
     if (over) return woods?.stop();
     if (woods) scene.add(woods.group);
@@ -304,18 +333,29 @@ export async function open(spot: Spot): Promise<void> {
     air: () => Object.assign(see, { target: new THREE.Vector3(0, 0, 0), yaw: Math.PI / 2, pitch: 0.82, far: 3400 }),
     station: () => Object.assign(see, { target: stand.clone().add(new THREE.Vector3(0, 3, 0)), yaw: Math.PI / 2 + turn + 0.6, pitch: 0.3, far: 62 }),
   };
-  views[afloat ? "hill" : "pipe"]!();
+  if (visit && great && beside) {
+    const middle = land.height(0, 0), far = Math.max(110, Math.min(1500, visit.reach * 1.5)), sunny = Math.atan2(stage.towards.z, stage.towards.x);
+    views.tanks = () => Object.assign(see, { target: new THREE.Vector3(0, middle + 4, 0), yaw: sunny + 0.75, pitch: 0.36, far });
+    // At eye level, or as near to it as the middle of the wall allows.
+    views.foot = () => {
+      const at = new THREE.Vector3(great.x + (Math.cos(beside.yaw) * great.wide) / 2, great.base + great.high * 0.4, great.z + (Math.sin(beside.yaw) * great.wide) / 2);
+      Object.assign(see, { target: at, yaw: beside.yaw, pitch: 0.03, far: beside.far });
+    };
+    views.air = () => Object.assign(see, { target: new THREE.Vector3(0, middle, 0), yaw: Math.PI / 2, pitch: 1.1, far: Math.max(700, visit.reach * 3.2) });
+  }
+  views[visit ? "tanks" : afloat ? "hill" : "pipe"]!();
   let last = performance.now(), dash = 0, lift = 0;
   const aim = () => {
     see.pitch = Math.max(0.03, Math.min(1.5, see.pitch));
     see.far = Math.max(2.2, Math.min(24_000, see.far));
     const c = Math.cos(see.pitch), eye = new THREE.Vector3(Math.cos(see.yaw) * c, Math.sin(see.pitch), Math.sin(see.yaw) * c).multiplyScalar(see.far).add(see.target);
-    eye.y = Math.max(eye.y, land.height(eye.x, eye.z) + 1.5);
+    const on = under(eye.x, eye.z, 1);
+    eye.y = Math.max(eye.y, (on ? on.base + on.high * 1.2 : land.height(eye.x, eye.z)) + 1.5);
     stage.aim({ eye: eye.toArray(), look: see.target.toArray(), fov: 46, wide: 1.2 }, 0, lift);
     camera.near = Math.max(0.05, Math.min(30, see.far * 0.015));
     camera.far = 140_000;
     camera.updateProjectionMatrix();
-    stage.shade({ reach: Math.max(20, Math.min(120, see.far * 0.9)), at: see.target.toArray() });
+    stage.shade({ reach: Math.max(20, Math.min(tanks.length ? 900 : 120, see.far * 0.9)), at: see.target.toArray() });
     // Close to, the map's lines would lie across the view of the pipe.
     lines.group.visible = see.far > 40;
   };

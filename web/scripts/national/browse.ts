@@ -2,7 +2,7 @@
  * Uses the national map as a reader would, in three browsers and two sizes: bun scripts/national/browse.ts [folder]
  *
  * Runs on the built site in out/. Each pass brings up kinds of plants, picks some, finds a company, picks a line, shuts it, lets the solver run on, puts it back
- * and stands beside it in 3D. Then come the cases a reader seldom meets, photographs that fail among them. With a folder, it leaves a picture of every stage there. Any page error fails the run.
+ * and stands beside it in 3D, and among the tanks at Cushing. Then come the cases a reader seldom meets, photographs that fail among them. With a folder, it leaves a picture of every stage there. Any page error fails the run.
  *
  * The sharper photograph of the ground is a drawn one here. The USGS cuts the real one to order, which takes it up to a
  * minute, and it shouldn't be asked for one at every visit of a test.
@@ -74,6 +74,13 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
   };
   const text = (slot: string) => page.locator(`[data-slot="${slot}"]`).innerText();
   const share = async () => parseFloat(await text("served"));
+  const frames = () =>
+    page.evaluate(() => new Promise<number>((done) => {
+      const from = performance.now();
+      let count = 0;
+      const tick = () => (performance.now() - from < 3000 ? (count++, requestAnimationFrame(tick)) : done((count * 1000) / (performance.now() - from)));
+      requestAnimationFrame(tick);
+    }));
   try {
     const drawn = await stripes(page);
     await page.route(SHARPER, (route) => route.fulfill(drawn));
@@ -125,12 +132,31 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
       await pick();
       const found = await text("side").catch(() => "nothing");
       need(`${how} on Sabine Pass's mark finds ${found.replace(/\s+/g, " ").slice(0, 80)}`, /Sabine Pass LNG Terminal/.test(found));
+      need("Sabine Pass has a way in among its tanks", await page.waitForSelector('[data-do="yard"]', { timeout: 20_000 }).then(() => true, () => false));
       await page.click('[data-slot="side"] [data-do="close"]');
     }
     const hopkinton = await choose("hopkinton lng", /Hopkinton LNG/);
-    need(`Hopkinton reads ${hopkinton}`, /peak-shaving plant Hopkinton LNG .* only its ZIP code or town/.test(hopkinton) && !/from the air|° N/.test(hopkinton));
+    need(`Hopkinton reads ${hopkinton}`, /peak-shaving plant Hopkinton LNG .* only its ZIP code or town/.test(hopkinton) && !/from the air|in 3D|° N/.test(hopkinton));
     const cushing = await choose("cushing tank farms", /Tank farm, Cushing, Oklahoma/);
     need(`Cushing reads ${cushing}`, /Tank farm .* Holds crude oil\. In Cushing, Oklahoma.* Its tanks hold [\d.]+ million barrels/.test(cushing));
+    // The tanks at Cushing, in 3D.
+    await page.click('[data-do="yard"]', { timeout: 20_000 });
+    await page.waitForSelector(".nat-stand [data-view=tanks]", { timeout: 60_000 });
+    const farm = (await page.locator(".nat-stand-foot").innerText()).replace(/\s+/g, " ");
+    need(`the 3D view of Cushing reads ${farm}`, /Its tanks hold [\d.]+ million barrels Reported .* Tanks nearest its mark \d+, up to \d+ feet wide Mapped .* those hold [\d.]+ million barrels Worked out .* OpenStreetMap contributors drew it.*[Hh]eights are estimated from the widths/.test(farm));
+    need("no pipe is dug up among the tanks", (await page.locator(".nat-stand [data-view=pipe]").count()) === 0);
+    await page.waitForTimeout(3000);
+    await shot("1-tanks");
+    const among = await frames();
+    need(`among the tanks Chrome draws ${among.toFixed(0)} frames a second`, phone || !name.startsWith("chrome") || among >= 30);
+    await page.click(".nat-stand [data-view=foot]");
+    await page.waitForTimeout(1200);
+    await shot("1-tank");
+    const tight = await page.evaluate(() => document.querySelector(".nat-stand")!.scrollWidth <= innerWidth + 1);
+    need("the 3D view of the tanks is wider than the screen", tight);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".nat-stand", { state: "detached" });
+    need("after the tanks the farm's panel is back", /Tank farm/.test(await text("side")) && (await page.locator('[data-do="yard"]:not([aria-busy])').count()) === 1);
     if (phone) await page.click('[data-slot="side"] [data-do="close"]');
     else {
       await kind("tanks").click();
@@ -284,12 +310,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     const cramped = await crowded(".nat-stand-foot");
     need(`words in the 3D view run into each other: ${cramped}`, !cramped);
     need("every reading in the 3D view says what it is", await page.locator(".nat-stand-foot dl > div").evaluateAll((rows) => rows.length > 3 && rows.every((row) => !!row.querySelector(".flag")?.getBoundingClientRect().width)));
-    const rate = await page.evaluate(() => new Promise<number>((done) => {
-      const from = performance.now();
-      let frames = 0;
-      const tick = () => (performance.now() - from < 3000 ? (frames++, requestAnimationFrame(tick)) : done((frames * 1000) / (performance.now() - from)));
-      requestAnimationFrame(tick);
-    }));
+    const rate = await frames();
     need("the sharper photograph came and was not laid", await page.waitForSelector(".nat-stand[data-sharp]", { timeout: 20_000 }).then(() => true, () => false));
     await page.click(".nat-stand [data-view=air]");
     await page.waitForTimeout(1200);

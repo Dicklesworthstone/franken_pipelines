@@ -7,12 +7,14 @@ import type { Asked, Told } from "./flow-worker";
 import { albers, basis, bore, type Colour, drag, gasFlow, HP, LEGEND, lonlat, long, MMCFD, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, stroll, style, wide, within } from "./look";
 import { liquids, moving } from "./oil";
 import { patch } from "./patch";
+import type { Visit } from "./stand";
 import { atValve, type Slam, TAKE, type Valve, valve, wash } from "./surge";
 import { type Box, fit, NationalMap, ruler } from "./map";
 import { packed } from "./signs";
-import { about, brief, type Kind, KINDS, ORDER, Shown, type Site, siteAt, sites, type SitesFile, whereabouts } from "./sites";
+import { about, barrels, brief, type Kind, KINDS, ORDER, Shown, type Site, siteAt, sites, type SitesFile, whereabouts } from "./sites";
+import { holds, spread, Tanks } from "./tanks";
 
-declare const LINES_URL: string, FLOW_URL: string, MONTHS_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, CANADA_URL: string, SITES_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
+declare const LINES_URL: string, FLOW_URL: string, MONTHS_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, CANADA_URL: string, SITES_URL: string, TANKS_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
 
 /** Seconds of the network's own time in each step of the solver. */
 const STEP = 1800;
@@ -129,13 +131,24 @@ async function start() {
     buttons();
     strokes();
   };
-  unzipped(SITES_URL)
+  const planting = unzipped(SITES_URL)
     .then((r) => r.json() as Promise<SitesFile>)
     .then(planted)
     .catch((e) => {
       console.error("The plants didn’t load.", e);
       planted({ unit: 1, kinds: {}, companies: [] });
     });
+  /** The tanks beside the plants. They are fetched when a plant is picked or the 3D view opens, and asked for again if they don't come. */
+  let yards: Tanks | undefined, asking: Promise<Tanks | undefined> | undefined;
+  const tanked = () =>
+    (asking ??= Promise.all([fetched(TANKS_URL), planting]).then(
+      ([file]) => (yards = new Tanks(file, plants)),
+      (e) => {
+        console.error("The tanks didn’t load.", e);
+        asking = undefined;
+        return undefined;
+      },
+    ));
   /** The gas of each month, the one shown, from 0, or −1 for the year, and the store picked. */
   let year: Calendar | undefined, month = -1, storeOn = -1;
   const shutRuns = new Set<number>(), stopped = new Set<number>();
@@ -520,16 +533,24 @@ ${works ? headed({ ...works, state: here }) : `<p class="nat-kind" style="--c:${
     side.hidden = false;
     strokes();
   };
+  /** How many tanks are drawn at a plant, and the widest of them. */
+  const tally = (i: number) => {
+    const all = yards!.of(i);
+    return `${fmt(all.length)}, ${all.length > 1 ? "up to " : ""}${fmt(all[0]!.wide * 3.28084)} feet wide`;
+  };
   /** What is known of a plant, and where that is from. */
   const choosePlant = (i: number) => {
     const s = plants[i]!, { rows } = about(s), [lon, lat] = lonlat(s.x, s.y);
     choose(s.link ?? -1, s.x, s.y, i);
     if (chosen) return;
+    const n = yards?.count(i) ?? 0, all = rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd>${tag("reported", "Reported")}</div>`);
+    if (n) all.push(`<div><dt>Tanks nearest its mark</dt><dd>${tally(i)}</dd>${tag("reported", "Mapped")}</div>`);
+    if (!yards) void tanked().then((came) => came?.count(i) && plantOn === i && choosePlant(i));
     patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
 ${headed(s)}
-${rows.length ? `<dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd>${tag("reported", "Reported")}</div>`).join("")}</dl>` : ""}
+${all.length ? `<dl>${all.join("")}</dl>` : ""}
 ${sourced(s)}${s.known < 2 ? `
-<div class="nat-acts"><button type="button" class="btn go sm" data-do="closer">See it from the air</button></div>
+<div class="nat-acts">${n ? `<button type="button" class="btn go sm" data-do="yard"${standing ? ' aria-busy="true"' : ""}>${standing ? "Loading the ground…" : "See its tanks in 3D"}</button>` : ""}<button type="button" class="btn${n ? "" : " go"} sm" data-do="closer">See it from the air</button></div>
 <p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>` : ""}`);
     side.hidden = false;
     strokes();
@@ -784,7 +805,7 @@ ${sourced(s)}${s.known < 2 ? `
       // Near enough to tell one tank from the next in the photograph.
       const { x, y } = plants[plantOn]!;
       go([x - 1500, y - 1000, x + 1500, y + 1000]);
-    }
+    } else if (what === "yard") void visit(plantOn);
     else if (!chosen) return;
     else if (what === "whole") whole(net.company[chosen.link]!);
     else if (what === "stand") void stand(chosen);
@@ -955,14 +976,39 @@ ${sourced(s)}${s.known < 2 ? `
   });
 
   /* ---------- Standing beside it ---------- */
-  async function stand({ link, x, y }: Chosen) {
+  /** Among a plant's tanks. The line that is told apart is the nearest. */
+  async function visit(plant: number) {
+    const own = (await tanked())?.of(plant);
+    if (!own?.length) return;
+    const { x, y, reach } = spread(own), s = plants[plant]!, away = (i: number) => {
+      const q = nearestOn(map.shape(i), x, y);
+      return Math.hypot(q.x - x, q.y - y);
+    };
+    const near = [6000, 50_000, 500_000].map((r) => map.within(x, y, r)).find((r) => r.length)!;
+    const link = near.reduce((a, b) => (away(b) < away(a) ? b : a)), { kind, rows } = about(s), wet = own.filter((t) => t.roof !== "dome");
+    await stand({ link, x, y }, {
+      name: s.name,
+      kind,
+      colour: KINDS[s.kind].colour,
+      reach,
+      rows: [
+        ...rows.map(([k, v]): [string, string, string, string] => [k, esc(v), "reported", "Reported"]),
+        ["Tanks nearest its mark", tally(plant), "reported", "Mapped"],
+        // At an LNG terminal these are the few that hold water and fuel.
+        ...(wet.length === own.length ? [["Full to the top, those hold", barrels(wet.reduce((a, t) => a + holds(t), 0)), "modelled", "Worked out"] as [string, string, string, string]] : []),
+      ],
+    });
+  }
+  async function stand({ link, x, y }: Chosen, visit?: Visit) {
     if (standing) return;
+    // The button in the panel says that the ground is loading.
+    const panel = () => (chosen ? facing() : plantOn >= 0 && choosePlant(plantOn));
     standing = true;
-    facing();
+    panel();
     try {
-      const { open } = await import("./stand");
+      const [{ open }, round] = await Promise.all([import("./stand"), tanked()]);
       // The station that was picked, or else the largest on this run of the line. The plants begin with the stations, in this order.
-      const at = nearestOn(map.shape(link), x, y), st = facts.stations[plantOn] ?? station(link), reach = 6000;
+      const at = visit ? { x, y, along: 0 } : nearestOn(map.shape(link), x, y), st = facts.stations[plantOn] ?? station(link), reach = 6000;
       const near = map.within(at.x, at.y, reach).filter((i) => {
         const q = nearestOn(map.shape(i), at.x, at.y);
         return Math.hypot(q.x - at.x, q.y - at.y) < reach;
@@ -984,7 +1030,9 @@ ${sourced(s)}${s.known < 2 ? `
         loss: lost(link),
         running: !stopped.has(pumped(link)),
         gas: flow.gas,
-        station: st && Math.hypot(st.x * 10 - at.x, st.y * 10 - at.y) < 1500 ? st : undefined,
+        tanks: round?.near(at.x, at.y, reach) ?? [],
+        visit,
+        station: st && !visit && Math.hypot(st.x * 10 - at.x, st.y * 10 - at.y) < 1500 ? st : undefined,
       });
     } catch (e) {
       say(`The 3D view didn’t open: ${e instanceof Error ? e.message : e}`);
@@ -992,7 +1040,7 @@ ${sourced(s)}${s.known < 2 ? `
     standing = false;
     map.moving = !reduced;
     map.redraw();
-    facing();
+    panel();
   }
 
   /* ---------- Begin ---------- */
