@@ -104,7 +104,23 @@
 .nat-need label { display: flex; justify-content: space-between; }
 .nat-need output { font-weight: 650; }
 .nat-need input { width: 100%; accent-color: var(--marker); }
-.nat-still .nat-need { display: none; }
+.nat-still .nat-need, .nat-still .nat-year { display: none; }
+.nat-year { padding: 0.5rem 0.7rem; font-size: 0.8125rem; width: 21rem; }
+.nat-year[hidden] { display: none; }
+.nat-year > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
+.nat-year .btn { padding: 0.2rem 0.6rem; min-height: 0; font-size: 0.75rem; }
+.nat-year p { color: var(--muted); font-variant-numeric: tabular-nums; }
+.nat-year .gives { color: #ff8fb8; }
+.nat-year .takes { color: #7db9ff; }
+.nat-months { display: grid; grid-template-columns: repeat(12, 1fr); gap: 2px; margin: 0.3rem 0 0.25rem; }
+.nat-months button { border: 0; border-radius: 5px; background: none; padding: 2px 0; display: grid; gap: 1px; color: var(--muted); font-size: 0.6875rem; line-height: 1.2; cursor: pointer; }
+.nat-months button:hover { background: rgb(255 255 255 / 0.07); }
+.nat-months button[aria-pressed="true"] { background: rgb(255 255 255 / 0.16); color: var(--text); font-weight: 650; }
+/* Each column stands on a line that leaves room under it for the gas put into storage. */
+.nat-months i { position: relative; height: 2.7rem; }
+.nat-months i::before, .nat-months i::after { content: ""; position: absolute; left: 18%; right: 18%; }
+.nat-months i::before { bottom: calc(var(--floor) * 100%); height: calc(var(--used) * 100%); border-radius: 2px 2px 0 0; background: linear-gradient(#ff6ba8 calc(var(--from) * 100%), #3fd9c7 0); }
+.nat-months i::after { top: calc((1 - var(--floor)) * 100%); height: calc(var(--into) * 100%); border-radius: 0 0 2px 2px; background: #61adff; }
 .nat-zoom { margin-left: auto; display: flex; border: 1px solid var(--line-2); border-radius: 12px; overflow: clip; background: rgb(7 19 23 / 0.86); }
 .nat-zoom button { min-width: 2.75rem; height: 2.75rem; border: 0; background: none; font-size: 1.1rem; }
 .nat-zoom button + button { border-left: 1px solid var(--line-2); }
@@ -176,6 +192,8 @@
   .nat-foot { left: 0.5rem; right: 0.5rem; bottom: 1.35rem; flex-wrap: wrap; gap: 0.4rem; }
   .nat-legend { order: 3; width: 100%; max-width: none; padding: 0.45rem 0.7rem; }
   .nat-need { flex: 1; }
+  .nat-year { order: 2; width: 100%; }
+  .nat-months i { height: 1.7rem; }
   .nat-scale { bottom: auto; top: -1.6rem; }
   .nat-clock { bottom: auto; top: 14.8rem; width: calc(100% - 1rem); justify-content: space-between; gap: 0.5rem; }
   .nat-clock dl { gap: 0.6rem; align-items: end; }

@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { calendar } from "./calendar";
 import { type Facts, flowFile, unpack } from "./data";
 import { FlowNet } from "./flow";
 import { LIQUID } from "./oil";
@@ -9,6 +10,7 @@ import { PSI } from "./look";
 
 const read = (path: string) => new Uint8Array(readFileSync(join(import.meta.dir, "../..", path)));
 const file = flowFile(unpack(Bun.gunzipSync(read("data/national/flow.bin.gz"))));
+const year = calendar(unpack(Bun.gunzipSync(read("data/national/months.bin.gz"))), file.places);
 const facts: Facts = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/facts.json"), "utf8"));
 const net = await FlowNet.open(read("flow/dist/flow.wasm"), file);
 const start = { flows: net.flows(), pressures: net.pressures(), ...net.totals() };
@@ -69,9 +71,8 @@ test("compressors burn less than the country's pipelines report burning, and no 
 });
 
 /** Steps the network on and gives the gas that came from nowhere, over the most that moves in a step. */
-function made(steps: number, need = 1, step = HOUR) {
-  const put = Array.from(file.arrays.put!);
-  const through = put.reduce((s, v) => s + Math.max(0, v), 0) * step;
+function made(steps: number, need = 1, step = HOUR, put: ArrayLike<number> = file.arrays.put!) {
+  const through = Array.from(put).reduce((s, v) => s + Math.max(0, v), 0) * step;
   let worst = 0;
   for (let h = 0; h < steps; h++) {
     const was = net.totals().pack;
@@ -132,6 +133,27 @@ test("the Demand slider moves the day wherever it is put, by the half hour the p
     expect(Math.sign(net.totals().pack - start.pack)).toBe(Math.sign(1 - need));
     net.reset();
   }
+}, 900_000);
+
+test("every month balances, and with its busiest line shut runs on with no gas made or lost", () => {
+  for (let m = 0; m < 12; m++) {
+    const put = year.put(m);
+    net.load(put);
+    const flows = net.flows(), left = Float64Array.from(put);
+    let run = 0;
+    for (let r = 0; r < file.runs; r++) {
+      left[file.a[r]!]! -= flows[r]!;
+      left[file.b[r]!]! += flows[r]!;
+      if (Math.abs(flows[r]!) > Math.abs(flows[run]!)) run = r;
+    }
+    expect(Math.max(...left.map(Math.abs))).toBeLessThan(Math.abs(flows[run]!) * 1e-4);
+    for (const p of net.pressures()) if (!(p >= 499.9 * PSI && p <= 1000.1 * PSI)) throw Error(`${p / PSI} psi in month ${m + 1}`);
+    net.shut(run, true);
+    expect(made(4, 1, HOUR / 2, put)).toBeLessThan(1e-4);
+  }
+  // And back to the year, as it was.
+  net.load(file.arrays.put!);
+  expect(net.totals().pack).toBeCloseTo(start.pack, -2);
 }, 900_000);
 
 test("friction on oil is Darcy's, with Colebrook's factor", () => {

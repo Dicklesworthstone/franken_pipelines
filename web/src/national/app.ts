@@ -1,20 +1,25 @@
 /** The national map as a reader uses it: look, find, pick a line, shut it, and watch what the gas does. */
 import { $, $$, esc, fmt, reduced } from "../client/lib";
+import { type Calendar, calendar, columns, drawn, full, MONTHS, rock } from "./calendar";
 import { type Abroad, abroad, type Canada, type Facts, fetched, flowFile, type Layer, LAYERS, lines, unzipped } from "./data";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
-import { albers, basis, bore, type Colour, drag, gasFlow, HP, LEGEND, lonlat, long, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, stroll, style, wide, within } from "./look";
+import { albers, basis, bore, type Colour, drag, gasFlow, HP, LEGEND, lonlat, long, MMCFD, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, stroll, style, wide, within } from "./look";
 import { liquids, moving } from "./oil";
 import { patch } from "./patch";
 import { atValve, type Slam, TAKE, type Valve, valve, wash } from "./surge";
 import { type Box, fit, NationalMap, ruler } from "./map";
 
-declare const LINES_URL: string, FLOW_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, CANADA_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
+declare const LINES_URL: string, FLOW_URL: string, MONTHS_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, CANADA_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
 
 /** Seconds of the network's own time in each step of the solver. */
 const STEP = 1800;
 /** Seconds of a wave's own time that pass in each second on the screen. */
 const HURRY = 12;
+/** Milliseconds each month stays when the year is played. */
+const LINGER = 1300;
+/** A gas store giving gas back, taking it in, and neither. */
+const GIVES: [number, number, number] = [1, 0.42, 0.66], TAKES: [number, number, number] = [0.38, 0.68, 1], RESTS: [number, number, number] = [0.8, 0.84, 0.86];
 const el = $(document, "[data-national]");
 const slot = (name: string) => $(el, `[data-slot="${name}"]`);
 const canvas = $<HTMLCanvasElement>(el, ".nat-map");
@@ -104,6 +109,8 @@ async function start() {
       strokes();
     })
     .catch((e) => console.error("Canada’s reported flows didn’t load.", e));
+  /** The gas of each month, the one shown, from 0, or −1 for the year, and the store picked. */
+  let year: Calendar | undefined, month = -1, storeOn = -1;
   const shutRuns = new Set<number>(), stopped = new Set<number>();
   const along = (link: number, c: [number, number, number], width: number, out: number[]) => {
     const p = map.shape(link);
@@ -135,6 +142,13 @@ async function start() {
         // A stroke with no length is drawn as a square dot.
         if (w) out.push(s.x * 10, s.y * 10, s.x * 10, s.y * 10, 0.9, 1, 0.98, w);
       }
+    // The gas stores: by what they hold over a year, and in a month by what they give or take.
+    if (year && shown.has("gas"))
+      year.stores.forEach((s, i) => {
+        const net = month < 0 ? 0 : s.net[month]!, much = month < 0 ? s.holds / 60_000 : Math.abs(net) / 700;
+        const w = (scale > 1 / 700 ? 9 : scale > 1 / 2200 ? 6 : 4) * (0.6 + 1.6 * Math.sqrt(Math.min(1, much))) + (i === storeOn ? 4 : 0);
+        out.push(s.x, s.y, s.x, s.y, ...(i === storeOn ? [1, 1, 1] : [0.03, 0.08, 0.1]), w + 2.5, s.x, s.y, s.x, s.y, ...(Math.abs(net) < 0.5 ? RESTS : net > 0 ? GIVES : TAKES), w);
+      });
     // Canada's reported points: a square in the product's colour, edged in white.
     canada.forEach(({ x, y, layer }, i) => {
       if (!shown.has(layer)) return;
@@ -209,7 +223,14 @@ async function start() {
         facing();
         return say(`The wave can’t be followed here: ${data.why}`);
       }
-      if (data.asked === "reset") returning--;
+      if (data.asked === "reset" || data.asked === "month") returning--;
+      if (data.asked === "month") {
+        const missed = month;
+        tour(false);
+        if (returning || missed < 0) return;
+        to(-1);
+        return say(`The solver couldn’t balance ${MONTHS[missed]}: ${data.why}`);
+      }
       busy = false;
       if (data.asked === "step" && returning) return next();
       run(false);
@@ -234,15 +255,22 @@ async function start() {
       busy = false;
       return next();
     }
-    if (data.because === "reset" && --returning) return;
+    if ((data.because === "reset" || data.because === "month") && --returning) return;
     adopt(data);
-    if (data.because === "open") {
-      ready = true;
+    if (data.because !== "step") {
       opening = data;
       base = data.totals;
       rested = power;
+    }
+    if (data.because === "month") {
+      el.dataset.month = String(month);
+      if (touring) touring = window.setTimeout(() => (month < 11 ? to(month + 1) : tour(false)), LINGER);
+    }
+    if (data.because === "open") {
+      ready = true;
       el.dataset.solved = data.ms.toFixed(0);
       say("");
+      dated();
     } else if (data.because === "step") {
       busy = false;
       if (changed() || hours) hours += STEP / 3600;
@@ -251,7 +279,8 @@ async function start() {
     tell();
     if (chosen) facing();
   };
-  const reset = () => {
+  /** Everything open and running, with the clock at nothing. */
+  const undo = () => {
     shutRuns.clear();
     stopped.clear();
     hours = 0;
@@ -259,14 +288,60 @@ async function start() {
     $<HTMLInputElement>(el, "#nat-need").value = "100";
     slot("need").textContent = "average";
     run(false);
-    ask({ do: "reset" });
     returning++;
-    if (opening) adopt(opening);
     say("");
-    strokes();
     clock.hidden = true;
+  };
+  const reset = () => {
+    undo();
+    ask({ do: "reset" });
+    if (opening) adopt(opening);
+    strokes();
     if (chosen) facing();
   };
+
+  /* ---------- The year ---------- */
+  let touring = 0;
+  const billion = (v: number) => `${fmt(Math.abs(v) / 1000)} billion cubic feet`;
+  /** Says which day the map shows. */
+  const dated = () => {
+    if (!year || !ready) return;
+    slot("year").hidden = false;
+    for (const b of $$(slot("months"), "button")) b.setAttribute("aria-pressed", String(Number(b.dataset.month) === month));
+    const n = year.nation[month], sum = year.days.reduce((a, d) => a + d, 0);
+    slot("when").textContent = n ? `${MONTHS[month]} ${year.year}` : `An average day of ${year.year}`;
+    const used = n?.used ?? year.nation.reduce((a, v, m) => a + v.used * year!.days[m]!, 0) / sum;
+    slot("weather").innerHTML = `${billion(used)} used a day${n ? `, <span class="${drawn(n) > 0 ? "gives" : "takes"}">${fmt(Math.abs(drawn(n)) / 1000)} ${drawn(n) > 0 ? "from" : "into"} storage</span>` : ". Pick a month"}`;
+  };
+  /** Shows the average day of a month, from 0, or with −1 of the year. */
+  const to = (m: number) => {
+    if (!year || !ready || m === month) return;
+    month = m;
+    undo();
+    ask(m < 0 ? { do: "month" } : { do: "month", put: year.put(m) });
+    dated();
+    strokes();
+    if (storeOn >= 0) keeping();
+  };
+  const tour = (on: boolean) => {
+    clearTimeout(touring);
+    touring = Number(on);
+    $(el, '[data-do="tour"]').textContent = on ? "Stop" : "Play the year";
+    if (on) to(month ? 0 : 1);
+  };
+  fetched(MONTHS_URL)
+    .then((file) => {
+      year = calendar(file, flow.places);
+      slot("months").innerHTML = columns(year.nation)
+        .map(({ used, from, into, floor }, m) => {
+          const n = year!.nation[m]!;
+          return `<button type="button" data-month="${m}" aria-pressed="false" aria-label="${MONTHS[m]}: ${billion(n.used)} used a day, ${fmt(Math.abs(drawn(n)) / 1000)} ${drawn(n) > 0 ? "from" : "into"} storage" style="--used:${used.toFixed(4)};--from:${(from / used).toFixed(4)};--into:${into.toFixed(4)};--floor:${floor.toFixed(4)}"><i></i><span>${MONTHS[m]![0]}</span></button>`;
+        })
+        .join("");
+      dated();
+      strokes();
+    })
+    .catch((e) => console.error("The calendar didn’t load.", e));
 
   /** Runs the film of a slammed valve. With less motion asked for, it shows how the line stands at the end. */
   const roll = (slam: Slam) => {
@@ -357,7 +432,7 @@ async function start() {
     chosen = link < 0 ? null : { link, x, y };
     slammed = undefined;
     quiet();
-    awayOn = pointOn = -1;
+    awayOn = pointOn = storeOn = -1;
     if (company >= 0) {
       company = -1;
       paint();
@@ -391,6 +466,32 @@ async function start() {
     side.hidden = false;
     strokes();
   };
+  /** The panel for the store that is picked, in the month that is shown. */
+  const keeping = () => {
+    const s = year!.stores[storeOn]!, net = month < 0 ? 0 : s.net[month]!, state = esc(facts.states[s.state]!), share = month < 0 ? undefined : full(year!, s.state, month);
+    const [lon, lat] = lonlat(s.x, s.y);
+    const rows: [string, string, string][] = [["Holds when full", s.holds < 1000 ? `${fmt(s.holds)} million cubic feet` : `${fmt(s.holds / 1000, s.holds < 20_000 ? 1 : 0)} billion cubic feet`, tag("reported", "Reported")]];
+    if (month >= 0) rows.push([`${net < 0 ? "Takes in" : "Gives back"} in ${MONTHS[month]}`, Math.abs(net) < 0.5 ? "Next to nothing" : gasFlow(net * MMCFD), tag("modelled", "Worked out")]);
+    if (share !== undefined) rows.push([`${state}’s stores at the end of ${MONTHS[month]}`, `${fmt(share * 100)}% full`, tag("reported", "Reported")]);
+    if (s.feet) rows.push(["How deep", `${s.feet[0] === s.feet[1] ? "" : `${fmt(s.feet[0])} to `}${fmt(s.feet[1])} feet`, tag("reported", "Reported")]);
+    if (s.since) rows.push(["In use since", String(s.since), tag("reported", "Reported")]);
+    patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
+<p class="nat-kind" style="--c:${PRODUCT.gas.colour}"><i></i>${PRODUCT.gas.name} · Underground store</p>
+<h2>${esc(s.name)}</h2><p>Gas kept for the winter in ${rock(s)} under ${state}, run by ${esc(s.company)}.${month < 0 ? " Pick a month to see it fill or empty." : ""}</p>
+<dl>${rows.map(([k, v, t]) => `<div><dt>${k}</dt><dd>${v}</dd>${t}</div>`).join("")}</dl>
+<p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
+    side.hidden = false;
+  };
+  /** The nearest store in reach of a place on the screen, or −1. */
+  const storeAt = (sx: number, sy: number, reach: number) => {
+    let best = -1, near = reach;
+    if (shown.has("gas"))
+      year?.stores.forEach(({ x, y }, i) => {
+        const [px, py] = map.toScreen(x, y), d = Math.hypot(px - sx, py - sy);
+        if (d <= near) [best, near] = [i, d];
+      });
+    return best;
+  };
   /** The nearest of Canada's points in reach of a place on the screen, or −1. */
   const pointAt = (sx: number, sy: number, reach: number) => {
     let best = -1, near = reach;
@@ -404,6 +505,13 @@ async function start() {
   const touch = (sx: number, sy: number, reach: number) => {
     const point = pointAt(sx, sy, Math.min(reach, 18));
     if (point >= 0) return choosePoint(point);
+    const kept = storeAt(sx, sy, Math.min(reach, 14));
+    if (kept >= 0) {
+      choose(-1, 0, 0);
+      storeOn = kept;
+      keeping();
+      return strokes();
+    }
     const link = map.pick(sx, sy, reach, visible), far = link < 0 && away ? map.pick(sx, sy, reach, (i) => shown.has(away!.about[i]!.layer), away) : -1;
     if (far >= 0) chooseAway(far);
     else choose(link, ...map.toMap(sx, sy));
@@ -499,14 +607,19 @@ async function start() {
     tip.hidden = true;
   });
   const hover = (at: { x: number; y: number }) => {
-    const point = pointAt(at.x, at.y, 9), link = point < 0 ? map.pick(at.x, at.y, 7, visible) : -1;
-    canvas.style.cursor = link < 0 && point < 0 ? "" : "pointer";
-    tip.hidden = link < 0 && point < 0;
+    const point = pointAt(at.x, at.y, 9), kept = point < 0 ? storeAt(at.x, at.y, 8) : -1, link = point < 0 && kept < 0 ? map.pick(at.x, at.y, 7, visible) : -1;
+    canvas.style.cursor = link < 0 && point < 0 && kept < 0 ? "" : "pointer";
+    tip.hidden = link < 0 && point < 0 && kept < 0;
     if (tip.hidden) return;
     tip.style.translate = `${Math.max(8, Math.min(at.x + 14, map.width - 260))}px ${Math.max(8, at.y - 58)}px`;
     if (point >= 0) {
       const { name, flows } = canada[point]!;
       tip.innerHTML = `<b>${esc(name)}</b>${past(flows[0]!)[1]}`;
+      return;
+    }
+    if (kept >= 0) {
+      const s = year!.stores[kept]!, net = month < 0 ? 0 : s.net[month]!;
+      tip.innerHTML = `<b>${esc(s.name)}</b>${Math.abs(net) < 0.5 ? `Gas store · ${fmt(s.holds / 1000, 1)} billion ft³` : `${net > 0 ? "Gives" : "Takes in"} ${gasFlow(net * MMCFD)}`}`;
       return;
     }
     const q = link < net.gas ? now.flow[link]! : 0;
@@ -578,7 +691,8 @@ async function start() {
     else if (what === "close") {
       choose(-1, 0, 0);
       canvas.focus();
-    } else if (what === "play") run(!playing);
+    } else if (what === "tour") tour(!touring);
+    else if (what === "play") run(!playing);
     else if (what === "reset") reset();
     else if (!chosen) return;
     else if (what === "whole") whole(net.company[chosen.link]!);
@@ -598,6 +712,7 @@ async function start() {
     } else if (what === "shut" || what === "stop") {
       const at = what === "shut" ? runOf(chosen.link) : pumped(chosen.link);
       if (at < 0) return;
+      tour(false);
       if (what === "shut") ask({ do: "shut", run: at, shut: flip(shutRuns, at) });
       else ask({ do: "stop", place: at, off: flip(stopped, at) });
       strokes();
@@ -609,12 +724,16 @@ async function start() {
   el.addEventListener("click", (e) => {
     const b = (e.target as Element).closest<HTMLElement>("button");
     if (!b) return;
+    if (b.dataset.month) {
+      tour(false);
+      return to(Number(b.dataset.month) === month ? -1 : Number(b.dataset.month));
+    }
     if (!b.dataset.layer && !b.dataset.colour) return act(b.dataset.do);
     if (b.dataset.layer) {
       const l = b.dataset.layer as Layer;
       if (!shown.delete(l)) shown.add(l);
       b.setAttribute("aria-pressed", String(shown.has(l)));
-      if ((chosen && !visible(chosen.link)) || (pointOn >= 0 && !shown.has(canada[pointOn]!.layer))) choose(-1, 0, 0);
+      if ((chosen && !visible(chosen.link)) || (pointOn >= 0 && !shown.has(canada[pointOn]!.layer)) || (storeOn >= 0 && !shown.has("gas"))) choose(-1, 0, 0);
     } else {
       colour = b.dataset.colour as Colour;
       for (const o of $$(el, "[data-colour]")) o.setAttribute("aria-pressed", String(o === b));
@@ -628,6 +747,7 @@ async function start() {
     need = Number((e.target as HTMLInputElement).value);
     slot("need").textContent = need === 100 ? "average" : `${need > 100 ? "+" : "−"}${Math.abs(need - 100)}%`;
     if (!ready) return;
+    tour(false);
     ask({ do: "need", scale: need / 100 });
     run(true);
     tell();

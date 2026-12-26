@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { calendar, columns, drawn, full, rock } from "./calendar";
 import { abroad, type Canada, type Facts, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
 import { downstream, painted } from "./flow";
 import { clear, crowns, flat, laid, mercator, surface, unmercator } from "./ground";
@@ -122,6 +123,43 @@ test("the gas that reaches a place leaves it, but for what is put in or taken ou
     moved = Math.max(moved, Math.abs(flow.flow[r]!));
   }
   expect(Math.max(...left.map(Math.abs))).toBeLessThan(moved * 1e-4);
+});
+
+test("the twelve months add up to the year at every place, and stores give in winter and take in summer", () => {
+  const f = flowFile(unpack(Bun.gunzipSync(file("flow.bin.gz")))), year = calendar(unpack(Bun.gunzipSync(file("months.bin.gz"))), f.places);
+  const days = year.days.reduce((a, d) => a + d, 0), months = year.days.map((_, m) => year.put(m));
+  let apart = 0, all = 0;
+  for (let p = 0; p < f.places; p++) {
+    const mean = months.reduce((sum, put, m) => sum + put[p]! * year.days[m]!, 0) / days, was = f.arrays.put![p]!;
+    apart += Math.abs(mean - was);
+    all += Math.abs(was);
+  }
+  expect(apart / all).toBeLessThan(0.02);
+  for (const m of [0, 1, 11]) expect(drawn(year.nation[m]!)).toBeGreaterThan(5000);
+  for (const m of [4, 5, 8]) expect(drawn(year.nation[m]!)).toBeLessThan(-5000);
+  // Of the 48 states' figures and the stores', either could have been read wrong. They are shared out from the one to the other.
+  for (const [m, n] of year.nation.entries()) expect(Math.abs(year.stores.reduce((sum, s) => sum + s.net[m]!, 0) - drawn(n))).toBeLessThan(150);
+});
+
+test("every store lies in its own state, no fuller than it can be", () => {
+  const f = flowFile(unpack(Bun.gunzipSync(file("flow.bin.gz")))), year = calendar(unpack(Bun.gunzipSync(file("months.bin.gz"))), f.places);
+  const states: Record<string, number[][]> = JSON.parse(file("states.json").toString());
+  expect(year.stores.length).toBeGreaterThan(350);
+  for (const s of year.stores) {
+    if (!states[s.state]!.some((ring) => within(ring, s.x / 100, s.y / 100))) throw Error(`${s.name} isn't in ${s.state}`);
+    expect(s.name && s.company && rock(s)).toBeTruthy();
+    expect(s.net.length).toBe(12);
+  }
+  for (const state of Object.keys(year.stored)) for (let m = 0; m < 12; m++) expect(year.stored[state]![m]! / year.holds[state]!).toBeLessThan(1.25);
+  expect(full(year, "MI", 9)!).toBeGreaterThan(full(year, "MI", 2)! + 0.3);
+  expect(full(year, "FL", 0)).toBeUndefined();
+});
+
+test("a month's column is as tall as its gas, with storage at the top or hanging below", () => {
+  const month = { made: 0, power: 0, gave: 0, took: 0 };
+  const [winter, summer] = columns([{ ...month, used: 80, gave: 30, took: 10 }, { ...month, used: 40, took: 20 }]);
+  expect(winter).toEqual({ used: 0.8, from: 0.2, into: 0, floor: 0.2 });
+  expect(summer).toEqual({ used: 0.4, from: 0, into: 0.2, floor: 0.2 });
 });
 
 test("every run joins two places and has a size, as the solver demands", () => {

@@ -11,9 +11,12 @@ export type Asked =
   | { do: "need"; scale: number }
   | { do: "friction"; lines: Float64Array }
   | { do: "wave"; room: Float64Array; places: number; pieces: number; marks: number; call: number }
+  /** The average day of a month, by what it puts in at each place, or with nothing given, of the year. */
+  | { do: "month"; put?: Float32Array }
   | { do: "reset" };
+export type Because = "open" | "step" | "reset" | "month";
 export type Told =
-  | { said: "state"; flows: Float64Array; pressures: Float64Array; served: Float64Array; working: Float64Array; flow: Float32Array; pressure: Float32Array; totals: Totals; ms: number; because: "open" | "step" | "reset" }
+  | { said: "state"; flows: Float64Array; pressures: Float64Array; served: Float64Array; working: Float64Array; flow: Float32Array; pressure: Float32Array; totals: Totals; ms: number; because: Because }
   | { said: "stopped"; place: number; count: number }
   | { said: "friction"; loss: Float64Array }
   | { said: "wave"; slam: Slam; call: number }
@@ -22,7 +25,7 @@ export type Told =
 const page = self as unknown as { postMessage(told: Told, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent<Asked>) => void) | null };
 let file: FlowFile, net: FlowNet;
 
-function state(ms: number, because: "open" | "step" | "reset") {
+function state(ms: number, because: Because) {
   const flows = net.flows(), pressures = net.pressures(), served = net.served(), working = net.working();
   const { flow, pressure } = painted(file, flows, pressures);
   page.postMessage({ said: "state", flows, pressures, served, working, flow, pressure, totals: net.totals(), ms, because }, [flows.buffer, pressures.buffer, served.buffer, working.buffer, flow.buffer, pressure.buffer]);
@@ -53,6 +56,9 @@ page.onmessage = ({ data }) => {
       } else if (data.do === "reset") {
         net.reset();
         state(performance.now() - from, "reset");
+      } else if (data.do === "month") {
+        net.load(data.put ?? file.arrays.put!);
+        state(performance.now() - from, "month");
       } else if (data.do === "shut") net.shut(data.run, data.shut);
       else if (data.do === "need") net.need(data.scale);
       else if (data.do === "friction") page.postMessage({ said: "friction", loss: net.friction(data.lines) });

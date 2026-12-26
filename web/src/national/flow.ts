@@ -37,17 +37,21 @@ export class FlowNet {
   static async open(bytes: BufferSource, file: FlowFile) {
     const { instance } = (await WebAssembly.instantiate(bytes, {})) as unknown as WebAssembly.WebAssemblyInstantiatedSource;
     const net = new FlowNet(instance.exports as unknown as Exports, file);
-    const { places, runs, arrays, head } = file;
+    net.load(file.arrays.put!);
+    return net;
+  }
+  /** Opens the network with this much gas put in at each place, everything open and running. */
+  load(put: ArrayLike<number>) {
+    const file = this.file, { places, runs, arrays, head } = file;
     const n = 4 + runs * 8 + places * 3;
-    const at = net.x.fl_room(n);
-    const room = new Float64Array(net.x.memory.buffer, at, n);
+    const at = this.x.fl_room(n);
+    const room = new Float64Array(this.x.memory.buffer, at, n);
     room.set([head.zrt, head.rho, MU, head.rough]);
     // A network fitted to no reports has no drives.
     const drive = arrays.drive ?? new Float32Array(runs);
     [file.a, file.b, arrays.k!, arrays.volume!, arrays.bore!, arrays.pipes!, arrays.flow!, drive].forEach((v, i) => room.set(v, 4 + i * runs));
-    [arrays.height!, arrays.put!, arrays.pumping!].forEach((v, i) => room.set(v, 4 + runs * 8 + i * places));
-    net.told(net.x.fl_open(places, runs));
-    return net;
+    [arrays.height!, put, arrays.pumping!].forEach((v, i) => room.set(v, 4 + runs * 8 + i * places));
+    this.told(this.x.fl_open(places, runs));
   }
   /** Passes a result on, or throws the solver's own reason for refusing. */
   private told(v: number) {
