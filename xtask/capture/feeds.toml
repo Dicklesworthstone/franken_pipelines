@@ -66,7 +66,7 @@ window_cap = 3
 backoff_w0_secs = 5
 backoff_wmax_secs = 3600
 
-# Fixed 9 allow-listed feeds (§56.4 / BD-232)
+# Fixed 11 allow-listed feeds (§56.4 / BD-232): nine GETs, plus the two RM26-6 workbook POSTs below.
 [[feed]]
 id = "ferc.ecollection.rss"
 host = "ecollection.ferc.gov"
@@ -89,6 +89,38 @@ host = "elibrary.ferc.gov"
 url = "https://elibrary.ferc.gov/eLibraryWebAPI/api/File/GetFileListFromP8/20260424-4000"
 cadence = "once"
 conditional_get = false
+max_retries = 3
+
+# RM26-6 NOPR (accession 20251120-3018) workbook: eLibrary file EF046C68-0F9D-CFBF-8643-9AA1BC300000,
+# 1,108,256 bytes in the file list above. eLibrary serves a file only to this POST, which the owner
+# admitted on 2026-12-26 (BD-232). The body is the one the eLibrary app sends, pinned with its digest.
+[[feed]]
+id = "ferc.elibrary.rm26-6.nopr.workbook"
+host = "elibrary.ferc.gov"
+url = "https://elibrary.ferc.gov/eLibraryWebAPI/api/File/DownloadP8File"
+method = "POST"
+post_body = '{"FileType":"","accession":"","fileid":0,"FileIDAll":"","fileidLst":["EF046C68-0F9D-CFBF-8643-9AA1BC300000"],"Islegacy":false}'
+post_body_sha256 = "sha256:e869855c6370c6a6e9bb6ee95a13501ddf2d0b7958be675f68e62fbc475fad80"
+post_content_type = "application/json"
+cadence = "once"
+conditional_get = false
+expected_bytes = 1108256
+max_retries = 3
+
+# RM26-6 final rule (accession 20260424-4000) workbook: eLibrary file 1AE2E798-F9A4-C679-8D81-9DC0E6300000,
+# 3,434,276 bytes in the file list above. eLibrary serves a file only to this POST, which the owner
+# admitted on 2026-12-26 (BD-232). The body is the one the eLibrary app sends, pinned with its digest.
+[[feed]]
+id = "ferc.elibrary.rm26-6.final.workbook"
+host = "elibrary.ferc.gov"
+url = "https://elibrary.ferc.gov/eLibraryWebAPI/api/File/DownloadP8File"
+method = "POST"
+post_body = '{"FileType":"","accession":"","fileid":0,"FileIDAll":"","fileidLst":["1AE2E798-F9A4-C679-8D81-9DC0E6300000"],"Islegacy":false}'
+post_body_sha256 = "sha256:9f2cd9d8f3646bda7b2f7fdb7de6e59e701505ada76226d54557f715c753db8a"
+post_content_type = "application/json"
+cadence = "once"
+conditional_get = false
+expected_bytes = 3434276
 max_retries = 3
 
 [[feed]]
@@ -138,3 +170,6 @@ url = "https://ir.eia.gov/ngs/wngsr.csv"
 cadence = "weekly"
 conditional_get = true
 max_retries = 3
+# The URL answers 302 to a CloudFront URL signed for the release week. The owner admitted that one hop on
+# 2026-12-26 (BD-232): this exact path plus a query, on this host, as its own budgeted request.
+redirect_hop = "https://ir.eia.gov/secure/ngs/wngsr.csv"

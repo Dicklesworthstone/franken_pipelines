@@ -1,27 +1,48 @@
 # Manual terms reading for ir.eia.gov (BD-232, §46.6, §47.2, INV-DATA-02).
-# Disallow list mirrors §46.6's documented EIA robots.txt paths; `/ngs/wngsr.csv` is allowed.
-# Honest initial posture: `automated_access = "unknown"` fails closed with 340 (TermsUnresolved)
-# until the operator records the exact `terms_sha256` and `robots_sha256` of the bytes read
-# and updates `automated_access` before starting week-1 live capture.
+# Reading: the owner's, given in a question dialog on 2026-12-26 (recorded on fpl-bd-232-ze8): automated
+# access silent. EIA's copyright and reuse page says its publications are in the public domain and says
+# nothing about automated access.
+# Bytes: fetched by NobleForest on 2026-12-26 with the client string below. terms_url answered 200 (52,585 bytes).
+# https://ir.eia.gov/robots.txt answered 403 with a 12,194-byte HTML access page
+# (sha256:61a25b3d3cdf00c369dee8c8dc26a0001ee0a40cd4bcc9c628c23ccd070d92d7), so this record applies the stricter
+# https://www.eia.gov/robots.txt (200, 718 bytes): every `Disallow` of its `User-agent: *` group below. Its
+# `Allow` lines are not modelled, which only refuses more. /ngs/ and /secure/ngs/ are not disallowed.
 
 schema = 1
 host = "ir.eia.gov"
-reader_role = "operator_pending_manual_reading"
-read_at = "2026-11-29T22:00:00Z"
+reader_role = "owner"
+read_at = "2026-12-26T01:55:00Z"
 terms_url = "https://www.eia.gov/about/copyrights_reuse.php"
-terms_sha256 = ""
-robots_sha256 = ""
+terms_sha256 = "sha256:1a78c6ed1cefa36869456afc47b7bf00e93824ce200934268e389fa2deb18822"
+robots_sha256 = "sha256:0e3264650ea99daf72b4aa98233e64b3d1583b1480c2a3755857c41a20743c16"
 client_string = "franken-pipelines-bootstrap/0.1 (+https://github.com/Dicklesworthstone/franken_pipelines)"
 robots_disallow = [
+    "/_*/",
     "/archive/",
     "/*archive/",
-    "/reports/",
-    "/state/maps/Pipelines/",
-    "/rss",
-    "/survey",
+    "/archive*/",
+    "/beta/",
+    "/cfapps/",
+    "/CFIDE/",
+    "/CFusionMX7/",
+    "/coal/annual/images/",
+    "/coal/images/",
     "/dailyrpt",
+    "/global/",
+    "/images_old/",
+    "/maintenance/",
+    "/naturalgas/weekly/archivenew_ngwu",
+    "/oil_gas/",
+    "/oit/",
+    "/reports/",
+    "/rss",
+    "/scripts",
+    "/state/maps/Pipelines/",
+    "/styles",
+    "/survey",
+    "/w3c/",
 ]
-automated_access = "unknown"
+automated_access = "silent"
 licence_class = "L0"
 requires_key = false
 is_ebb = false

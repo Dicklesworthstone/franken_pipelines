@@ -1,19 +1,21 @@
 # Manual terms reading for cer-rec.gc.ca (BD-232, §46.11, §47.2, §47.5, INV-DATA-02).
-# Open Government Licence - Canada (L1).
-# Honest initial posture: `automated_access = "unknown"` fails closed with 340 (TermsUnresolved)
-# until the operator records the exact `terms_sha256` and `robots_sha256` of the bytes read
-# and updates `automated_access` before starting week-1 live capture.
+# Reading: the owner's, given in a question dialog on 2026-12-26 (recorded on fpl-bd-232-ze8): automated
+# access permitted. The Open Government Licence - Canada (L1) lets anyone copy, modify and publish the
+# information for any lawful purpose, with attribution; it says nothing against automated access.
+# Bytes: fetched by NobleForest on 2026-12-26 with the client string below. terms_url answered 200 (23,454 bytes);
+# https://cer-rec.gc.ca/robots.txt answered 200 (741 bytes). Its `User-agent: *` groups disallow only
+# /fracfocus and /bin; the named-agent groups (Titan, WebZip, ...) do not match this client.
 
 schema = 1
 host = "cer-rec.gc.ca"
-reader_role = "operator_pending_manual_reading"
-read_at = "2026-11-29T22:00:00Z"
+reader_role = "owner"
+read_at = "2026-12-26T01:55:00Z"
 terms_url = "https://open.canada.ca/en/open-government-licence-canada"
-terms_sha256 = ""
-robots_sha256 = ""
+terms_sha256 = "sha256:a4b2d099ea34eeee5c1304a4930c075142887c5c25a220d9c82ffce9820f0d0d"
+robots_sha256 = "sha256:e5ccb00ed202fc1daee7c6a39e1b0ca977a9fb222e6d149be9103e5076359b83"
 client_string = "franken-pipelines-bootstrap/0.1 (+https://github.com/Dicklesworthstone/franken_pipelines)"
-robots_disallow = []
-automated_access = "unknown"
+robots_disallow = ["/fracfocus", "/bin"]
+automated_access = "permitted"
 licence_class = "L1"
 requires_key = false
 is_ebb = false

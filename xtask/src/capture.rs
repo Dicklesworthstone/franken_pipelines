@@ -54,6 +54,14 @@ const TERMS_MAX_AGE_SECS: i64 = 90 * 86_400;
 const PAUSE_AFTER_SIX_FAILURES_SECS: u64 = 24 * 3_600;
 const MAX_CONSECUTIVE_FAILURES: u32 = 6;
 
+// Owner decisions of 2026-12-26 (BD-232). eLibrary serves a file only to a POST with a JSON body, so a feed may
+// pin one exact body; and EIA's storage CSV answers 302 to a weekly signed URL, so a feed may name the one
+// redirect target it follows. Both stay inside the hashed manifest.
+const POST_CONTENT_TYPE: &str = "application/json";
+const MAX_POST_BODY_BYTES: usize = 1_024;
+const MAX_REDIRECT_HOP_URL_BYTES: usize = 4_096;
+const OUTCOME_REDIRECT_HOP: &str = "skipped{redirect_hop}";
+
 const REFUSAL_TERMS_UNRESOLVED: u16 = 340;
 const REFUSAL_ROBOTS_DISALLOWED: u16 = 341;
 const REFUSAL_ACCESS_CONTROL: u16 = 342;
@@ -349,6 +357,30 @@ pub(crate) struct FeedSpec {
     pub(crate) conditional_get: bool,
     pub(crate) expected_bytes: Option<u64>,
     pub(crate) max_retries: u32,
+    /// The exact JSON body of a pinned POST. Only a `once` feed with no conditional GET and a pinned size may
+    /// carry one; every other feed is a GET.
+    pub(crate) post_body: Option<String>,
+    /// The one redirect this feed may follow: `<scheme>://<host><path>` on the feed's own host, which the
+    /// `Location` must equal up to a non-empty query. No other redirect is ever followed.
+    pub(crate) redirect_hop: Option<String>,
+}
+
+impl FeedSpec {
+    pub(crate) fn method(&self) -> &'static str {
+        if self.post_body.is_some() { "POST" } else { "GET" }
+    }
+}
+
+/// True when `location` is `hop_base` followed by `?` and a non-empty query of visible ASCII, within the length
+/// cap, with no fragment and no key-like parameter. A longer path, another host or port, or no query is refused.
+pub(crate) fn is_allowed_redirect_hop(hop_base: &str, location: &str) -> bool {
+    let Some(query) = location.strip_prefix(hop_base).and_then(|rest| rest.strip_prefix('?')) else {
+        return false;
+    };
+    !query.is_empty()
+        && location.len() <= MAX_REDIRECT_HOP_URL_BYTES
+        && location.bytes().all(|b| b.is_ascii_graphic())
+        && parse_url(location).is_ok_and(|url| !is_keyed_url(&url))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -613,6 +645,66 @@ pub(crate) fn parse_manifest_bytes(raw: &[u8], file_label: &str) -> Result<Captu
             .and_then(toml_lite::Value::as_i64)
             .and_then(|x| u32::try_from(x).ok())
             .unwrap_or(3);
+        let has_post_field = ["post_body", "post_body_sha256", "post_content_type"]
+            .iter()
+            .any(|&k| tbl.get(k).is_some());
+        let post_body = match tbl.get("method").map(|v| v.as_str()) {
+            None | Some(Some("GET")) => {
+                if has_post_field {
+                    return Err(format!(
+                        "capture_manifest_post ({file_label}): GET feed `{id}` declares a request body"
+                    ));
+                }
+                None
+            }
+            Some(Some("POST")) => {
+                let body = req_str(tbl, "post_body", "[[feed]]")?;
+                let body_sha256 = req_str(tbl, "post_body_sha256", "[[feed]]")?;
+                let content_type = req_str(tbl, "post_content_type", "[[feed]]")?;
+                let refuse = |why: &str| {
+                    Err(format!("capture_manifest_post ({file_label}): POST feed `{id}` {why}"))
+                };
+                if content_type != POST_CONTENT_TYPE {
+                    return refuse("must send application/json");
+                }
+                if body.is_empty() || body.len() > MAX_POST_BODY_BYTES
+                    || !body.bytes().all(|b| (0x20..=0x7e).contains(&b)) || body.starts_with('@')
+                {
+                    return refuse("needs a body of 1 to 1,024 printable ASCII bytes not starting with `@`");
+                }
+                if sha256::prefixed_digest(body.as_bytes()) != body_sha256 {
+                    return refuse("post_body_sha256 does not match post_body");
+                }
+                if cadence != "once" || conditional_get || expected_bytes.is_none() || parsed.query.is_some() {
+                    return refuse("must be cadence once, conditional_get = false, a pinned expected_bytes and no query");
+                }
+                Some(body.to_owned())
+            }
+            _ => {
+                return Err(format!(
+                    "capture_manifest_method ({file_label}): feed `{id}` method must be GET or POST"
+                ));
+            }
+        };
+        let redirect_hop = match tbl.get("redirect_hop") {
+            None => None,
+            Some(v) => {
+                let hop = v
+                    .as_str()
+                    .ok_or_else(|| format!("[[feed]] `{id}`: redirect_hop must be a string"))?;
+                let hop_url = parse_url(hop)?;
+                if post_body.is_some() || hop_url.scheme != parsed.scheme || hop_url.host != host
+                    || hop_url.port != parsed.port || hop_url.query.is_some() || hop_url.path == parsed.path
+                    || hop.len() >= MAX_REDIRECT_HOP_URL_BYTES
+                {
+                    return Err(format!(
+                        "capture_manifest_redirect_hop ({file_label}): feed `{id}` may name one GET hop on its own \
+                         scheme, host and port, to another path, with no query"
+                    ));
+                }
+                Some(hop.to_owned())
+            }
+        };
         if feeds.contains_key(&id) {
             return Err(format!(
                 "capture_manifest_duplicate_feed ({file_label}): duplicate feed id `{id}`"
@@ -628,6 +720,8 @@ pub(crate) fn parse_manifest_bytes(raw: &[u8], file_label: &str) -> Result<Captu
                 conditional_get,
                 expected_bytes,
                 max_retries,
+                post_body,
+                redirect_hop,
             },
         );
     }
@@ -1600,7 +1694,11 @@ fn validate_capture_receipts(
 
     for (index, e) in entries.iter().enumerate() {
         let invalid = |reason: &str| format!("capture_receipt_invalid at seq {}: {reason}", e.seq);
-        if e.feed != feed_id || e.method != "GET"
+        let method_ok = match feed {
+            Some(f) => e.method == f.method(),
+            None => e.method == "GET" || e.method == "POST",
+        };
+        if e.feed != feed_id || !method_ok
             || e.request_id != format!("req-{feed_id}-{:06}", e.seq)
         {
             return Err(invalid("feed, method or request identity mismatch"));
@@ -1653,11 +1751,27 @@ fn validate_capture_receipts(
                 return Err(format!("handoff_client_profile_drift at seq {}", e.seq));
             }
             if spent == 1 {
-                validate_observed_curl_exec(e, &m.client)?;
+                validate_observed_curl_exec(e, &m.client, f.post_body.as_deref())?;
             }
+            // The one hop a feed may follow is admitted only right after the 3xx that named it, in the same poll.
+            let follows_hop = e.event == "request" && index > 0
+                && f.redirect_hop.as_deref().is_some_and(|base| is_allowed_redirect_hop(base, &e.url))
+                && {
+                    let p = &entries[index - 1];
+                    p.event == "request" && p.outcome == OUTCOME_REDIRECT_HOP && p.url == f.url
+                        && p.location.as_deref() == Some(e.url.as_str()) && p.started_at == e.started_at
+                };
             // Pre-dispatch refusals may record the off-list target they rejected.
-            if (spent == 1 || e.event != "request") && (e.host != f.host || e.url != f.url) {
+            if (spent == 1 || e.event != "request") && (e.host != f.host || (e.url != f.url && !follows_hop)) {
                 return Err(invalid("receipt endpoint differs from allow-listed feed"));
+            }
+            if e.outcome == OUTCOME_REDIRECT_HOP
+                && !(spent == 1 && e.url == f.url
+                    && e.status.is_some_and(|s| matches!(s, 301 | 302 | 303 | 307 | 308))
+                    && f.redirect_hop.as_deref().zip(e.location.as_deref())
+                        .is_some_and(|(base, location)| is_allowed_redirect_hop(base, location)))
+            {
+                return Err(invalid("redirect hop receipt lacks the feed's allowed 3xx"));
             }
             let hb = m.host_budgets.get(&f.host).ok_or_else(|| invalid("missing host budget"))?;
             if e.budget_before > hb.window_cap || e.budget_after > hb.window_cap {
@@ -1899,6 +2013,7 @@ fn pinned_request_command(
     url: &str,
     etag: Option<&str>,
     last_modified: Option<&str>,
+    post_body: Option<&str>,
     hdr_path: &Path,
     body_path: &Path,
 ) -> Result<Command, String> {
@@ -1934,6 +2049,13 @@ fn pinned_request_command(
     if let Some(lm) = last_modified {
         cmd.arg("-H").arg(format!("If-Modified-Since: {lm}"));
     }
+    // A pinned POST sends its manifest body verbatim; `--data-binary` makes curl use POST and keeps the bytes.
+    if let Some(body) = post_body {
+        cmd.arg("-H")
+            .arg(format!("Content-Type: {POST_CONTENT_TYPE}"))
+            .arg("--data-binary")
+            .arg(body);
+    }
 
     cmd.arg("--").arg(url);
     Ok(cmd)
@@ -1944,6 +2066,7 @@ fn execute_pinned_curl(
     url: &str,
     etag: Option<&str>,
     last_modified: Option<&str>,
+    post_body: Option<&str>,
     tmp_dir: &Path,
 ) -> Result<HttpResponse, String> {
     fs::create_dir_all(tmp_dir)
@@ -1967,7 +2090,7 @@ fn execute_pinned_curl(
         ));
     }
 
-    let mut cmd = pinned_request_command(client, url, etag, last_modified, &hdr_path, &body_path)?;
+    let mut cmd = pinned_request_command(client, url, etag, last_modified, post_body, &hdr_path, &body_path)?;
     let argv = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
     let t0 = Instant::now();
     let out = cmd
@@ -2082,7 +2205,7 @@ fn make_base_entry(
         client_profile_sha256: manifest.client.profile_sha256.clone(),
         client_user_agent: manifest.client.user_agent.clone(),
         client_exec: None,
-        method: "GET".to_owned(),
+        method: manifest.feeds.get(feed_id).map_or("GET", FeedSpec::method).to_owned(),
         url: url.to_owned(),
         started_at: now_str.to_owned(),
         ended_at: now_str.to_owned(),
@@ -2298,19 +2421,53 @@ pub(crate) fn poll_feed(
         .get(&feed.host)
         .ok_or_else(|| format!("missing host budget for `{}`", feed.host))?;
 
-    let send_etag = if feed.conditional_get {
-        state.last_etag.as_deref()
-    } else {
-        None
-    };
-    let send_lm = if feed.conditional_get {
-        state.last_modified.as_deref()
-    } else {
-        None
-    };
+    // A hop feed's validators belong to its hop target, so only the hop request sends them.
+    let conditional = feed.conditional_get && feed.redirect_hop.is_none();
+    let send_etag = if conditional { state.last_etag.as_deref() } else { None };
+    let send_lm = if conditional { state.last_modified.as_deref() } else { None };
     let tmp_dir = capture_dir.join(".tmp");
-    let resp = execute_pinned_curl(&manifest.client, target_url_str, send_etag, send_lm, &tmp_dir)?;
+    let resp = execute_pinned_curl(
+        &manifest.client, target_url_str, send_etag, send_lm, feed.post_body.as_deref(), &tmp_dir,
+    )?;
+    let ctx = ResponseContext {
+        manifest,
+        feed,
+        hb,
+        prior_failures: state.consecutive_failures,
+        opts,
+        capture_dir,
+    };
+    let hop_target = classify_response(&ctx, resp, &mut entry, true)?;
+    let first_line_sha256 = append_log_entry(&log_path, &entry)?;
+    let Some(hop_url) = hop_target else {
+        return Ok(PollResult {
+            entry,
+            request_sent: true,
+        });
+    };
+    follow_redirect_hop(&ctx, terms_opt.as_ref(), &client_version, &state, &entry, first_line_sha256, &hop_url)
+}
 
+#[derive(Clone, Copy)]
+struct ResponseContext<'a> {
+    manifest: &'a CaptureManifest,
+    feed: &'a FeedSpec,
+    hb: &'a HostBudget,
+    prior_failures: u32,
+    opts: &'a PollOptions,
+    capture_dir: &'a Path,
+}
+
+/// Records in `entry` what one response means (BD-232 acceptance 5: a 304, a truncated body and a length
+/// mismatch never become `captured`). Returns the redirect target only when `hop_allowed` and the response
+/// is a 3xx to the feed's one allowed hop.
+fn classify_response(
+    ctx: &ResponseContext<'_>,
+    resp: HttpResponse,
+    entry: &mut CaptureLogEntry,
+    hop_allowed: bool,
+) -> Result<Option<String>, String> {
+    let ResponseContext { manifest, feed, hb, prior_failures, opts, capture_dir } = *ctx;
     entry.client_exec = Some(resp.exec);
     entry.ended_at = format_rfc3339_utc_secs(opts.now_epoch);
     entry.status = if resp.status > 0 {
@@ -2326,7 +2483,6 @@ pub(crate) fn poll_feed(
     entry.retry_after = resp.retry_after.clone();
     entry.bytes = Some(resp.body.len() as u64);
 
-    // Classify response strictly per BD-232 acceptance criteria.
     if let Some(err_detail) = resp.transport_error {
         if err_detail.starts_with("partial_file:") {
             entry.outcome = "gap{incomplete}".to_owned();
@@ -2335,7 +2491,7 @@ pub(crate) fn poll_feed(
         } else {
             entry.outcome = "error{transport}".to_owned();
         }
-        entry.consecutive_failures = state.consecutive_failures.saturating_add(1);
+        entry.consecutive_failures = prior_failures.saturating_add(1);
         let wait = compute_backoff_secs(
             hb.backoff_w0_secs,
             hb.backoff_wmax_secs,
@@ -2345,11 +2501,7 @@ pub(crate) fn poll_feed(
             entry.seq,
         );
         entry.cooldown_until = Some(format_rfc3339_utc_secs(opts.now_epoch + wait as i64));
-        append_log_entry(&log_path, &entry)?;
-        return Ok(PollResult {
-            entry,
-            request_sent: true,
-        });
+        return Ok(None);
     }
 
     match resp.status {
@@ -2362,17 +2514,22 @@ pub(crate) fn poll_feed(
             entry.retry_after_until = None;
         }
         301 | 302 | 303 | 307 | 308 => {
-            // Never auto-follow! Only an exact allow-listed target could be polled next.
-            let target_on_allowlist = resp
-                .location
-                .as_deref()
-                .is_some_and(|loc| manifest.feeds.values().any(|f| f.url == loc));
+            // Never auto-follow! Only the feed's one declared hop, or an exact allow-listed target polled
+            // later, may be requested next.
+            entry.sha256 = None;
+            let location = resp.location.as_deref();
+            if let Some(hop) = location.filter(|loc| {
+                hop_allowed && feed.redirect_hop.as_deref().is_some_and(|base| is_allowed_redirect_hop(base, loc))
+            }) {
+                entry.outcome = OUTCOME_REDIRECT_HOP.to_owned();
+                return Ok(Some(hop.to_owned()));
+            }
+            let target_on_allowlist = location.is_some_and(|loc| manifest.feeds.values().any(|f| f.url == loc));
             entry.outcome = if target_on_allowlist {
                 "skipped{redirect_allowlisted}".to_owned()
             } else {
                 "refused{redirect_offlist}".to_owned()
             };
-            entry.sha256 = None;
         }
         401 | 403 => {
             entry.outcome = "refused{342 AccessControlPresent}".to_owned();
@@ -2380,7 +2537,7 @@ pub(crate) fn poll_feed(
             entry.sha256 = None;
         }
         429 | 503 => {
-            entry.consecutive_failures = state.consecutive_failures.saturating_add(1);
+            entry.consecutive_failures = prior_failures.saturating_add(1);
             let ra_secs = resp
                 .retry_after
                 .as_deref()
@@ -2409,11 +2566,7 @@ pub(crate) fn poll_feed(
             {
                 entry.outcome = "gap{incomplete}".to_owned();
                 entry.sha256 = None;
-                append_log_entry(&log_path, &entry)?;
-                return Ok(PollResult {
-                    entry,
-                    request_sent: true,
-                });
+                return Ok(None);
             }
             // Check expected_bytes if pinned by feed spec (e.g. RM26-6 workbooks).
             if let Some(expected) = feed.expected_bytes
@@ -2421,11 +2574,7 @@ pub(crate) fn poll_feed(
             {
                 entry.outcome = "gap{length_mismatch}".to_owned();
                 entry.sha256 = None;
-                append_log_entry(&log_path, &entry)?;
-                return Ok(PollResult {
-                    entry,
-                    request_sent: true,
-                });
+                return Ok(None);
             }
             let (obj_sha256, _path) = store_immutable_object(capture_dir, &feed.id, &resp.body)?;
             entry.sha256 = Some(obj_sha256.clone());
@@ -2436,15 +2585,65 @@ pub(crate) fn poll_feed(
             entry.retry_after_until = None;
         }
         other => {
-            entry.consecutive_failures = state.consecutive_failures.saturating_add(1);
+            entry.consecutive_failures = prior_failures.saturating_add(1);
             entry.outcome = format!("gap{{http_{other}}}");
             entry.sha256 = None;
         }
     }
+    Ok(None)
+}
 
-    append_log_entry(&log_path, &entry)?;
+/// Requests the one hop a 3xx named (owner decision of 2026-12-26, BD-232) as its own logged request, in the
+/// same poll: terms and robots are checked for the hop's path, the host budget and rate are replayed after
+/// the first request, only the hop sends the feed's validators, and a second redirect is never followed.
+fn follow_redirect_hop(
+    ctx: &ResponseContext<'_>,
+    terms: Option<&TermsReading>,
+    client_version: &str,
+    state: &FeedState,
+    first: &CaptureLogEntry,
+    first_line_sha256: String,
+    hop_url: &str,
+) -> Result<PollResult, String> {
+    let ResponseContext { manifest, feed, opts, capture_dir, .. } = *ctx;
+    let log_path = feed_log_path(capture_dir, &feed.id)?;
+    let admission = compute_host_admission(capture_dir, manifest, &feed.host, opts.now_epoch)?;
+    let entry_context = CaptureEntryContext {
+        manifest,
+        feed_id: &feed.id,
+        host: &feed.host,
+        url: hop_url,
+        terms_sha256: first.terms_sha256.as_deref(),
+        client_version,
+        now_str: &first.started_at,
+        budget: admission.remaining_budget,
+        jitter_seed: opts.jitter_seed,
+    };
+    let mut hop = make_base_entry("request", first.seq + 1, Some(first_line_sha256), &entry_context);
+    hop.consecutive_failures = first.consecutive_failures;
+    hop.cooldown_until = first.cooldown_until.clone();
+    hop.retry_after_until = first.retry_after_until.clone();
+    hop.slot = first.slot.clone();
+    hop.last_object_sha256 = first.last_object_sha256.clone();
+
+    let url = parse_url(hop_url)?;
+    if let Err(refusal) = check_terms_and_robots(terms, &url, &manifest.client.user_agent, opts.now_epoch) {
+        hop.outcome = refusal.outcome;
+        hop.refusal_code = refusal.code;
+    } else if admission.remaining_budget == 0 || !admission.rate_available {
+        hop.outcome = "refused{345 HostBudgetExceeded}".to_owned();
+        hop.refusal_code = Some(REFUSAL_HOST_BUDGET_EXCEEDED);
+    } else {
+        hop.budget_after = admission.remaining_budget - 1;
+        let send_etag = if feed.conditional_get { state.last_etag.as_deref() } else { None };
+        let send_lm = if feed.conditional_get { state.last_modified.as_deref() } else { None };
+        let resp = execute_pinned_curl(&manifest.client, hop_url, send_etag, send_lm, None, &capture_dir.join(".tmp"))?;
+        let hop_ctx = ResponseContext { prior_failures: first.consecutive_failures, ..*ctx };
+        classify_response(&hop_ctx, resp, &mut hop, false)?;
+    }
+    append_log_entry(&log_path, &hop)?;
     Ok(PollResult {
-        entry,
+        entry: hop,
         request_sent: true,
     })
 }
@@ -2663,7 +2862,14 @@ pub(crate) struct VerifyReport {
 pub(crate) fn validate_observed_curl_exec(
     entry: &CaptureLogEntry,
     client: &ClientPin,
+    post_body: Option<&str>,
 ) -> Result<(), String> {
+    if entry.method != if post_body.is_some() { "POST" } else { "GET" } {
+        return Err(format!(
+            "client_exec_method_mismatch at seq {}: logged method `{}` differs from the feed's pinned request",
+            entry.seq, entry.method
+        ));
+    }
     let Some(exec) = entry.client_exec.as_ref() else {
         return Err(format!(
             "client_exec_missing at seq {}: HTTP capture entry has no observed external client execution record",
@@ -2755,7 +2961,7 @@ pub(crate) fn validate_observed_curl_exec(
     };
     let expected = pinned_request_command(
         client, &entry.url, header_value("If-None-Match: "),
-        header_value("If-Modified-Since: "), Path::new(header_path), Path::new(body_path),
+        header_value("If-Modified-Since: "), post_body, Path::new(header_path), Path::new(body_path),
     )?;
     let expected_argv: Vec<String> = expected.get_args()
         .map(|arg| arg.to_string_lossy().into_owned()).collect();
@@ -2822,7 +3028,8 @@ pub(crate) fn verify_feed_capture(
                 ));
             }
             if e.outcome == "captured" || e.outcome == "not_modified" || e.status.is_some() {
-                validate_observed_curl_exec(e, &m.client)?;
+                let post_body = m.feeds.get(feed_id).and_then(|f| f.post_body.as_deref());
+                validate_observed_curl_exec(e, &m.client, post_body)?;
             }
         }
 
@@ -3064,6 +3271,17 @@ fn handle_fixture_connection(mut stream: TcpStream, state: &Arc<FixtureServerSta
             }
         }
     }
+    // A request body (the pinned-POST route) is read up to a small cap; GETs carry none.
+    let body_len = req_headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(MAX_POST_BODY_BYTES);
+    let mut req_body = vec![0u8; body_len];
+    if body_len > 0 && reader.read_exact(&mut req_body).is_err() {
+        req_body.clear();
+    }
+    let authority = req_headers.get("host").cloned().unwrap_or_else(|| "127.0.0.1".to_owned());
 
     if target == "/__shutdown" {
         state.shutdown.store(true, Ordering::SeqCst);
@@ -3234,11 +3452,62 @@ fn handle_fixture_connection(mut stream: TcpStream, state: &Arc<FixtureServerSta
             let _ = stream.write_all(hdr.as_bytes());
             let _ = stream.write_all(body);
         }
+        ("POST", "/download-p8") => {
+            // The pinned-POST fixture: only the exact JSON body, sent as JSON, gets the workbook bytes.
+            let ok = req_body == FIXTURE_P8_BODY.as_bytes()
+                && req_headers.get("content-type").map(String::as_str) == Some(POST_CONTENT_TYPE);
+            if ok {
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    FIXTURE_P8_WORKBOOK.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes());
+                let _ = stream.write_all(FIXTURE_P8_WORKBOOK);
+            } else {
+                let resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+        // EIA-shaped hop fixtures: a source that 302s to a signed URL on its own host.
+        ("GET", "/ngs/hop-source.csv") => fixture_redirect(&mut stream, &format!("http://{authority}{FIXTURE_HOP_TARGET}")),
+        ("GET", t) if t == FIXTURE_HOP_TARGET => {
+            if if_none_match == Some("\"eia-hop-v1\"") {
+                let resp = "HTTP/1.1 304 Not Modified\r\nETag: \"eia-hop-v1\"\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            } else {
+                let body = read_fixture_file(&state.fixtures_dir, "eia-wngsr.csv");
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nETag: \"eia-hop-v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        }
+        ("GET", "/ngs/hop-wrong-path.csv") => {
+            fixture_redirect(&mut stream, &format!("http://{authority}/secure/ngs/other.csv?Policy=p1"));
+        }
+        ("GET", "/ngs/hop-again.csv") => {
+            fixture_redirect(&mut stream, &format!("http://{authority}/secure/ngs/again.csv?x=1"));
+        }
+        ("GET", "/secure/ngs/again.csv?x=1") => {
+            fixture_redirect(&mut stream, &format!("http://{authority}/secure/ngs/again.csv?x=2"));
+        }
         _ => {
             let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found";
             let _ = stream.write_all(resp.as_bytes());
         }
     }
+}
+
+/// The loopback fixtures for the pinned POST and the redirect hop (never in the production manifest).
+const FIXTURE_P8_BODY: &str = r#"{"fileidLst":["FIXTURE-WB-0001"],"Islegacy":false}"#;
+const FIXTURE_P8_WORKBOOK: &[u8] = b"PK\x03\x04 loopback fixture workbook bytes for the pinned POST route";
+const FIXTURE_HOP_TARGET: &str = "/secure/ngs/wngsr.csv?Policy=p1&Signature=s1&Key-Pair-Id=K1";
+
+fn fixture_redirect(stream: &mut TcpStream, location: &str) {
+    let resp = format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let _ = stream.write_all(resp.as_bytes());
 }
 
 fn run_fixture_server(fixtures_dir: &Path, port_file: &Path) -> Result<(), String> {
@@ -3963,6 +4232,8 @@ mod tests {
                 conditional_get: true,
                 expected_bytes: None,
                 max_retries: 3,
+                post_body: None,
+                redirect_hop: None,
             },
         );
         for &(fid, route, expected_bytes) in extra_feeds {
@@ -3976,6 +4247,8 @@ mod tests {
                     conditional_get: true,
                     expected_bytes,
                     max_retries: 3,
+                    post_body: None,
+                    redirect_hop: None,
                 },
             );
         }
@@ -4865,7 +5138,7 @@ mod tests {
                 .windows(2)
                 .any(|w| w[0] == "-H" && w[1] == "Accept-Encoding: identity")
         );
-        validate_observed_curl_exec(&res.entry, &manifest.client)
+        validate_observed_curl_exec(&res.entry, &manifest.client, None)
             .expect("real observed exec passes validation");
 
         let log_path = cap_dir.join("ferc.ecollection.rss/requests.ndjson");
@@ -5233,7 +5506,7 @@ mod tests {
         let body = tmp.path().join("body");
         let mut command = pinned_request_command(
             &manifest.client, &manifest.feeds["ferc.ecollection.rss"].url,
-            None, None, &headers, &body,
+            None, None, None, &headers, &body,
         ).unwrap();
         // Change only the child environment; parallel tests retain their environment.
         command.env("CURL_HOME", tmp.path()).env("XDG_CONFIG_HOME", tmp.path())
@@ -5478,6 +5751,285 @@ mod tests {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // Owner decisions of 2026-12-26: one pinned redirect hop, and pinned POSTs
+    // ------------------------------------------------------------------------
+
+    fn loopback_feed(port: u16, id: &str, route: &str) -> FeedSpec {
+        FeedSpec {
+            id: id.to_owned(),
+            host: "127.0.0.1".to_owned(),
+            url: format!("http://127.0.0.1:{port}{route}"),
+            cadence: "daily".to_owned(),
+            conditional_get: true,
+            expected_bytes: None,
+            max_retries: 3,
+            post_body: None,
+            redirect_hop: None,
+        }
+    }
+
+    fn poll_once(manifest: &CaptureManifest, terms_dir: &Path, cap_dir: &Path, feed: &str, now: i64) -> PollResult {
+        poll_feed(manifest, terms_dir, cap_dir, &PollOptions {
+            feed_id: feed.to_owned(),
+            url_override: None,
+            now_epoch: now,
+            jitter_seed: 232,
+            slot_override: None,
+        })
+        .expect("poll logs cleanly")
+    }
+
+    fn feed_entries(cap_dir: &Path, feed: &str) -> Vec<CaptureLogEntry> {
+        read_and_verify_chain(&cap_dir.join(feed).join("requests.ndjson")).expect("chain verifies").0
+    }
+
+    fn hop_manifest(port: u16, id: &str, route: &str, hop_path: Option<&str>) -> CaptureManifest {
+        let mut manifest = build_loopback_manifest(port, &[]);
+        let mut feed = loopback_feed(port, id, route);
+        feed.redirect_hop = hop_path.map(|path| format!("http://127.0.0.1:{port}{path}"));
+        manifest.feeds.insert(id.to_owned(), feed);
+        manifest
+    }
+
+    #[test]
+    fn redirect_hop_target_rules() {
+        let base = "https://ir.eia.gov/secure/ngs/wngsr.csv";
+        assert!(is_allowed_redirect_hop(
+            base,
+            "https://ir.eia.gov/secure/ngs/wngsr.csv?Policy=eyJTdGF0~ZW1lbnQ_&Signature=a-b~c_d&Key-Pair-Id=K2JCJMDEHXQW5F"
+        ));
+        let too_long = format!("{base}?{}", "a".repeat(MAX_REDIRECT_HOP_URL_BYTES));
+        for bad in [
+            "https://ir.eia.gov/secure/ngs/wngsr.csv",
+            "https://ir.eia.gov/secure/ngs/wngsr.csv?",
+            "https://ir.eia.gov/secure/ngs/wngsr.csv2?x=1",
+            "https://ir.eia.gov/secure/ngs/wngsr.csv/../other.csv?x=1",
+            "https://ir.eia.gov:8443/secure/ngs/wngsr.csv?x=1",
+            "https://evil.example/secure/ngs/wngsr.csv?x=1",
+            "http://ir.eia.gov/secure/ngs/wngsr.csv?x=1",
+            "https://ir.eia.gov/secure/ngs/wngsr.csv?x=1#frag",
+            "https://ir.eia.gov/secure/ngs/wngsr.csv?x=1 y",
+            "https://ir.eia.gov/secure/ngs/wngsr.csv?api_key=abc",
+            "https://ir.eia.gov/secure/ngs/wngsr.csv?token=abc",
+            too_long.as_str(),
+        ] {
+            assert!(!is_allowed_redirect_hop(base, bad), "admitted `{bad}`");
+        }
+    }
+
+    #[test]
+    fn redirect_hop_follows_the_one_declared_target() {
+        let srv = RunningFixtureServer::start();
+        let tmp = TempTestDir::new("hop");
+        let terms_dir = tmp.path().join("terms");
+        let cap_dir = tmp.path().join("capture");
+        write_loopback_terms(&terms_dir, "2026-11-28T00:00:00Z", "permitted");
+        let manifest = hop_manifest(srv.port, "test.hop", "/ngs/hop-source.csv", Some("/secure/ngs/wngsr.csv"));
+        let now = parse_rfc3339_utc_secs("2026-11-29T12:00:00Z").unwrap();
+        let target = format!("http://127.0.0.1:{}{FIXTURE_HOP_TARGET}", srv.port);
+        let eia = fs::read(fixtures_dir().join("eia-wngsr.csv")).unwrap();
+
+        let res = poll_once(&manifest, &terms_dir, &cap_dir, "test.hop", now);
+        assert!(res.request_sent);
+        assert_eq!((res.entry.seq, res.entry.outcome.as_str(), res.entry.url.as_str()), (1, "captured", target.as_str()));
+        assert_eq!(res.entry.sha256.as_deref(), Some(sha256::prefixed_digest(&eia).as_str()));
+        assert_eq!((srv.hits_for("/ngs/hop-source.csv"), srv.hits_for(FIXTURE_HOP_TARGET), srv.total_hits()), (1, 1, 2));
+        let entries = feed_entries(&cap_dir, "test.hop");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].outcome, OUTCOME_REDIRECT_HOP);
+        assert_eq!(entries[0].status, Some(302));
+        assert_eq!(entries[0].location.as_deref(), Some(target.as_str()));
+        // Each request is charged once: 4 -> 3 -> 2 on the day's cap of 4.
+        let budgets: Vec<(u32, u32)> = entries.iter().map(|e| (e.budget_before, e.budget_after)).collect();
+        assert_eq!(budgets, [(4, 3), (3, 2)]);
+        verify_feed_capture(&cap_dir, "test.hop", Some(&manifest), false).expect("hop log verifies");
+
+        // A minute later the source request carries no validators; the hop sends the ETag it captured and gets 304.
+        let res = poll_once(&manifest, &terms_dir, &cap_dir, "test.hop", now + 60);
+        assert_eq!(res.entry.outcome, "not_modified");
+        let entries = feed_entries(&cap_dir, "test.hop");
+        assert_eq!(entries.len(), 4);
+        let argv = |e: &CaptureLogEntry| e.client_exec.clone().expect("dispatched").argv;
+        assert!(!argv(&entries[2]).iter().any(|a| a.starts_with("If-None-Match")));
+        assert!(argv(&entries[3]).iter().any(|a| a == "If-None-Match: \"eia-hop-v1\""));
+        verify_feed_capture(&cap_dir, "test.hop", Some(&manifest), false).expect("conditional hop verifies");
+    }
+
+    #[test]
+    fn redirect_hop_refuses_other_targets_and_second_hops() {
+        let srv = RunningFixtureServer::start();
+        let tmp = TempTestDir::new("hop-refuse");
+        let terms_dir = tmp.path().join("terms");
+        write_loopback_terms(&terms_dir, "2026-11-28T00:00:00Z", "permitted");
+        let now = parse_rfc3339_utc_secs("2026-11-29T12:00:00Z").unwrap();
+
+        // A 302 to another path on the same host is not the declared hop.
+        let cap = tmp.path().join("wrong-path");
+        let manifest = hop_manifest(srv.port, "test.hop", "/ngs/hop-wrong-path.csv", Some("/secure/ngs/wngsr.csv"));
+        let res = poll_once(&manifest, &terms_dir, &cap, "test.hop", now);
+        assert_eq!((res.entry.seq, res.entry.outcome.as_str()), (0, "refused{redirect_offlist}"));
+        assert_eq!(srv.hits_for("/secure/ngs/other.csv?Policy=p1"), 0);
+        assert_eq!(feed_entries(&cap, "test.hop").len(), 1);
+
+        // The hop itself answering 302 is never followed further.
+        let cap = tmp.path().join("again");
+        let manifest = hop_manifest(srv.port, "test.hop", "/ngs/hop-again.csv", Some("/secure/ngs/again.csv"));
+        let res = poll_once(&manifest, &terms_dir, &cap, "test.hop", now);
+        assert_eq!((res.entry.seq, res.entry.outcome.as_str()), (1, "refused{redirect_offlist}"));
+        assert_eq!(srv.hits_for("/secure/ngs/again.csv?x=1"), 1);
+        assert_eq!(srv.hits_for("/secure/ngs/again.csv?x=2"), 0);
+        verify_feed_capture(&cap, "test.hop", Some(&manifest), false).expect("refused second hop verifies");
+
+        // A feed that declares no hop never follows the signed redirect.
+        let cap = tmp.path().join("undeclared");
+        let manifest = hop_manifest(srv.port, "test.hop", "/ngs/hop-source.csv", None);
+        let res = poll_once(&manifest, &terms_dir, &cap, "test.hop", now);
+        assert_eq!(res.entry.outcome, "refused{redirect_offlist}");
+        assert_eq!(srv.hits_for(FIXTURE_HOP_TARGET), 0);
+    }
+
+    #[test]
+    fn redirect_hop_counts_against_the_host_budget() {
+        let srv = RunningFixtureServer::start();
+        let tmp = TempTestDir::new("hop-budget");
+        let terms_dir = tmp.path().join("terms");
+        let cap_dir = tmp.path().join("capture");
+        write_loopback_terms(&terms_dir, "2026-11-28T00:00:00Z", "permitted");
+        let manifest = hop_manifest(srv.port, "test.hop", "/ngs/hop-source.csv", Some("/secure/ngs/wngsr.csv"));
+        let now = parse_rfc3339_utc_secs("2026-11-29T12:00:00Z").unwrap();
+        for k in 0..3 {
+            assert!(poll_once(&manifest, &terms_dir, &cap_dir, "ferc.ecollection.rss", now + 10 * k).request_sent);
+        }
+        // The source request takes the day's last unit, so the hop is refused 345 and never sent.
+        let res = poll_once(&manifest, &terms_dir, &cap_dir, "test.hop", now + 30);
+        assert_eq!(res.entry.outcome, "refused{345 HostBudgetExceeded}");
+        assert_eq!((res.entry.budget_before, res.entry.budget_after), (0, 0));
+        assert_eq!(srv.hits_for(FIXTURE_HOP_TARGET), 0);
+        verify_feed_capture(&cap_dir, "test.hop", Some(&manifest), false).expect("budget refusal verifies");
+    }
+
+    #[test]
+    fn redirect_hop_receipts_reject_forgeries() {
+        let srv = RunningFixtureServer::start();
+        let tmp = TempTestDir::new("hop-forge");
+        let terms_dir = tmp.path().join("terms");
+        let cap_dir = tmp.path().join("capture");
+        write_loopback_terms(&terms_dir, "2026-11-28T00:00:00Z", "permitted");
+        let manifest = hop_manifest(srv.port, "test.hop", "/ngs/hop-source.csv", Some("/secure/ngs/wngsr.csv"));
+        let now = parse_rfc3339_utc_secs("2026-11-29T12:00:00Z").unwrap();
+        poll_once(&manifest, &terms_dir, &cap_dir, "test.hop", now);
+        let entries = feed_entries(&cap_dir, "test.hop");
+        validate_capture_receipts(&entries, "test.hop", Some(&manifest), false).expect("genuine hop log");
+
+        let forgeries: [(&str, fn(&mut [CaptureLogEntry])); 3] = [
+            ("redirect names another query", |es| {
+                es[0].location = Some(es[0].location.clone().unwrap().replace("Policy=p1", "Policy=p2"));
+            }),
+            ("hop without its redirect receipt", |es| es[0].outcome = "refused{redirect_offlist}".to_owned()),
+            ("hop from a later poll", |es| {
+                es[1].started_at = "2026-11-29T12:05:00Z".to_owned();
+                es[1].ended_at = "2026-11-29T12:05:00Z".to_owned();
+            }),
+        ];
+        for (label, forge) in forgeries {
+            let mut forged = entries.clone();
+            forge(&mut forged);
+            assert!(validate_capture_receipts(&forged, "test.hop", Some(&manifest), false).is_err(), "accepted {label}");
+        }
+        let mut no_hop = manifest.clone();
+        no_hop.feeds.get_mut("test.hop").unwrap().redirect_hop = None;
+        let err = validate_capture_receipts(&entries, "test.hop", Some(&no_hop), false).unwrap_err();
+        assert!(err.contains("redirect hop receipt"), "{err}");
+    }
+
+    #[test]
+    fn pinned_post_sends_exact_body() {
+        let srv = RunningFixtureServer::start();
+        let tmp = TempTestDir::new("post");
+        let terms_dir = tmp.path().join("terms");
+        let cap_dir = tmp.path().join("capture");
+        write_loopback_terms(&terms_dir, "2026-11-28T00:00:00Z", "permitted");
+        let mut manifest = build_loopback_manifest(srv.port, &[]);
+        let mut feed = loopback_feed(srv.port, "test.post", "/download-p8");
+        feed.cadence = "once".to_owned();
+        feed.conditional_get = false;
+        feed.expected_bytes = Some(FIXTURE_P8_WORKBOOK.len() as u64);
+        feed.post_body = Some(FIXTURE_P8_BODY.to_owned());
+        manifest.feeds.insert("test.post".to_owned(), feed);
+        let now = parse_rfc3339_utc_secs("2026-11-29T12:00:00Z").unwrap();
+
+        let res = poll_once(&manifest, &terms_dir, &cap_dir, "test.post", now);
+        assert_eq!((res.entry.method.as_str(), res.entry.outcome.as_str()), ("POST", "captured"));
+        assert_eq!(res.entry.sha256.as_deref(), Some(sha256::prefixed_digest(FIXTURE_P8_WORKBOOK).as_str()));
+        let argv = res.entry.client_exec.clone().unwrap().argv;
+        assert!(argv.windows(2).any(|w| w[0] == "--data-binary" && w[1] == FIXTURE_P8_BODY));
+        assert!(argv.windows(2).any(|w| w[0] == "-H" && w[1] == "Content-Type: application/json"));
+        assert_eq!(srv.hits_for("/download-p8"), 1);
+        verify_feed_capture(&cap_dir, "test.post", Some(&manifest), false).expect("pinned POST verifies");
+
+        // A receipt that claims GET, or a manifest pinning another body, does not verify.
+        let entries = feed_entries(&cap_dir, "test.post");
+        let mut as_get = entries.clone();
+        as_get[0].method = "GET".to_owned();
+        assert!(validate_capture_receipts(&as_get, "test.post", Some(&manifest), false).is_err());
+        let mut other_body = manifest.clone();
+        other_body.feeds.get_mut("test.post").unwrap().post_body = Some(r#"{"fileidLst":["OTHER"]}"#.to_owned());
+        assert!(validate_capture_receipts(&entries, "test.post", Some(&other_body), false).is_err());
+
+        // The server refuses another body; a 400 never becomes a capture.
+        let other_cap = tmp.path().join("other-body");
+        let res = poll_once(&other_body, &terms_dir, &other_cap, "test.post", now);
+        assert_eq!((res.entry.outcome.as_str(), res.entry.sha256.as_deref()), ("gap{http_400}", None));
+    }
+
+    #[test]
+    fn manifest_post_and_hop_rules() {
+        let base = fs::read_to_string(repo_root().join("xtask/capture/feeds.toml")).unwrap();
+        let with_feed = |host: &str, url: &str, extra: &str| {
+            format!("{base}\n[[feed]]\nid = \"test.extra\"\nhost = \"{host}\"\nurl = \"{url}\"\nmax_retries = 3\n{extra}")
+        };
+        let parse = |text: String| parse_manifest_bytes(text.as_bytes(), "test-manifest");
+        let post_url = "https://elibrary.ferc.gov/eLibraryWebAPI/api/File/DownloadP8File";
+        let body = r#"{"fileidLst":["X"]}"#;
+        let sha = sha256::prefixed_digest(body.as_bytes());
+        let post = format!(
+            "method = \"POST\"\npost_body = '{body}'\npost_body_sha256 = \"{sha}\"\npost_content_type = \"application/json\"\ncadence = \"once\"\nconditional_get = false\nexpected_bytes = 10\n"
+        );
+        let m = parse(with_feed("elibrary.ferc.gov", post_url, &post)).expect("pinned POST parses");
+        assert_eq!(m.feeds["test.extra"].method(), "POST");
+        assert_eq!(m.feeds["test.extra"].post_body.as_deref(), Some(body));
+
+        let at_body = "@/etc/passwd";
+        let at_sha = sha256::prefixed_digest(at_body.as_bytes());
+        for (label, extra) in [
+            ("body digest mismatch", post.replace(&sha, &sha256::prefixed_digest(b"other"))),
+            ("conditional POST", post.replace("conditional_get = false", "conditional_get = true")),
+            ("daily POST", post.replace("cadence = \"once\"", "cadence = \"daily\"")),
+            ("unpinned size", post.replace("expected_bytes = 10\n", "")),
+            ("non-JSON body", post.replace("application/json", "text/plain")),
+            ("file-reading body", post.replace(body, at_body).replace(&sha, &at_sha)),
+            ("other method", post.replace("method = \"POST\"", "method = \"PUT\"")),
+            ("GET with a body", format!("cadence = \"once\"\npost_body = '{body}'\n")),
+            ("hop on a POST", format!("{post}redirect_hop = \"https://elibrary.ferc.gov/other\"\n")),
+        ] {
+            assert!(parse(with_feed("elibrary.ferc.gov", post_url, &extra)).is_err(), "accepted {label}");
+        }
+
+        let get_url = "https://ir.eia.gov/ngs/test.csv";
+        let hop = |target: &str| format!("cadence = \"weekly\"\nredirect_hop = \"{target}\"\n");
+        let m = parse(with_feed("ir.eia.gov", get_url, &hop("https://ir.eia.gov/secure/ngs/test.csv"))).expect("hop parses");
+        assert_eq!(m.feeds["test.extra"].redirect_hop.as_deref(), Some("https://ir.eia.gov/secure/ngs/test.csv"));
+        for target in [
+            "https://www.eia.gov/secure/ngs/test.csv",
+            "https://ir.eia.gov/secure/ngs/test.csv?Policy=x",
+            "https://ir.eia.gov/ngs/test.csv",
+            "https://ir.eia.gov:8443/secure/ngs/test.csv",
+        ] {
+            assert!(parse(with_feed("ir.eia.gov", get_url, &hop(target))).is_err(), "accepted hop `{target}`");
+        }
+    }
+
     #[test]
     fn production_feeds_and_terms_manifest_valid() {
         let root = repo_root();
@@ -5487,11 +6039,13 @@ mod tests {
             parse_manifest_bytes(&raw, &manifest_path.display().to_string()).expect("valid feeds.toml");
         verify_client_profile(&manifest.client).expect("valid production client profile");
         assert!(!manifest.client.loopback_test_only);
-        assert_eq!(manifest.feeds.len(), 9, "BD-232 defines exactly 9 allow-listed feeds");
+        assert_eq!(manifest.feeds.len(), 11, "BD-232 allow-lists 9 GET feeds and the 2 RM26-6 workbook POSTs");
         for expected_id in [
             "ferc.ecollection.rss",
             "ferc.elibrary.rm26-6.nopr",
             "ferc.elibrary.rm26-6.final",
+            "ferc.elibrary.rm26-6.nopr.workbook",
+            "ferc.elibrary.rm26-6.final.workbook",
             "cer.throughput.tcpl-mainline",
             "cer.throughput.foothills",
             "cer.throughput.alliance",
@@ -5505,7 +6059,25 @@ mod tests {
             );
         }
 
-        // Verify all 4 host terms files parse cleanly and fail closed (340) while `unknown`.
+        // Only the two workbook rows are POSTs, each pinned to its eLibrary file ID and size (owner, 2026-12-26).
+        for (id, file_id, size) in [
+            ("ferc.elibrary.rm26-6.nopr.workbook", "EF046C68-0F9D-CFBF-8643-9AA1BC300000", 1_108_256),
+            ("ferc.elibrary.rm26-6.final.workbook", "1AE2E798-F9A4-C679-8D81-9DC0E6300000", 3_434_276),
+        ] {
+            let f = &manifest.feeds[id];
+            assert_eq!((f.method(), f.cadence.as_str(), f.expected_bytes), ("POST", "once", Some(size)));
+            assert!(f.post_body.as_deref().is_some_and(|b| b.contains(&format!("\"fileidLst\":[\"{file_id}\"]"))));
+        }
+        let posts = manifest.feeds.values().filter(|f| f.post_body.is_some()).count();
+        assert_eq!(posts, 2, "no other feed may POST");
+        // Only EIA declares a hop, to the signed path on its own host.
+        let hops: Vec<(&str, &str)> = manifest.feeds.values()
+            .filter_map(|f| f.redirect_hop.as_deref().map(|h| (f.id.as_str(), h)))
+            .collect();
+        assert_eq!(hops, [("eia.wngsr", "https://ir.eia.gov/secure/ngs/wngsr.csv")]);
+
+        // All 4 host terms files parse. One still `unknown` fails closed (340). One that is read admits every
+        // feed URL on its host (and EIA's hop path) within 90 days of `read_at`, and refuses 340 after.
         let terms_dir = root.join("xtask/capture/terms");
         let now = parse_rfc3339_utc_secs("2026-11-29T20:00:00Z").unwrap();
         for host in [
@@ -5517,11 +6089,27 @@ mod tests {
             let t = load_terms_reading(&terms_dir, host)
                 .unwrap_or_else(|e| panic!("terms file for {host} must parse: {e}"));
             assert!(!t.fixture, "production terms file must have fixture = false");
+            let ua = &manifest.client.user_agent;
             if t.automated_access == "unknown" {
                 let sample_url = parse_url(&format!("https://{host}/")).unwrap();
-                let err = check_terms_and_robots(Some(&t), &sample_url, &manifest.client.user_agent, now)
+                let err = check_terms_and_robots(Some(&t), &sample_url, ua, now)
                     .expect_err("unknown terms reading must fail closed with 340");
                 assert_eq!(err.code, Some(340));
+                continue;
+            }
+            assert!(matches!(t.automated_access.as_str(), "permitted" | "silent"), "{host}: {}", t.automated_access);
+            assert_eq!(t.reader_role, "owner", "{host}: a read record is the owner's reading");
+            let mut urls: Vec<String> = manifest.feeds.values().filter(|f| f.host == host).map(|f| f.url.clone()).collect();
+            urls.extend(manifest.feeds.values().filter(|f| f.host == host).filter_map(|f| f.redirect_hop.clone())
+                .map(|hop| format!("{hop}?Policy=p&Signature=s&Key-Pair-Id=K")));
+            assert!(!urls.is_empty(), "{host} has feeds");
+            for url in urls {
+                let url = parse_url(&url).unwrap();
+                check_terms_and_robots(Some(&t), &url, ua, t.read_at_epoch + 86_400)
+                    .unwrap_or_else(|r| panic!("{host}{} refused a day after the reading: {}", url.path, r.detail));
+                let expired = check_terms_and_robots(Some(&t), &url, ua, t.read_at_epoch + 91 * 86_400)
+                    .expect_err("a 91-day-old reading refuses");
+                assert_eq!(expired.code, Some(340));
             }
         }
     }
