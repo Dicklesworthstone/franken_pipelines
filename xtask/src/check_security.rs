@@ -29,7 +29,7 @@ use crate::check_budgets::verify_digests_manifest;
 use crate::check_ci::is_covered_package_name;
 use crate::check_cx::{jnum, jobj, jstr, jstr_arr};
 use crate::check_deps::{
-    BuildProfile, BuildProfilesManifest, CargoMetadata, MetaPackage, ProductionUnit, RIDER_LICENSE_REF,
+    BuildProfile, BuildProfilesManifest, CargoMetadata, MetaPackage, ProductionUnit, RIDER_LICENSE_REF, RIDER_LICENSE_REFS,
     parse_build_profiles_toml, parse_cargo_lock_checksums, parse_cargo_metadata_json,
     is_full_40_hex, parse_git_source_rev,
 };
@@ -423,7 +423,7 @@ fn build_sbom(
                 false,
             )
         } else if let Some(spdx) = &pkg.license {
-            let rider = spdx.contains(RIDER_LICENSE_REF) || is_covered_package_name(&pkg.name);
+            let rider = RIDER_LICENSE_REFS.iter().any(|r| spdx.contains(r)) || is_covered_package_name(&pkg.name);
             (spdx.clone(), rider)
         } else if let Some(lf) = &pkg.license_file {
             let lf_path = Path::new(&pkg.manifest_path)
@@ -433,7 +433,7 @@ fn build_sbom(
             match fs::read_to_string(&lf_path) {
                 Ok(txt) => {
                     let lower = txt.to_ascii_lowercase();
-                    let has_rider = txt.contains(RIDER_LICENSE_REF)
+                    let has_rider = RIDER_LICENSE_REFS.iter().any(|r| txt.contains(r))
                         || (lower.contains("openai") && lower.contains("anthropic"))
                         || is_covered_package_name(&pkg.name);
                     if has_rider {

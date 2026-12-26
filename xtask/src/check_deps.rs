@@ -42,6 +42,18 @@ pub const RIDER_FULL_LICENSE_BLAKE3: &str =
     "1a54e7681c481b4eeeb3f5c324ff4229036e9480b6822ed3b3f310602ece6d7d";
 pub const RIDER_CARGO_DENY_HASH: i64 = 0x3e2e_0c66;
 pub const RIDER_LICENSE_REF: &str = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider";
+/// The id under which asupersync and its franken-kernel, franken-decision and franken-evidence sub-crates publish the
+/// same unmodified rider text. The owner admitted it on 2026-12-25 (BD-950) as a second spelling of
+/// `RIDER_LICENSE_REF`, under the same rules: never allowed globally, only for crates named in `deny.toml`, and only
+/// when the crate's whole `LICENSE` file is the unmodified rider.
+pub const RIDER_LICENSE_REF_PUBLISHED: &str = "LicenseRef-MIT-OpenAI-Anthropic-Rider";
+/// Both spellings of the rider licence id.
+pub const RIDER_LICENSE_REFS: [&str; 2] = [RIDER_LICENSE_REF, RIDER_LICENSE_REF_PUBLISHED];
+
+/// True when an SPDX licence id is either spelling of the rider id.
+pub fn is_rider_license_ref(id: &str) -> bool {
+    RIDER_LICENSE_REFS.contains(&id)
+}
 
 /// Named workspace and foundation crates required to have both full-file `[[licenses.clarify]]`
 /// (hash `0x3e2e0c66`) and per-crate `[[licenses.exceptions]]` in `deny.toml` (4.3).
@@ -662,7 +674,7 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
                         .is_some_and(|arr| {
                             arr.iter()
                                 .filter_map(TomlValue::as_str)
-                                .any(|s| s == RIDER_LICENSE_REF)
+                                .any(is_rider_license_ref)
                         });
                     if !base.is_empty() && allows_rider {
                         rider_exception_crates.insert(base.to_string());
@@ -697,7 +709,7 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
                                     })
                                 })
                         });
-                    if expr == RIDER_LICENSE_REF && !base.is_empty() && files_ok {
+                    if is_rider_license_ref(expr) && !base.is_empty() && files_ok {
                         clarified_rider_crates.insert(base.to_string());
                     }
                 }
@@ -3554,10 +3566,11 @@ fn check_package_source(
     }
 }
 
-fn expr_mentions_rider_ref(expr: &str) -> bool {
+/// True when an SPDX expression names the rider under either spelling.
+pub fn expr_mentions_rider_ref(expr: &str) -> bool {
     tokenize_spdx(expr)
         .iter()
-        .any(|tok| matches!(tok, SpdxTok::Ident(id) if id == RIDER_LICENSE_REF))
+        .any(|tok| matches!(tok, SpdxTok::Ident(id) if is_rider_license_ref(id)))
 }
 
 /// Checks SPDX licence and/or rider `LICENSE` file. Returns `true` when the package
@@ -3588,9 +3601,11 @@ fn check_package_license(
     let crate_admitted_for_rider = deny_policy.clarified_rider_crates.contains(&pkg.name)
         && deny_policy.rider_exception_crates.contains(&pkg.name);
 
-    // Non-rider global allow-list: RIDER_LICENSE_REF is never globally allowed (4.3).
+    // Non-rider global allow-list: neither rider spelling is ever globally allowed (4.3).
     let mut non_rider_allowed = deny_policy.allowed_licenses.clone();
-    non_rider_allowed.remove(RIDER_LICENSE_REF);
+    for rider in RIDER_LICENSE_REFS {
+        non_rider_allowed.remove(rider);
+    }
 
     if declares_rider_ref || license_file.is_some() {
         let lic_rel = license_file.unwrap_or("LICENSE");
@@ -3614,7 +3629,7 @@ fn check_package_license(
                     }
                     if let Some(expr) = license_expr {
                         let mut named_allowed = non_rider_allowed.clone();
-                        named_allowed.insert(RIDER_LICENSE_REF.to_string());
+                        named_allowed.extend(RIDER_LICENSE_REFS.map(str::to_string));
                         if !spdx_expression_allowed(expr, &named_allowed) {
                             diagnostics.push(CheckDiagnostic {
                                 code: "unapproved_licence".to_string(),
@@ -3951,7 +3966,7 @@ pub fn validate_deny_policy_baseline(policy: &DenyPolicy, diagnostics: &mut Vec<
             ),
         });
     }
-    if policy.allowed_licenses.contains(RIDER_LICENSE_REF) {
+    if let Some(rider) = RIDER_LICENSE_REFS.into_iter().find(|r| policy.allowed_licenses.contains(*r)) {
         diagnostics.push(CheckDiagnostic {
             code: "deny_policy_global_rider_allow".to_string(),
             refusal_code: None,
@@ -3959,7 +3974,7 @@ pub fn validate_deny_policy_baseline(policy: &DenyPolicy, diagnostics: &mut Vec<
             process: None,
             package: None,
             detail: format!(
-                "deny.toml [licenses].allow must NOT globally allow '{RIDER_LICENSE_REF}'; admit only per named crate via [[licenses.exceptions]] + full-file [[licenses.clarify]]"
+                "deny.toml [licenses].allow must NOT globally allow '{rider}'; admit only per named crate via [[licenses.exceptions]] + full-file [[licenses.clarify]]"
             ),
         });
     }
@@ -6173,10 +6188,9 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
         assert!(spdx_expression_allowed("MIT AND BSD-3-Clause", &deny.allowed_licenses));
         assert!(!spdx_expression_allowed("GPL-3.0", &deny.allowed_licenses));
         assert!(!spdx_expression_allowed("MIT AND GPL-3.0", &deny.allowed_licenses));
-        assert!(
-            !deny.allowed_licenses.contains(RIDER_LICENSE_REF),
-            "deny.toml must NOT globally allow {RIDER_LICENSE_REF}"
-        );
+        for rider in RIDER_LICENSE_REFS {
+            assert!(!deny.allowed_licenses.contains(rider), "deny.toml must NOT globally allow {rider}");
+        }
     }
 
     #[test]
@@ -7015,6 +7029,13 @@ fpline-service = ["projection-fsqlite", "m0"]
         validate_deny_policy_baseline(&p_global, &mut d);
         assert_exact_diag_vec(&d, &["deny_policy_global_rider_allow"]);
 
+        // BD-950: a global allow for the published spelling fails the same way.
+        let mut p_global_published = base.clone();
+        p_global_published.allowed_licenses.insert(RIDER_LICENSE_REF_PUBLISHED.to_string());
+        let mut d = Vec::new();
+        validate_deny_policy_baseline(&p_global_published, &mut d);
+        assert_exact_diag_vec(&d, &["deny_policy_global_rider_allow"]);
+
         // 4.3: dropping clarify OR exception for ANY active fpline-* crate fails baseline.
         for active in ["fpline-core", "fpline-formats", "fpline-units", "fpline-money"] {
             let mut p_no_clarify = base.clone();
@@ -7160,6 +7181,55 @@ fpline-service = ["projection-fsqlite", "m0"]
             "/virtual/unlisted-rider/Cargo.toml",
         ));
         assert_exact_diagnostics(&r5, &["unapproved_licence"]);
+
+        // BD-950: the published spelling is the same rider under the same rules.
+        // Case 6: Unlisted crate declaring RIDER_LICENSE_REF_PUBLISHED with unmodified LICENSE -> REJECTED.
+        let r6 = eval_with_pkg(mk_pkg(
+            "registry+https://github.com/rust-lang/crates.io-index#rogue-published@0.1.0",
+            "rogue-published",
+            "0.1.0",
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            None,
+            (Some(RIDER_LICENSE_REF_PUBLISHED), Some(unmod_lic_path.to_str().expect("utf8"))),
+            "/virtual/rogue-published/Cargo.toml",
+        ));
+        assert_exact_diagnostics(&r6, &["unapproved_licence"]);
+
+        // Case 7: Named crate declaring RIDER_LICENSE_REF_PUBLISHED with unmodified LICENSE -> ACCEPTED.
+        let r7 = eval_with_pkg(mk_pkg(
+            "registry+https://github.com/rust-lang/crates.io-index#fpline-core@0.0.1",
+            "fpline-core",
+            "0.0.1",
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            None,
+            (Some(RIDER_LICENSE_REF_PUBLISHED), Some(unmod_lic_path.to_str().expect("utf8"))),
+            "/virtual/fpline-core/Cargo.toml",
+        ));
+        assert_exact_diagnostics(&r7, &[]);
+
+        // Case 8: Named crate declaring RIDER_LICENSE_REF_PUBLISHED with modified LICENSE -> `modified_rider_text`.
+        let r8 = eval_with_pkg(mk_pkg(
+            "registry+https://github.com/rust-lang/crates.io-index#fpline-core@0.0.1",
+            "fpline-core",
+            "0.0.1",
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            None,
+            (Some(RIDER_LICENSE_REF_PUBLISHED), Some(mod_lic_path.to_str().expect("utf8"))),
+            "/virtual/fpline-core/Cargo.toml",
+        ));
+        assert_exact_diagnostics(&r8, &["modified_rider_text"]);
+
+        // Case 9: Named crate declaring RIDER_LICENSE_REF_PUBLISHED with its LICENSE missing -> `unreadable_license_file`.
+        let r9 = eval_with_pkg(mk_pkg(
+            "registry+https://github.com/rust-lang/crates.io-index#fpline-core@0.0.1",
+            "fpline-core",
+            "0.0.1",
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            None,
+            (Some(RIDER_LICENSE_REF_PUBLISHED), None),
+            &format!("{}/nonexistent_crate/Cargo.toml", tmp_dir.display()),
+        ));
+        assert_exact_diagnostics(&r9, &["unreadable_license_file"]);
     }
 
     #[test]
