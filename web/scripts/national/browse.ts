@@ -82,6 +82,11 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     const solved = await page.locator("[data-national]").getAttribute("data-solved");
     await page.waitForTimeout(2500);
     await shot("1-country");
+    const spots = () => text("spots").then((t) => t.split("\n").map((s) => s.trim()).filter(Boolean).join(", "));
+    need(`over the whole country the key to the squares reads ${await spots()}`, (await spots()) === "Underground store, Canadian flow point");
+    await page.click('[data-layer="gas"]');
+    need(`with the gas off the key to the squares reads ${await spots()}`, (await spots()) === "Canadian flow point");
+    await page.click('[data-layer="gas"]');
     need("the page is wider than the screen", await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 
     await page.locator(".nat-find input").fill("panhandle eastern");
@@ -156,6 +161,21 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     const held = await share();
     need(`deliveries read ${held}%`, held > 50 && held <= 100);
     await shot("4-shut");
+    // Windows between a phone's and a desk's, and low ones, with every card out and the widest key.
+    if (!phone) {
+      await page.click('[data-colour="flow"]');
+      for (const [w, h] of [[768, 700], [1024, 768], [1366, 650]] as const) {
+        await page.setViewportSize({ width: w, height: h });
+        await page.waitForTimeout(400);
+        const tight = await piled();
+        const off = await page.locator(".nat button").evaluateAll((all) => all.filter((b) => b.getClientRects().length && b.getBoundingClientRect().right > innerWidth + 1).map((b) => b.textContent).join(", "));
+        need(`in a window of ${w} by ${h} cards lie on one another: ${tight}`, !tight);
+        need(`in a window of ${w} by ${h} these buttons are off the screen: ${off}`, !off);
+        await shot(`4-shut-${w}`);
+      }
+      await page.setViewportSize({ width, height });
+      await page.click('[data-colour="product"]');
+    }
     await page.click('[data-do="reset"]');
     await page.waitForFunction(() => document.querySelector<HTMLElement>('[data-slot="clock"]')!.hidden);
     need("the line opens again", !/None: shut/.test(await text("side")));
@@ -252,6 +272,8 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
       if (await page.locator('[data-slot="side"]').isVisible()) await page.click('[data-slot="side"] [data-do="close"]');
       await page.click(`[data-month="${m}"]`);
       need(`month ${m + 1} is solved beside the store`, await dated(m));
+      const key = await spots();
+      need(`close to the stores in month ${m + 1} the key reads ${key}`, /^Compressor station, .*Canadian flow point$/.test(key) && key.includes(m ? "Store taking in" : "Store giving back") && !key.includes("Underground store"));
       await page.locator(".nat-map").click();
       const store = await text("side");
       need(`the store at Leidy reads ${store.replace(/\s+/g, " ").slice(0, 300)}`, /Underground store\s+Leidy/.test(store) && reads.test(store) && /Pennsylvania’s stores at the end of \w+\s+\d+% full/.test(store));

@@ -19,7 +19,7 @@ const HURRY = 12;
 /** Milliseconds each month stays when the year is played. */
 const LINGER = 1300;
 /** A gas store giving gas back, taking it in, and neither. */
-const GIVES: [number, number, number] = [1, 0.42, 0.66], TAKES: [number, number, number] = [0.38, 0.68, 1], RESTS: [number, number, number] = [0.8, 0.84, 0.86];
+const GIVES: [number, number, number] = [1, 0.42, 0.66], TAKES: [number, number, number] = [0.38, 0.68, 1], RESTS: [number, number, number] = [0.8, 0.84, 0.86], STATION: [number, number, number] = [0.9, 1, 0.98];
 const el = $(document, "[data-national]");
 const slot = (name: string) => $(el, `[data-slot="${name}"]`);
 const canvas = $<HTMLCanvasElement>(el, ".nat-map");
@@ -140,7 +140,7 @@ async function start() {
         const big = Math.min(1, (s.hp ?? 3000) / 40000);
         const w = scale > 1 / 700 ? 6 + big * 7 : scale > 1 / 2200 ? 2.4 + big * 3 : 0;
         // A stroke with no length is drawn as a square dot.
-        if (w) out.push(s.x * 10, s.y * 10, s.x * 10, s.y * 10, 0.9, 1, 0.98, w);
+        if (w) out.push(s.x * 10, s.y * 10, s.x * 10, s.y * 10, ...STATION, w);
       }
     // The gas stores: by what they hold over a year, and in a month by what they give or take.
     if (year && shown.has("gas"))
@@ -158,10 +158,29 @@ async function start() {
     });
     still = new Float32Array(out);
     over();
+    key();
+  };
+  /** Says what the squares are that `strokes` has just drawn: which there are depends on the zoom, the month and what is shown. */
+  let keyed = "";
+  const key = () => {
+    const css = (c: readonly number[]) => `rgb(${c.map((v) => Math.round(v * 255)).join(" ")})`, dark = "#08141a", spots: [name: string, fill: string, edge: string][] = [];
+    if (shown.has("gas")) {
+      if (map.view.scale > 1 / 2200) spots.push(["Compressor station", css(STATION), "transparent"]);
+      const kept = month < 0 ? [] : year?.stores.map((s) => s.net[month]!) ?? [];
+      if (year && month < 0) spots.push(["Underground store", css(RESTS), dark]);
+      if (kept.some((v) => v >= 0.5)) spots.push(["Store giving back", css(GIVES), dark]);
+      if (kept.some((v) => v <= -0.5)) spots.push(["Store taking in", css(TAKES), dark]);
+      if (kept.some((v) => Math.abs(v) < 0.5)) spots.push(["Store at rest", css(RESTS), dark]);
+    }
+    const abroad = LAYERS.find((l) => shown.has(l) && canada.some((p) => p.layer === l));
+    if (abroad) spots.push(["Canadian flow point", PRODUCT[abroad].colour, "#fff"]);
+    const now = spots.map(([name, fill, edge]) => `<li style="--c:${fill};--e:${edge}">${name}</li>`).join("");
+    if (now !== keyed) slot("spots").innerHTML = keyed = now;
   };
   const legend = () => {
     const at = slot("legend");
-    if (colour === "product") at.innerHTML = `<b>By product</b><ul>${LAYERS.filter((l) => shown.has(l)).map((l) => `<li style="--c:${PRODUCT[l].colour}">${PRODUCT[l].name}</li>`).join("")}</ul>`;
+    // The buttons for the products carry their colours.
+    if (colour === "product") at.innerHTML = "";
     else if (colour === "company") at.innerHTML = "<b>By company</b><p>Each owner has a colour of its own. Pick a line for its name.</p>";
     else {
       const { name, marks } = LEGEND[colour];
