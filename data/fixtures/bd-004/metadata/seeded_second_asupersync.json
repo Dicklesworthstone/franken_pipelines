@@ -47,7 +47,7 @@
         },
         {
           "name": "asupersync",
-          "source": "git+https://github.com/Dicklesworthstone/asupersync?rev=9c64d5d890000000000000000000000000000000#9c64d5d890000000000000000000000000000000",
+          "source": "git+https://git.invalid/asupersync-fork/asupersync?rev=9c64d5d890000000000000000000000000000000#9c64d5d890000000000000000000000000000000",
           "req": "=0.7.0",
           "kind": null,
           "rename": null,
@@ -458,11 +458,11 @@
     {
       "name": "asupersync",
       "version": "0.7.0",
-      "id": "git+https://github.com/Dicklesworthstone/asupersync?rev=9c64d5d890000000000000000000000000000000#asupersync@0.7.0",
+      "id": "git+https://git.invalid/asupersync-fork/asupersync?rev=9c64d5d890000000000000000000000000000000#asupersync@0.7.0",
       "license": null,
       "license_file": "LICENSE",
       "description": "",
-      "source": "git+https://github.com/Dicklesworthstone/asupersync?rev=9c64d5d890000000000000000000000000000000#9c64d5d890000000000000000000000000000000",
+      "source": "git+https://git.invalid/asupersync-fork/asupersync?rev=9c64d5d890000000000000000000000000000000#9c64d5d890000000000000000000000000000000",
       "dependencies": [],
       "targets": [
         {
@@ -517,7 +517,7 @@
           "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
           "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1",
           "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
-          "git+https://github.com/Dicklesworthstone/asupersync?rev=9c64d5d890000000000000000000000000000000#asupersync@0.7.0"
+          "git+https://git.invalid/asupersync-fork/asupersync?rev=9c64d5d890000000000000000000000000000000#asupersync@0.7.0"
         ],
         "deps": [
           {
@@ -552,7 +552,7 @@
           },
           {
             "name": "asupersync",
-            "pkg": "git+https://github.com/Dicklesworthstone/asupersync?rev=9c64d5d890000000000000000000000000000000#asupersync@0.7.0",
+            "pkg": "git+https://git.invalid/asupersync-fork/asupersync?rev=9c64d5d890000000000000000000000000000000#asupersync@0.7.0",
             "dep_kinds": [
               {
                 "kind": null,
@@ -674,7 +674,7 @@
         "features": []
       },
       {
-        "id": "git+https://github.com/Dicklesworthstone/asupersync?rev=9c64d5d890000000000000000000000000000000#asupersync@0.7.0",
+        "id": "git+https://git.invalid/asupersync-fork/asupersync?rev=9c64d5d890000000000000000000000000000000#asupersync@0.7.0",
         "dependencies": [],
         "deps": [],
         "features": []

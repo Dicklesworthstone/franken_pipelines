@@ -1774,6 +1774,32 @@ mod tests {
         read_fix("locks/stack_m0_three_rows.lock")
     }
 
+    /// The live `franken-stack.lock` with its FD-AS-00 row taken from the fixture world. `metadata/m0_clean.json`
+    /// and `locks/m0.lock` take asupersync from crates.io, as the live row did until BD-950 moved it to consume-git;
+    /// `stack_m0_three_rows.lock` keeps that earlier row. Every other row stays live, so a control on the live
+    /// FD-CORE-00 row still tests the live row.
+    fn live_lock_with_fixture_fd_as_00() -> String {
+        fn fd_as_00_row(lock: &str) -> std::ops::Range<usize> {
+            let start = lock
+                .find("[[foundation]]\nid = \"FD-AS-00\"\n")
+                .expect("FD-AS-00 row");
+            let end = lock[start + 1..]
+                .find("[[foundation]]\n")
+                .map_or(lock.len(), |at| start + 1 + at);
+            start..end
+        }
+        let fixture = pinned_three_row_lock();
+        let row = &fixture[fd_as_00_row(&fixture)];
+        assert!(
+            row.contains("posture = \"consume-registry\""),
+            "fixture FD-AS-00 row is the registry row"
+        );
+        let mut live = read_fix("franken-stack.lock");
+        let at = fd_as_00_row(&live);
+        live.replace_range(at, row);
+        live
+    }
+
     #[test]
     fn live_stack_graph_keeps_profile_dependencies_but_excludes_an_unrelated_member() {
         let profiles = validate_build_profiles_schema(&read_fix("registries/build_profiles.toml")).unwrap();
@@ -2455,7 +2481,7 @@ mod tests {
 
     #[test]
     fn fd_core_00_blake3_and_libm_feature_closure_positive_and_negative_controls() {
-        let sl = read_fix("franken-stack.lock");
+        let sl = live_lock_with_fixture_fd_as_00();
         let tc = read_fix("rust-toolchain.toml");
         let pr = read_fix("registries/build_profiles.toml");
         let base_meta_str = read_fix("metadata/m0_clean.json");
