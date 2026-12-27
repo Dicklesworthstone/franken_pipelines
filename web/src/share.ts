@@ -330,7 +330,7 @@ async function atlas() {
     place: "all",
     pins: [],
     tiles: [
-      [`${miles} miles`, "of oil and gas pipeline, from federal and Texas maps"],
+      [`${miles} miles`, "of oil and gas pipeline, from government maps"],
       ["Live physics", "gas flow and pressure, solved in your browser"],
       ["3D anywhere", "stand beside any line, on the real ground"],
     ],

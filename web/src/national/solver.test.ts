@@ -3,10 +3,10 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { calendar } from "./calendar";
-import { type Facts, flowFile, unpack } from "./data";
+import { type Facts, flowFile, lines, unpack } from "./data";
 import { FlowNet } from "./flow";
 import { LIQUID } from "./oil";
-import { PSI } from "./look";
+import { MMCFD, PSI } from "./look";
 
 const read = (path: string) => new Uint8Array(readFileSync(join(import.meta.dir, "../..", path)));
 const file = flowFile(unpack(Bun.gunzipSync(read("data/national/flow.bin.gz"))));
@@ -39,6 +39,23 @@ test("the drives are what bring it to the fitted flows", async () => {
   expect(alone).toBeGreaterThan(SAME);
   expect(apart(start.flows)).toBeLessThan(alone / 5);
 }, 60_000);
+
+test("Mountain Valley takes gas from West Virginia to Virginia, and no more than the 2 billion cubic feet a day it was built for", () => {
+  const map = lines(unpack(Bun.gunzipSync(read("data/national/lines.bin.gz")))), mine = facts.companies.findIndex((c) => c.name === "Mountain Valley Pipeline");
+  const links = Array.from({ length: map.gas }, (_, i) => i).filter((i) => map.company[i] === mine), run = (i: number) => file.run[i]! - 1;
+  expect(links.reduce((n, i) => n + map.miles[i]!, 0) / 1000).toBeCloseTo(304, -1);
+  let most = 0;
+  for (const i of links) {
+    const [a, b] = [map.starts[i]!, map.starts[i + 1]! - 1].map((k) => map.points[k * 2 + 1]!), q = (start.flows[run(i)] ?? 0) * (file.sign[i] ? -1 : 1);
+    if (map.inches[i] !== 42 || map.known[i] !== 5) throw Error(`link ${i} is ${map.inches[i]} inches, from ${map.known[i]}`);
+    // Its north end is the higher on the map. A piece of a mile or two may bend the other way.
+    if (map.miles[i]! > 5000 && Math.sign(q) !== Math.sign(a! - b!)) throw Error(`link ${i} runs ${q} from ${a} to ${b}`);
+    most = Math.max(most, Math.abs(q) / MMCFD);
+  }
+  // EIA's own accounts for the two states need 1.1 to 1.5 billion a day over the border that its report leaves out.
+  expect(most).toBeGreaterThan(1100);
+  expect(most).toBeLessThan(2000);
+});
 
 test("what comes into each place goes out of it", () => {
   const left = Float64Array.from(file.arrays.put!);
