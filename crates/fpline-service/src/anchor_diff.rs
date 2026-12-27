@@ -142,10 +142,10 @@ impl ServiceNode {
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
     ) -> ServiceReply {
-        if !session.roles.contains(&ServiceRoleCap::PublicRead) {
-            if let Err(error) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
-                return self.reply_auth_err("anchor.diff", &error);
-            }
+        if !session.roles.contains(&ServiceRoleCap::PublicRead)
+            && let Err(error) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead)
+        {
+            return self.reply_auth_err("anchor.diff", &error);
         }
         let selection = match Selection::parse(args) {
             Ok(selection) => selection,

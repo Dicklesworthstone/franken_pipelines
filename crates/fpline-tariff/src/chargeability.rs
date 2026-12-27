@@ -662,6 +662,7 @@ pub struct OperativeRateView {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum SelectionOutcome {
     Operative(OperativeRateView),
     Undecidable {

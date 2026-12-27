@@ -159,15 +159,14 @@ impl CompositeGateReceipt {
             }
             let has_pin = child.oracle_id.is_some() || child.oracle_version.is_some()
                 || child.oracle_record_digest.is_some();
-            if child.claim_kind == ClaimKind::KnownAnswer || has_pin {
-                if !child.oracle_id.as_deref().is_some_and(valid_cell)
+            if (child.claim_kind == ClaimKind::KnownAnswer || has_pin)
+                && (!child.oracle_id.as_deref().is_some_and(valid_cell)
                     || child.oracle_version.is_none_or(|v| v == 0)
-                    || child.oracle_record_digest.is_none_or(|d| d == [0; 32])
-                {
-                    return Err(CouponError::UnverifiedKnownAnswer {
-                        gate_id: child.gate_id.clone(),
-                    });
-                }
+                    || child.oracle_record_digest.is_none_or(|d| d == [0; 32]))
+            {
+                return Err(CouponError::UnverifiedKnownAnswer {
+                    gate_id: child.gate_id.clone(),
+                });
             }
             if child.claim_kind == ClaimKind::KnownAnswer {
                 has_k = true;

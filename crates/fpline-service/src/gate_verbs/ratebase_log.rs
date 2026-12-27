@@ -40,6 +40,7 @@ struct Log {
 }
 
 impl Log {
+    #[allow(clippy::too_many_arguments)]
     fn append(
         &mut self,
         step: &str,

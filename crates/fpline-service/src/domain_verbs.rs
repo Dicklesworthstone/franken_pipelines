@@ -97,6 +97,7 @@ fn open_item_base_fields(row: &fpline_registry::open_queue::OpenRow, eval: &Open
     ])
 }
 
+#[allow(clippy::large_enum_variant)]
 enum PacketPlan {
     /// Either a refusal or an already-committed, still-visible replay.
     Terminal(ServiceReply),
@@ -1101,7 +1102,7 @@ impl ServiceNode {
             }
             Some(_) => return PacketPlan::Terminal(self.reply_refusal(verb, 201, "InvalidDecisionHeader", "decision_header must be a JSON object.", ExitCode::Usage, vec![])),
         };
-        let is_witness_ror = screen.get("source_evidence_schema").is_none()
+        let is_witness_ror = !screen.contains_key("source_evidence_schema")
             && !self.has_filing_reads()
             && screen.get("recipe").and_then(JsonValue::as_str) == Some("ror_interval")
             && matches!(

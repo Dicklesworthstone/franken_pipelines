@@ -79,6 +79,7 @@ fn leaf_hash_for(cmt: &BlindedCommitment, ts: i64) -> [u8; 32] {
     merkle_leaf_hash_blake3(&leaf)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_signed_tlog_receipt_in_tree(
     cmt: &BlindedCommitment,
     ts: i64,
@@ -386,14 +387,14 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     };
     assert_eq!(
         batch
-            .audit_gate_core_12_m0_internal("registrar-alice", &[pkt.clone()], &verifier)
+            .audit_gate_core_12_m0_internal("registrar-alice", std::slice::from_ref(&pkt), &verifier)
             .unwrap_err()
             .refusal_code(),
         201
     );
     assert_eq!(
         batch
-            .audit_gate_core_12_m0_internal("registrar-bot", &[pkt.clone()], &verifier)
+            .audit_gate_core_12_m0_internal("registrar-bot", std::slice::from_ref(&pkt), &verifier)
             .unwrap_err()
             .refusal_code(),
         201

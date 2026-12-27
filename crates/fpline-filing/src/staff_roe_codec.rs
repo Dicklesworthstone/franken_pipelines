@@ -32,6 +32,7 @@ pub enum ParsedReturnMetric {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum ParsedStaffRoeInputs {
     Supported {
         operating_income: Rational,

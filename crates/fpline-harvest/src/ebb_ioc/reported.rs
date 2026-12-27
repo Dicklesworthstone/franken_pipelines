@@ -126,10 +126,9 @@ impl Index<'_> {
             .rows
             .first()
             .and_then(|r| r.structured(Column::Revision))
+            && (flag == "O") != matches!(cx.vintage, FilingVintage::OriginallyFiled)
         {
-            if (flag == "O") != matches!(cx.vintage, FilingVintage::OriginallyFiled) {
-                return Err(Error::OutOfScope);
-            }
+            return Err(Error::OutOfScope);
         }
         let internal = Label::new([Restriction::Internal]).map_err(|_| Error::NoAccess)?;
         let taint = internal.join(cx.sender).map_err(|_| Error::NoAccess)?;

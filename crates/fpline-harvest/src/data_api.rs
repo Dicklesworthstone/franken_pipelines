@@ -830,12 +830,10 @@ fn verify_raw_bytes(
     }
     let observed = SourceSha256::parse_hex(&Digest::from_bytes(sha256_bytes(raw)).to_hex())
         .map_err(|_| DataApiError::NoProvenanceChain("computed response sha256 invalid"))?;
-    if let Some(exp) = expected_sha256 {
-        if exp != observed {
-            return Err(DataApiError::NoProvenanceChain(
-                "frozen response bytes disagree with pinned SHA-256",
-            ));
-        }
+    if let Some(exp) = expected_sha256 && exp != observed {
+        return Err(DataApiError::NoProvenanceChain(
+            "frozen response bytes disagree with pinned SHA-256",
+        ));
     }
     Ok(observed)
 }

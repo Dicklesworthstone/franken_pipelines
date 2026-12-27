@@ -527,6 +527,7 @@ fn a_reading_must_match_each_recorded_digest_its_time_and_its_declared_origin() 
 
     // Each part of the declared origin, on the reading and on the current observation.
     let origin = "policy bytes have a different declared endpoint or fixed client";
+    #[allow(clippy::type_complexity)]
     let edits: [(&str, fn(&mut PolicyCapture)); 3] = [
         ("client", |c| c.client = "other-agent".into()),
         ("terms_url", |c| c.terms_url = "https://example.invalid/other-terms".into()),

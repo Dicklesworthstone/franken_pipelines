@@ -29,7 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use common::*;
 use fpline_claim::*;
-use fpline_core::hash::Hasher;
+use fpline_core::{det, hash::Hasher};
 use fpline_time::AvailabilityTime;
 use fpline_units::{BasisId, ClaimId, Digest, EnergyKind, HvBasis, Rational, WaterBasis, WorldId, hash};
 
@@ -63,14 +63,14 @@ impl SplitMix64 {
 
     /// Uniform in `(0, 1)` (never 0 or 1 so Box-Muller `ln` is always finite).
     fn next_unit_open(&mut self) -> f64 {
-        let bits = (self.next_u64() >> 11).max(1).min((1u64 << 53) - 1);
+        let bits = (self.next_u64() >> 11).clamp(1, (1u64 << 53) - 1);
         (bits as f64) * (1.0 / ((1u64 << 53) as f64))
     }
 
     fn next_standard_normal(&mut self) -> f64 {
         let u1 = self.next_unit_open();
         let u2 = self.next_unit_open();
-        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+        (-2.0 * det::ln(u1).expect("u1 lies in (0, 1)")).sqrt() * det::cos(std::f64::consts::TAU * u2).expect("finite angle")
     }
 }
 
@@ -100,7 +100,7 @@ fn erf_f64(x: f64) -> f64 {
                 break;
             }
         }
-        sign * (two_over_sqrt_pi * ax * (-ax * ax).exp() * sum).min(1.0)
+        sign * (two_over_sqrt_pi * ax * det::exp(-ax * ax).expect("finite exponent") * sum).min(1.0)
     } else {
         // Laplace continued fraction for erfc(x) when x > 3.5.
         let mut b = ax * ax + 0.5;
@@ -125,7 +125,7 @@ fn erf_f64(x: f64) -> f64 {
                 break;
             }
         }
-        let erfc = (-ax * ax).exp() * ax * h / std::f64::consts::PI.sqrt();
+        let erfc = det::exp(-ax * ax).expect("finite exponent") * ax * h / std::f64::consts::PI.sqrt();
         sign * (1.0 - erfc)
     }
 }

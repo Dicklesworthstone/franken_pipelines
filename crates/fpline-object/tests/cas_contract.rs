@@ -674,9 +674,9 @@ fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
         let (m, _) = cas_swap.put_bytes(b"pinned-dir-payload").expect("put before swap");
         std::fs::rename(d_swap.join("chunks"), d_swap.join("chunks_moved")).unwrap();
         std::fs::create_dir(d_swap.join("chunks")).unwrap();
-        let e_get = cas_swap.get_verified(m.root).err().expect("swapped chunks dir must fail get_verified");
+        let e_get = cas_swap.get_verified(m.root).expect_err("swapped chunks dir must fail get_verified");
         assert!(format!("{e_get:?}").contains("identity changed"), "got {e_get:?}");
-        let e_put = cas_swap.put_bytes(b"after-swap").err().expect("swapped chunks dir must fail put_bytes");
+        let e_put = cas_swap.put_bytes(b"after-swap").expect_err("swapped chunks dir must fail put_bytes");
         assert!(format!("{e_put:?}").contains("identity changed"), "got {e_put:?}");
     }
 }

@@ -774,7 +774,6 @@ fn check_typed_value(
         Value::Number(n) => {
             *saw_v17 = true;
             push_fail(out, seq, RuleId::V17, path, format!("bare JSON number `{n}` forbidden for typed value"), None);
-            return;
         }
         Value::Object(entries) => {
             let Some(tag) = val.get("t").and_then(Value::as_str) else {

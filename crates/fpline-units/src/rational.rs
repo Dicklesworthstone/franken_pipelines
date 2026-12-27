@@ -608,6 +608,7 @@ pub(crate) fn exact_factor_product(
 }
 
 /// Parse an exact signed decimal string (`[-]digits[.digits]`) into a `Rational` without floating-point intermediates.
+#[allow(clippy::result_unit_err)]
 pub fn parse_exact_decimal_rational(raw: &str) -> Result<Rational, ()> {
     let s = raw.trim();
     let (neg, body) = match s.as_bytes().first() {

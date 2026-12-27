@@ -323,7 +323,7 @@ fn bd090_probe_shadow_ka_fa() {
     })
     .expect("s > w");
     let s_eq_w = compute_afudc(&AfudcInput {
-        short_term_debt_cents: 100_000_000_00,
+        short_term_debt_cents: 100_000_000 * 100,
         long_term_debt_cents: 0,
         preferred_stock_cents: 0,
         common_equity_cents: 0,
@@ -376,16 +376,16 @@ fn bd090_probe_shadow_ka_fa() {
             GroupMonthActivity {
                 year,
                 month,
-                additions_cents: if (year, month) == (2025, 6) { 4_000_000_00 } else { 0 },
-                retirements_cents: if (year, month) == (2026, 3) { 2_000_000_00 } else { 0 },
-                removal_cost_cents: if (year, month) == (2026, 3) { 300_000_00 } else { 0 },
-                salvage_cents: if (year, month) == (2027, 1) { 100_000_00 } else { 0 },
+                additions_cents: if (year, month) == (2025, 6) { 4_000_000 * 100 } else { 0 },
+                retirements_cents: if (year, month) == (2026, 3) { 2_000_000 * 100 } else { 0 },
+                removal_cost_cents: if (year, month) == (2026, 3) { 300_000 * 100 } else { 0 },
+                salvage_cents: if (year, month) == (2027, 1) { 100_000 * 100 } else { 0 },
             }
         })
         .collect();
     let sched = run_group_schedule(
         fi128("ka_fa_02_mains_m1", "opening_plant_cents"),
-        100_000_000_00,
+        100_000_000 * 100,
         &rates,
         &months,
     )
@@ -700,7 +700,7 @@ fn bd090_probe_shadow_ka_fa() {
     let changed = seal(
         make_key("close-afudc-lt", "2027-03", 0),
         "2027-03-31",
-        build_depreciation_entry("ENT-RC1", "403", 999_00, "mutated body").unwrap(),
+        build_depreciation_entry("ENT-RC1", "403", 999 * 100, "mutated body").unwrap(),
     );
     let f_560 = outbox
         .append(changed)
@@ -718,7 +718,7 @@ fn bd090_probe_shadow_ka_fa() {
                     entity: "ENT-RC1".into(),
                     account: "403".into(),
                     side: Side::Debit,
-                    amount: Money::new(Ccy::Usd, 100_00),
+                    amount: Money::new(Ccy::Usd, 100 * 100),
                     dimensions: BTreeMap::new(),
                     ecfr_citation: None,
                     memo: None,

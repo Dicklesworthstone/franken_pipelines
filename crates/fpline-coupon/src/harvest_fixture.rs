@@ -1024,12 +1024,15 @@ impl ExactRat {
         Self { num: num / g, den: den / g }
     }
     pub fn from_int(v: i128) -> Self { Self { num: v, den: 1 } }
+    #[allow(clippy::should_implement_trait)]
     pub fn add(self, other: Self) -> Self {
         Self::new(self.num * other.den + other.num * self.den, self.den * other.den)
     }
+    #[allow(clippy::should_implement_trait)]
     pub fn sub(self, other: Self) -> Self {
         Self::new(self.num * other.den - other.num * self.den, self.den * other.den)
     }
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(self, other: Self) -> Self {
         Self::new(self.num * other.num, self.den * other.den)
     }

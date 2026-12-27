@@ -37,6 +37,7 @@ pub struct Financing {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Mechanism {
     ContractFixed,
     FixedRetention {

@@ -190,6 +190,7 @@ impl SourceRestrictions {
     /// Material for a derived record must retain the original restrictions,
     /// including every joined source and the issuer's compartment. Release
     /// them only with the corresponding authorized filing projection.
+    #[allow(clippy::type_complexity)]
     pub fn from_filing(
         fact: &crate::FilingFact, context: &ViewContext<'_>,
     ) -> Result<Projected<Result<(crate::FilingFactView, Self), RecordError>>, ClaimError> {
@@ -203,6 +204,7 @@ impl SourceRestrictions {
     }
 
     /// As for a filing, a hidden act supplies no material for a derivative.
+    #[allow(clippy::type_complexity)]
     pub fn from_legal(
         fact: &crate::LegalFact, context: &ViewContext<'_>,
     ) -> Result<Projected<Result<(crate::LegalView, Self), RecordError>>, ClaimError> {

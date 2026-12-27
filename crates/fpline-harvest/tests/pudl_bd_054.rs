@@ -222,6 +222,7 @@ fn key_equivalence_requires_every_official_identity_field_and_forbids_oracle_use
     assert!(staged_matches_official(&row, &base_official).unwrap().is_matched());
 
     // Mutate each of the 12 official key fields in turn while preserving the headline raw_token.
+    #[allow(clippy::type_complexity)]
     let mutations: Vec<(KeyMismatchField, Box<dyn Fn(&mut OfficialKeyProjection)>)> = vec![
         (KeyMismatchField::Respondent, Box::new(|o| o.respondent = PudlRespondentId::Cid("C999999".into()))),
         (KeyMismatchField::FilingId, Box::new(|o| o.filing_id = "ferc6-2025-other".into())),

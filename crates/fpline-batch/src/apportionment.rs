@@ -1015,6 +1015,7 @@ pub fn accrue_shipper_history(
 
 /// Verify an externally supplied (potentially hand-edited) allocation table against capacity
 /// (`FPLINE-REF-158`) and against the filed prorationing rule (`FPLINE-REF-760`).
+#[allow(clippy::too_many_arguments)]
 pub fn verify_filed_apportionment(
     segment_id: &str,
     month: Month,

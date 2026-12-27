@@ -33,10 +33,8 @@ fn extract_quoted_verbs(slice: &str, require_rest_tuple: bool) -> BTreeSet<Strin
                     && candidate
                         .bytes()
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.');
-                if looks_like_verb {
-                    if !require_rest_tuple || slice[end + 1..].trim_start().starts_with(", rest)") {
-                        out.insert(candidate.to_owned());
-                    }
+                if looks_like_verb && (!require_rest_tuple || slice[end + 1..].trim_start().starts_with(", rest)")) {
+                    out.insert(candidate.to_owned());
                 }
                 i = end + 1;
                 continue;

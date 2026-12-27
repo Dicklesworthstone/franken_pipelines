@@ -534,6 +534,7 @@ impl C2C3AttributionCheck {
 
 /// Disclosed appendix inputs or documented undisclosed-input status.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum StaffRoeInputs {
     Supported {
         /// Applicable operating income before debt return, in `dollar_scale_factor` currency units.
@@ -1014,14 +1015,13 @@ pub fn check_banned_wording(text: &str) -> Result<(), StaffRoeError> {
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == '"' {
-            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == '"' || c == '\n') {
-                if chars[i + 1 + rel_end] == '"' {
-                    unquoted.push(' ');
-                    i = i + 2 + rel_end;
-                    continue;
-                }
-            }
+        if chars[i] == '"'
+            && let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == '"' || c == '\n')
+            && chars[i + 1 + rel_end] == '"'
+        {
+            unquoted.push(' ');
+            i = i + 2 + rel_end;
+            continue;
         }
         unquoted.push(chars[i]);
         i += 1;

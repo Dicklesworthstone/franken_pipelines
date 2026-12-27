@@ -398,7 +398,6 @@ impl MutationLibrary {
         })
     }
 
-    #[must_use]
     pub fn entries(&self) -> impl Iterator<Item = &MutationClassEntry> {
         self.entries.values()
     }
@@ -927,11 +926,7 @@ impl AggregateOnlyDiagnostic {
         cid_swap_invisible_to_aggregate: bool,
     ) -> Self {
         let det_caught = deterministic_total.saturating_sub(deterministic_missed_classes.len() as u64);
-        let rate_ppm = if total_trials == 0 {
-            0
-        } else {
-            (total_caught.saturating_mul(1_000_000)) / total_trials
-        };
+        let rate_ppm = total_caught.saturating_mul(1_000_000).checked_div(total_trials).unwrap_or(0);
         let passed = deterministic_missed_classes.is_empty()
             && total_trials > 0
             && total_caught == total_trials
@@ -1181,11 +1176,7 @@ impl MutationRunner {
             }
 
             let total_executed = class_trials.len() as u64;
-            let rate_ppm = if applicable == 0 {
-                0
-            } else {
-                (detected.saturating_mul(1_000_000)) / applicable
-            };
+            let rate_ppm = detected.saturating_mul(1_000_000).checked_div(applicable).unwrap_or(0);
             // Strict D-11 F43 rule: all registered trials ran, at least 1 applicable trial, 0 misses.
             let class_passed = total_executed == u64::from(entry.trials)
                 && applicable > 0
@@ -1234,11 +1225,7 @@ impl MutationRunner {
         } else {
             (binding_rate_ppm_sum / (binding_classes_total as u128)) as u64
         };
-        let exploratory_macro_average_ppm = if exp_classes_total == 0 {
-            None
-        } else {
-            Some((exp_rate_ppm_sum / exp_classes_total) as u64)
-        };
+        let exploratory_macro_average_ppm = exp_rate_ppm_sum.checked_div(exp_classes_total).map(|v| v as u64);
         let passed = binding_classes_total > 0
             && binding_classes_passed == binding_classes_total
             && binding_missed_total == 0;

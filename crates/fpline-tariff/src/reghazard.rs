@@ -764,7 +764,7 @@ impl RateCaseRecord {
             .iter()
             .filter(|s| s.known_at <= as_known && s.effective_from <= as_effective)
             .filter(|s| s.effective_to.is_none_or(|to| as_effective < to))
-            .last()
+            .next_back()
     }
 
     /// True if an owner §4 filing is pending or effective as an intervention marker at `at`.
@@ -978,7 +978,6 @@ impl RateEventCalendar {
         Ok(())
     }
 
-    #[must_use]
     pub fn cases(&self) -> impl Iterator<Item = &RateCaseRecord> {
         self.cases.values()
     }

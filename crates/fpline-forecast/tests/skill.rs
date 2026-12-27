@@ -268,7 +268,7 @@ fn void_exclusions_must_concern_the_same_captured_outcome_even_for_a_submitted_p
 
 #[test]
 fn positive_subnormal_reference_mean_cannot_be_reported_as_an_exact_zero() {
-    let probability = 2.0_f64.powi(-537);
+    let probability = f64::from_bits(((1023 - 537) as u64) << 52); // 2^-537 exactly: biased exponent 486, zero mantissa
     let f1 = Case::binary("one","candidate",1.0,false);
     let r1 = Case::binary("one","reference",probability,false);
     let f2 = Case::binary("two","candidate",1.0,false);

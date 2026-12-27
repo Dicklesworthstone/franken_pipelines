@@ -324,6 +324,7 @@ fn invalid_content_is_accounted_once_without_a_candidate_or_validator_poisoning(
 /// stays pending until the caller settles it.
 #[test]
 fn a_response_cannot_be_assigned_to_a_different_reserved_endpoint() {
+    #[allow(clippy::type_complexity)]
     let cases: &[(u16, &[(&str, &str)], &[u8])] =
         &[(200, CSV_HEADERS, BODY), (503, &[("Retry-After", "86400")], b"")];
     for (status, headers, body) in cases {

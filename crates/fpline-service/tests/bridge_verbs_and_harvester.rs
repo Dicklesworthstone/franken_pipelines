@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{Read, Write};
 #[cfg(feature = "m0")]
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(feature = "m0")]
 use std::sync::Arc;
 #[cfg(feature = "m0")]
@@ -46,7 +46,7 @@ fn test_world() -> WorldId {
     }
 }
 
-fn open_node(dir: &PathBuf) -> ServiceNode {
+fn open_node(dir: &Path) -> ServiceNode {
     ServiceNode::open(ProcessRole::Daemon, dir, test_world(), [7u8; 32], None).expect("open node")
 }
 
@@ -1519,7 +1519,7 @@ fn bd281_keyed_write_admission_matrix_and_gate_run_replay_mismatch() {
         "gate.run",
         BTreeMap::from([
             ("from_record".into(), JsonValue::string(&gtr_id)),
-            ("expected_digest".into(), JsonValue::string(&"0".repeat(64))),
+            ("expected_digest".into(), JsonValue::string("0".repeat(64))),
         ]),
         None,
     );

@@ -618,73 +618,6 @@ fn encode_oracle_records(records: &[&OracleCaptureRecord]) -> Result<Vec<u8>, Or
     Ok(out)
 }
 
-#[cfg(test)]
-mod index_tests {
-    use super::*;
-
-    fn frame_rows(rows: &[&OracleCaptureRecord]) -> Vec<u8> {
-        frame::encode(
-            FMT_ORACLE_INDEX_KIND, ORACLE_INDEX_VERSION.current(),
-            &encode_oracle_records(rows).unwrap(), MAX_ORACLE_INDEX_BYTES,
-        ).unwrap()
-    }
-
-    #[test]
-    fn valid_frame_cannot_hide_rewritten_history_or_unpinned_roots() {
-        let mut first = OracleCaptureRecord {
-            oracle_id: "OR-A".into(), version: 1, source: "manufactured".into(),
-            retrieved_at: "2026-12-01T00:00:00Z".into(), publisher_version: "1".into(),
-            licence: "test".into(), command: "independent-sum".into(),
-            captured_by: "author".into(), reviewer: "reviewer".into(),
-            inputs_digest: [1; 32], outputs_digest: [2; 32], cohort_ids: vec![],
-            cfr_edition: None, regulation_derived: false, payload_bytes: 4,
-            bead_ref: None, erratum_reason: None, tombstoned_by_version: Some(2),
-        };
-        let second = OracleCaptureRecord {
-            version: 2, bead_ref: Some("BD-041".into()), erratum_reason: Some("new input".into()),
-            tombstoned_by_version: None, ..first.clone()
-        };
-        let decode = |rows: &[&OracleCaptureRecord]| decode_index(&frame_rows(rows), 8);
-        assert_eq!(decode(&[&first, &second]).unwrap(), vec![first.clone(), second.clone()]);
-        assert!(decode(&[&first]).is_err());
-        assert!(decode(&[&second, &first]).is_err());
-        assert!(decode(&[&second, &second]).is_err());
-        first.tombstoned_by_version = Some(3);
-        assert!(decode(&[&first, &second]).is_err());
-        first.tombstoned_by_version = None;
-        assert!(decode(&[&first, &second]).is_err());
-        first.outputs_digest = [0; 32];
-        assert!(decode(&[&first]).is_err());
-        first.outputs_digest = [2; 32];
-        first.reviewer.clear();
-        assert!(decode(&[&first]).is_err());
-    }
-
-    #[test]
-    fn correctly_framed_underreported_cas_bytes_fail_both_readers() {
-        let started_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("fpl-oracle-index-{}-{started_at}", std::process::id()));
-        fs::create_dir(&root).expect("fresh test directory");
-        let mut store = OracleStore::open(&root, 4).unwrap();
-        let mut record = store.pin_oracle(OracleCaptureRecord {
-            oracle_id: "OR-A".into(), version: 1, source: "manufactured".into(),
-            retrieved_at: "2026-12-01T00:00:00Z".into(), publisher_version: "1".into(),
-            licence: "test".into(), command: "independent-sum".into(),
-            captured_by: "author".into(), reviewer: "reviewer".into(),
-            inputs_digest: [0; 32], outputs_digest: [0; 32], cohort_ids: vec![],
-            cfr_edition: None, regulation_derived: false, payload_bytes: 0,
-            bead_ref: None, erratum_reason: None, tombstoned_by_version: None,
-        }, b"123", b"6").unwrap();
-        drop(store);
-        record.payload_bytes = 1;
-        fs::write(root.join("oracles.fpln"), frame_rows(&[&record])).unwrap();
-        assert!(matches!(fpline_object::capture::inspect_capture(&root, "OR-A", None, None),
-            Err(OracleError::TamperedPayload { .. })));
-        let reopened = OracleStore::open(&root, 1).unwrap();
-        assert!(matches!(reopened.verify_all_active(), Err(OracleError::TamperedPayload { .. })));
-    }
-}
-
 /// Open a regular file without following a link, refusing one longer than `max_bytes`. Errors call it `what`.
 pub(crate) fn open_regular_bounded_opt(path: &Path, max_bytes: u64, what: &str) -> Result<Option<fs::File>, OracleError> {
     let sm = match fs::symlink_metadata(path) {
@@ -845,5 +778,72 @@ const fn unix_nofollow_nonblock_flags() -> i32 {
     )))]
     {
         compile_error!("unsupported Unix target for O_NOFOLLOW | O_NONBLOCK flags")
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    fn frame_rows(rows: &[&OracleCaptureRecord]) -> Vec<u8> {
+        frame::encode(
+            FMT_ORACLE_INDEX_KIND, ORACLE_INDEX_VERSION.current(),
+            &encode_oracle_records(rows).unwrap(), MAX_ORACLE_INDEX_BYTES,
+        ).unwrap()
+    }
+
+    #[test]
+    fn valid_frame_cannot_hide_rewritten_history_or_unpinned_roots() {
+        let mut first = OracleCaptureRecord {
+            oracle_id: "OR-A".into(), version: 1, source: "manufactured".into(),
+            retrieved_at: "2026-12-01T00:00:00Z".into(), publisher_version: "1".into(),
+            licence: "test".into(), command: "independent-sum".into(),
+            captured_by: "author".into(), reviewer: "reviewer".into(),
+            inputs_digest: [1; 32], outputs_digest: [2; 32], cohort_ids: vec![],
+            cfr_edition: None, regulation_derived: false, payload_bytes: 4,
+            bead_ref: None, erratum_reason: None, tombstoned_by_version: Some(2),
+        };
+        let second = OracleCaptureRecord {
+            version: 2, bead_ref: Some("BD-041".into()), erratum_reason: Some("new input".into()),
+            tombstoned_by_version: None, ..first.clone()
+        };
+        let decode = |rows: &[&OracleCaptureRecord]| decode_index(&frame_rows(rows), 8);
+        assert_eq!(decode(&[&first, &second]).unwrap(), vec![first.clone(), second.clone()]);
+        assert!(decode(&[&first]).is_err());
+        assert!(decode(&[&second, &first]).is_err());
+        assert!(decode(&[&second, &second]).is_err());
+        first.tombstoned_by_version = Some(3);
+        assert!(decode(&[&first, &second]).is_err());
+        first.tombstoned_by_version = None;
+        assert!(decode(&[&first, &second]).is_err());
+        first.outputs_digest = [0; 32];
+        assert!(decode(&[&first]).is_err());
+        first.outputs_digest = [2; 32];
+        first.reviewer.clear();
+        assert!(decode(&[&first]).is_err());
+    }
+
+    #[test]
+    fn correctly_framed_underreported_cas_bytes_fail_both_readers() {
+        let started_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("fpl-oracle-index-{}-{started_at}", std::process::id()));
+        fs::create_dir(&root).expect("fresh test directory");
+        let mut store = OracleStore::open(&root, 4).unwrap();
+        let mut record = store.pin_oracle(OracleCaptureRecord {
+            oracle_id: "OR-A".into(), version: 1, source: "manufactured".into(),
+            retrieved_at: "2026-12-01T00:00:00Z".into(), publisher_version: "1".into(),
+            licence: "test".into(), command: "independent-sum".into(),
+            captured_by: "author".into(), reviewer: "reviewer".into(),
+            inputs_digest: [0; 32], outputs_digest: [0; 32], cohort_ids: vec![],
+            cfr_edition: None, regulation_derived: false, payload_bytes: 0,
+            bead_ref: None, erratum_reason: None, tombstoned_by_version: None,
+        }, b"123", b"6").unwrap();
+        drop(store);
+        record.payload_bytes = 1;
+        fs::write(root.join("oracles.fpln"), frame_rows(&[&record])).unwrap();
+        assert!(matches!(fpline_object::capture::inspect_capture(&root, "OR-A", None, None),
+            Err(OracleError::TamperedPayload { .. })));
+        let reopened = OracleStore::open(&root, 1).unwrap();
+        assert!(matches!(reopened.verify_all_active(), Err(OracleError::TamperedPayload { .. })));
     }
 }

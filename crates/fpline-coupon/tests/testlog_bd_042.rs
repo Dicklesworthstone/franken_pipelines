@@ -921,7 +921,7 @@ fn property_removal_monotonicity_and_count_conservation() {
     let mut rng = 0xfeed_face_0000_0042u64;
     for case in 0u32..16 {
         let mut log = TestLog::start(
-            TS0, &format!("BD-042.20261208T120000Z.{case:08x}"), "BD-042",
+            TS0, format!("BD-042.20261208T120000Z.{case:08x}"), "BD-042",
             default_inputs(), "h", "x86_64-linux", "m0", &b3(b"h"), &default_runner(), None,
         ).unwrap();
         let n = 1 + (splitmix64(&mut rng) % 6);

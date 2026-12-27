@@ -678,7 +678,7 @@ fn golden_po_trench_9_and_10_fixture_files_pinned_and_complete() {
         let err = store.append_batch_with_fs(
             &mut fs,
             ContextId::CellFil,
-            &format!("bat-{name}"),
+            format!("bat-{name}"),
             "w-fil",
             "rev1",
             hash(b"lock"),

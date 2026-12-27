@@ -69,7 +69,7 @@ fn decode_hex_vec(s: &str) -> Result<Vec<u8>, &'static str> {
         return Err("exact_hex must be non-empty even-length hex");
     }
     let mut out = Vec::with_capacity(raw.len() / 2);
-    for pair in raw.as_bytes().chunks_exact(2) {
+    for pair in raw.as_bytes().as_chunks::<2>().0 {
         let hi = (pair[0] as char).to_digit(16).ok_or("invalid hex digit")?;
         let lo = (pair[1] as char).to_digit(16).ok_or("invalid hex digit")?;
         out.push(((hi << 4) | lo) as u8);

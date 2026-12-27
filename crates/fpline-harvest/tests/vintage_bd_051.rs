@@ -43,6 +43,7 @@ fn prov(raw: &[u8], parser_ver: &str, locator: &str, tok: &str, unit: &str) -> P
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_fact(
     s: VintageSeriesKey,
     vintage_id: &str,

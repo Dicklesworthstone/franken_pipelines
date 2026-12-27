@@ -932,7 +932,7 @@ mod tests {
             resolved: false,
             resolution_digest: None,
         };
-        let bytes = encode_forecast_vault_json(&[entry.clone()]).unwrap();
+        let bytes = encode_forecast_vault_json(std::slice::from_ref(&entry)).unwrap();
         let decoded = decode_forecast_vault_json(&bytes).unwrap();
         assert_eq!(decoded, vec![entry]);
 

@@ -26,7 +26,7 @@ struct Fragmented<R> {
 impl<R: Read> Read for Fragmented<R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         self.calls += 1; self.largest_buffer = self.largest_buffer.max(out.len());
-        if self.calls % 3 == 0 { return Err(io::ErrorKind::Interrupted.into()); }
+        if self.calls.is_multiple_of(3) { return Err(io::ErrorKind::Interrupted.into()); }
         let limit = out.len().min(self.piece);
         let read = self.source.read(&mut out[..limit])?;
         if read == 0 { self.eof.set(true); }

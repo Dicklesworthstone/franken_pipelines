@@ -108,7 +108,7 @@ fn mr1_to_mr4_harness_predictors_refusals_and_planted_fault_control() {
     )
     .unwrap();
     let buggy_base = planted_first_match_join(&base_vintages, 100);
-    let mut rng = DeterministicRng::seeded(0xB0104_0001);
+    let mut rng = DeterministicRng::seeded(0xB_0104_0001);
     let mut fault_caught = false;
     for trial in 0..12u64 {
         let mut perm = base_vintages.clone();
@@ -136,7 +136,7 @@ fn mr1_to_mr4_harness_predictors_refusals_and_planted_fault_control() {
     runner.record_fault_control(
         MrFamily::Mr1Permutation,
         "mr1.planted_first_match_control",
-        0xB0104_0001,
+        0xB_0104_0001,
         fault_caught,
         "caught order-dependent planted_first_match_join",
     );

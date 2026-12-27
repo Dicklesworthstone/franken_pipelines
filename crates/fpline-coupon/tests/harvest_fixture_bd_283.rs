@@ -207,12 +207,13 @@ fn record_completeness_determinism_and_host_alias_isolation() {
         let port = host.local_addr().unwrap().port();
         let srv = thread::spawn(move || host.serve_n(5).unwrap());
 
-        let mut resps = Vec::new();
-        resps.push(raw_http_get(port, "/robots.txt", &[]));
-        resps.push(raw_http_get(port, "/terms", &[]));
-        resps.push(raw_http_get(port, "/oac", &[("If-None-Match", "\"v1\"")]));
-        resps.push(raw_http_get(port, "/oac", &[]));
-        resps.push(raw_http_get(port, "/oac", &[]));
+        let resps = vec![
+            raw_http_get(port, "/robots.txt", &[]),
+            raw_http_get(port, "/terms", &[]),
+            raw_http_get(port, "/oac", &[("If-None-Match", "\"v1\"")]),
+            raw_http_get(port, "/oac", &[]),
+            raw_http_get(port, "/oac", &[]),
+        ];
         let recs = srv.join().unwrap();
         assert_eq!(recs.len(), 5, "every request must appear exactly once in request record");
         assert_eq!(recs[4].status, 503);

@@ -721,8 +721,8 @@ impl ServiceNode {
                             })
                         {
                             pre_exclusion.get_or_insert_with(|| format!("ineligible_prerequisite:{pr}"));
-                        } else if prereq_map.insert(sk.clone(), *pd).is_some_and(|prev| prev != *pd) {
-                            if apply_prereq_excl { pre_exclusion.get_or_insert_with(|| format!("conflicting_prerequisite:{pr}")); }
+                        } else if prereq_map.insert(sk.clone(), *pd).is_some_and(|prev| prev != *pd) && apply_prereq_excl {
+                            pre_exclusion.get_or_insert_with(|| format!("conflicting_prerequisite:{pr}"));
                         }
                     } else if apply_prereq_excl {
                         pre_exclusion.get_or_insert_with(|| format!("missing_prerequisite:{pr}"));
@@ -1731,8 +1731,8 @@ impl ServiceNode {
         let (_, reruns) = self.replay_owner_decisions_and_reruns_for_gate_eval(gates, None);
         self.refresh_measurements(&mut gtrs, &reruns);
         let Some(cited) = gtrs.iter().find(|r| r.record_id == cite_gtr) else { return self.reply_refusal("gate.decision.register", 201, "UnknownGateRecord", &format!("Cited gate record '{cite_gtr}' not found in CELL-GATE."), ExitCode::DomainLaw, vec![]); };
-        if (decision == "resume" && lifts_stop) || decision == "continue" {
-            if !has_unbroken_newer_pass(&gtrs, cited, gates, &reruns) { return self.reply_refusal("gate.decision.register", 206, "StopCannotLiftWithoutNewerPass", "BD-310: resuming/continuing past a hard stop requires an unbroken newer same-scope eligible PASS of the failing gate.", ExitCode::DomainLaw, vec![]); }
+        if ((decision == "resume" && lifts_stop) || decision == "continue") && !has_unbroken_newer_pass(&gtrs, cited, gates, &reruns) {
+            return self.reply_refusal("gate.decision.register", 206, "StopCannotLiftWithoutNewerPass", "BD-310: resuming/continuing past a hard stop requires an unbroken newer same-scope eligible PASS of the failing gate.", ExitCode::DomainLaw, vec![]);
         }
 
         let stop_before = self.compute_stop_obligation();
@@ -2231,7 +2231,7 @@ fn build_eligible_pass_map<'a>(
                 pr != &r.record_id && acc.get(pr.as_str()).is_some_and(|(p_rnp, (ps, sk, pd, pp, psc, psu, pcm))| {
                     (!require_kind_k || *is_rnp || !*p_rnp) && *ps < r.seq && *sk != ent.1 && *pp == r.build_profile.as_str()
                         && *psc == r.scope.as_str() && *pcm == r.commit.as_str()
-                        && adv.get(&(sk.gate_id.clone(), sk.stage.as_str(), *pp, *psc, *psu, adv_cm(*pcm))).is_none_or(|&asq| asq <= *ps)
+                        && adv.get(&(sk.gate_id.clone(), sk.stage.as_str(), *pp, *psc, *psu, adv_cm(pcm))).is_none_or(|&asq| asq <= *ps)
                         && !seen.insert(sk.clone(), *pd).is_some_and(|prev| prev != *pd)
                 })
             });

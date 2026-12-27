@@ -69,7 +69,7 @@ fn subdivision_and_affine_coordinates_preserve_the_law_and_enclosed_integral() {
     ]).unwrap();
     let shifted = power_law(16.0, 20.0);
     for y in [0.0_f64, 0.25, 0.5, 1.0] {
-        let exact = 9.0 / 14.0 - y + y.powi(4) / 2.0;
+        let exact = 9.0 / 14.0 - y + y * y * y * y / 2.0;
         contains(&whole.crps(&target(y), &tol).unwrap(), exact);
         contains(&refined.crps(&target(y), &tol).unwrap(), exact);
         contains(&shifted.crps(&target(16.0 + 4.0 * y), &tol).unwrap(), 4.0 * exact);

@@ -238,12 +238,12 @@ impl ConceptMap {
                     "concept unit table must specify exactly one of currency or basis",
                 ));
             }
-            if let Some(ref ccy) = currency {
-                if !matches!(ccy.as_str(), "USD" | "CAD") || ccy != &unit_output {
-                    return Err(StampError::TaxonomyUnmapped(
-                        "concept unit currency must be USD or CAD and match unit.output",
-                    ));
-                }
+            if let Some(ref ccy) = currency
+                && (!matches!(ccy.as_str(), "USD" | "CAD") || ccy != &unit_output)
+            {
+                return Err(StampError::TaxonomyUnmapped(
+                    "concept unit currency must be USD or CAD and match unit.output",
+                ));
             }
             let (sign, scale, caption) = match t.get("attributes") {
                 None => ("+".to_owned(), 2u8, line.clone()),

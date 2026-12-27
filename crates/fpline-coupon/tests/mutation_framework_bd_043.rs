@@ -222,7 +222,7 @@ fn stochastic_199_of_200_fails() {
     assert_eq!(report.binding_detected_total, 807);
     assert_eq!(report.binding_applicable_total, 808);
     // Affected filer marked non-conforming!
-    let filer_id = format!("C{:06}", (137 % 195) + 1);
+    let filer_id = format!("C{:06}", 137 + 1); // filer 137 of 195, numbered from 1
     assert!(!report.per_filer[&filer_id].conforming);
 }
 

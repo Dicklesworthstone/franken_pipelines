@@ -26,6 +26,7 @@ fn scratch_dir(tag: &str) -> PathBuf {
     dir
 }
 
+#[allow(clippy::type_complexity)]
 fn fixture_batches() -> (Vec<ProjectionBatch>, ProjectionCut, BTreeMap<String, (u64, [u8; 32])>) {
     let d1 = *hash(b"batch-fil-1").as_bytes();
     let d2 = *hash(b"batch-reg-1").as_bytes();

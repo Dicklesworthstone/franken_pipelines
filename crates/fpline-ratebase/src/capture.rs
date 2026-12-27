@@ -234,6 +234,7 @@ pub struct Rm26Replay<'a> {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum AnswerComparison {
     RetainedSetMismatch,
     MissingAnswerUnit,

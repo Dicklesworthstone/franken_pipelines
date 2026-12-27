@@ -132,7 +132,7 @@ fn twin_coverage() {
 
     // Missing twin in SurfaceCatalog fails CI.
     assert!(matches!(
-        verify_catalog_twin_coverage(&[p_pkt.clone()]),
+        verify_catalog_twin_coverage(std::slice::from_ref(&p_pkt)),
         Err(TwinError::MissingTwin { .. })
     ));
 

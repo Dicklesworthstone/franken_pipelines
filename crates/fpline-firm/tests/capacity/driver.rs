@@ -5,6 +5,7 @@ use fpline_firm::{Error, algebra::Rights};
 use std::time::Instant;
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)] // step, seed, arguments and before are recorded with every sample, but no check reads them.
 pub struct Sample {
     pub step: String,
     pub seed: u64,

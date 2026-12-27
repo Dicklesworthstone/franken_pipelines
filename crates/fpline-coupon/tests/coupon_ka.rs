@@ -134,7 +134,7 @@ fn scalar_receipt_replay_binds_denominators_rules_and_versions() {
     let good = compose(k.clone()).unwrap();
     let render = |receipt| runner.render_verified_delivery_markdown(&[receipt]);
     assert!(render(good.clone()).unwrap().contains("0.06"));
-    assert!(KaRunner::new(&store, &changed).render_verified_delivery_markdown(&[good.clone()]).is_err());
+    assert!(KaRunner::new(&store, &changed).render_verified_delivery_markdown(std::slice::from_ref(&good)).is_err());
     for bad in [
         GateChildReceipt { oracle_version: None, ..k.clone() },
         GateChildReceipt { oracle_version: Some(0), ..k.clone() },
@@ -640,8 +640,7 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
         std::fs::write(swap_root.join(".oracle.lock"), b"").unwrap();
         let e_sw = swap_store
             .pin_oracle(base_capture("OR-SWAP", 1, true), b"in", b"out")
-            .err()
-            .expect("swapped root_dir must fail pin_oracle");
+            .expect_err("swapped root_dir must fail pin_oracle");
         assert!(format!("{e_sw:?}").contains("identity changed"), "got {e_sw:?}");
         // Wave-13 W12-SD-4: verify_all_active & verify_and_read must also reject swapped root and unlinked .oracle.lock.
         let e_va = swap_store.verify_all_active().expect_err("empty verify_all_active must reject swapped root");

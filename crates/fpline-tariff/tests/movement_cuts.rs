@@ -36,7 +36,7 @@ fn native_fil_caps_each_mapping_and_notice_admission_even_below_the_legal_head()
         if notice { f.spec.notice.as_mut().unwrap().admission.sequence = 3; }
         else { f.spec.admission.sequence = 3; }
         let error = visible(assess_movement_at(&f.spec, &interpretation(2), &f.reader.context()).unwrap())
-            .err().expect("an admission beyond native FIL must refuse");
+            .expect_err("an admission beyond native FIL must refuse");
         assert_eq!(error.refusal_code(), Some(208));
         assert!(view(&f).require_ceiling_rules().is_ok(),
             "the compatibility wrapper still represents a genuinely shared sequence domain");
@@ -50,7 +50,7 @@ fn same_anchor_and_time_are_required_without_replacing_legal_selections() {
     let wrong_time = QueryCut::new(cut().anchor().clone(), 100, cut().at().checked_add_seconds(1).unwrap()).unwrap();
     for owner_cut in [wrong_anchor, wrong_time] {
         let error = visible(assess_movement_at(&f.spec, &owner_cut, &f.reader.context()).unwrap())
-            .err().expect("unrelated interpretation cut must refuse");
+            .expect_err("unrelated interpretation cut must refuse");
         assert!(matches!(error, MovementError::Invalid(
             "legal and interpretation cuts must share an anchor and decision time")));
     }

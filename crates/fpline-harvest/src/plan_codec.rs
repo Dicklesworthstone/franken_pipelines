@@ -260,7 +260,7 @@ pub struct CachedHttpValidator {
 
 pub fn sanitize_http_validator_val(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 1024 || trimmed.bytes().any(|b| b < 0x20 || b >= 0x7f) {
+    if trimmed.is_empty() || trimmed.len() > 1024 || trimmed.bytes().any(|b| !(0x20..0x7f).contains(&b)) {
         None
     } else {
         Some(trimmed)
@@ -660,6 +660,7 @@ fn publication_status(terms: &fpline_registry::AccessTerms) -> &'static str {
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub fn encode_survey_terms_show_json(cat: &crate::SourceCatalog, key: &str) -> Result<Option<(String, bool, usize, Vec<u8>)>, String> {
     let (Some(t), Some(td)) = (cat.terms(key), cat.terms_digest(key)) else { return Ok(None); };
     let bytes = json::encode_sorted(&JsonValue::Object(vec![

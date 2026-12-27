@@ -383,16 +383,15 @@ impl<'a> Journal<'a> {
             (Some(_), None, _) => "replace",
             (None, None, _) => "post",
         };
-        if let Some(event) = posting {
-            if event.get("key")?.as_str()? != key
+        if let Some(event) = posting
+            && (event.get("key")?.as_str()? != key
                 || event.get("action")?.as_str()? != action
                 || match event.get("prior_key")? {
                     J::Null => live.is_some(),
                     value => Some(value.as_str()?) != *live,
-                }
-            {
-                return None;
-            }
+                })
+        {
+            return None;
         }
         // Reverse the exact old allocation, even if the new gross amount
         // is unchanged. A withdrawal contributes only the reversal.

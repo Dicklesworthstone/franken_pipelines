@@ -864,12 +864,10 @@ fn check_witness_eligibility(
     if slot.is_blocking()
         && cut.enforce_m0_ingested_inputs
         && matches!(w.outcome, ChildOutcome::Pass | ChildOutcome::Fail)
+        && (w.input_digests.is_empty()
+            || w.input_digests.iter().any(|d| !is_nonzero(*d) || !cut.admitted_m0_inputs.contains(d)))
     {
-        if w.input_digests.is_empty()
-            || w.input_digests.iter().any(|d| !is_nonzero(*d) || !cut.admitted_m0_inputs.contains(d))
-        {
-            return Err(IneligibilityReason::InputNotM0Ingested);
-        }
+        return Err(IneligibilityReason::InputNotM0Ingested);
     }
     if !detail_matches_slot(slot, &w.detail) {
         return Err(IneligibilityReason::InvalidWitnessMetadata);

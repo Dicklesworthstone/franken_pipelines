@@ -502,6 +502,7 @@ impl PositionEventCalendar {
     /// Enforce `INV-TRF-04`: every required `right_id` has an admitted event at `cut_unix_secs`,
     /// and every in-scope `SettlementMoratoriumEnd` has a distinct paired `SettlementComeback`
     /// on the same `(system_key, right_id)` dated on or after the moratorium end.
+    #[allow(clippy::type_complexity)]
     pub fn check_inv_trf_04(
         &self,
         required_right_ids: &BTreeSet<String>,

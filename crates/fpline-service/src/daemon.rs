@@ -1814,6 +1814,7 @@ impl ServiceNode {
         self.reply_ok("repair.prepare", anchor, data, format!("prepared repair plan {plan_hex}"))
     }
 
+    #[allow(clippy::result_large_err)]
     pub(crate) fn compute_repair_candidate(&self, args: &BTreeMap<String, JsonValue>, affected: Vec<String>) -> Result<(ContextId, F2Disposition, RepairPlan), ServiceReply> {
         let ctx_str = optional_str_arg(args, "context", "CELL-FIL").map_err(|m| self.reply_refusal("repair.prepare", 201, "InvalidContext", m, ExitCode::Usage, vec![]))?;
         let Some(ctx) = ContextId::parse(ctx_str) else { return Err(self.reply_refusal("repair.prepare", 201, "InvalidContext", "Unknown context for repair prepare.", ExitCode::Usage, vec![])); };
@@ -1826,6 +1827,7 @@ impl ServiceNode {
         Ok((ctx, eff, plan))
     }
 
+    #[allow(clippy::result_large_err)]
     fn finish_repair_replay(&mut self, session: &VerifiedSession) -> Result<Option<String>, ServiceReply> {
         let mut anchor = self.flush_replay_durability(session, None, "repair.run")?;
         let needs_anchor = self.pending_repair_anchor
@@ -2007,7 +2009,9 @@ impl ServiceNode {
             Err(r) => return r,
         };
 
+        #[allow(clippy::result_large_err)]
         let opt_s = |k, d| optional_str_arg(args, k, d).map(str::to_owned).map_err(|m| self.reply_refusal("filing.ingest", 201, "InvalidTariffField", m, ExitCode::Usage, vec![]));
+        #[allow(clippy::result_large_err)]
         let opt_nb = |k, d| optional_nonblank_str_arg(args, k, d).map_err(|m| self.reply_refusal("filing.ingest", 201, "InvalidTariffField", &m, ExitCode::Usage, vec![]));
         let record_kind = match optional_str_arg(args, "record_kind", "fact") {
             Ok(s) => s,
@@ -2097,6 +2101,7 @@ impl ServiceNode {
             return self.reply_refusal("filing.ingest", 201, "InvalidXbrlXml", &format!("fpline-xbrl XML check failed: {e}"), ExitCode::Usage, vec![]);
         }
 
+        #[allow(clippy::result_large_err)]
         let fil_s = |k, d| optional_str_arg(args, k, d).map(str::to_owned).map_err(|m| self.reply_refusal("filing.ingest", 201, "InvalidFilingField", m, ExitCode::Usage, vec![]));
         let (fact_id, company_id, form_kind, schedule, line_code, account, amount_unit) = match (
             fil_s("fact_id", "fact-1"), fil_s("company_id", "FERC-001"), fil_s("form_kind", "FORM-2"),
@@ -2732,6 +2737,7 @@ impl ServiceNode {
     // Both positional operands and named arguments can carry either form.
     // Resolve them identically for inspection, verification and installation.
     // Always pass the full pin to the reader, even when the short ID matches.
+    #[allow(clippy::result_large_err)]
     fn recovery_selector<'a>(
         &self, verb: &str, args: &'a BTreeMap<String, JsonValue>,
     ) -> Result<&'a str, ServiceReply> {
@@ -2773,6 +2779,7 @@ impl ServiceNode {
             "Supply an erb_ ID or a full 64-hex bundle digest.", ExitCode::Usage, vec![]))
     }
 
+    #[allow(clippy::result_large_err)]
     fn load_recovery_bundle(
         &self, session: &VerifiedSession, verb: &str, args: &BTreeMap<String, JsonValue>,
     ) -> Result<(PathBuf, fpline_ledger::recovery::PreparedErbArtifact), ServiceReply> {
@@ -3526,6 +3533,7 @@ impl ServiceNode {
 
     /// Validate a required canonical idempotency key (world + family) and return `Fresh` or `Replay`.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[allow(clippy::result_large_err)]
     pub(crate) fn check_required_keyed(
         &self, session: &VerifiedSession, cell: Option<&str>, verb: &str, expected_family: &str,
         args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>, conflict_msg: &str,
@@ -3550,6 +3558,7 @@ impl ServiceNode {
 
     /// Shared strict keyed-write admission guard (world, family, idempotency replay/conflict).
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub(crate) fn begin_keyed_write(
         &mut self, session: &VerifiedSession, cell: Option<&str>, verb: &str, expected_family: &str,
         ref_field: &str, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>,
@@ -3576,6 +3585,7 @@ impl ServiceNode {
     }
 
     /// Retry pending idempotency-file persistence and lagging anchor publication on idempotent replay.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn flush_replay_durability(&mut self, session: &VerifiedSession, cell: Option<&str>, verb: &str) -> Result<Option<String>, ServiceReply> {
         if self.idempotency.is_dirty() && let Err(e) = self.idempotency.persist() && cell.is_none() {
             return Err(self.reply_refusal_for(Some(session), cell, verb, 505, "Indeterminate", &format!("replay idempotency persist failed: {e}"), ExitCode::Indeterminate, vec![]));
@@ -4165,6 +4175,7 @@ impl ServiceNode {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub(crate) fn commit_keyed_cell_batch(
         &mut self,
         session: &VerifiedSession,
@@ -4193,6 +4204,7 @@ impl ServiceNode {
 
     /// Retain the admitted clock's source, observation and uncertainty together.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub(crate) fn commit_keyed_cell_batch_with_evidence(
         &mut self,
         session: &VerifiedSession,
@@ -4348,6 +4360,7 @@ impl StoredAnchor {
 
 impl ServiceNode {
     /// Record an optional committed idempotency entry, publish the updated anchor, and persist the idempotency log.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn finalize_idem_commit(&mut self, session: &VerifiedSession, ctx_s: &str, verb: &str, tag: &str, seq: u64, idem: Option<StoredIdempotencyRecord>) -> Result<String, ServiceReply> {
         let has_idem = idem.is_some();
         if let Some(rec) = idem { self.idempotency.record_committed_in_memory(rec); }
@@ -4360,6 +4373,7 @@ impl ServiceNode {
     }
 
     #[allow(clippy::type_complexity)]
+    #[allow(clippy::result_large_err)]
     pub(crate) fn check_optional_keyed(&mut self, session: &VerifiedSession, verb: &str, ctx: Option<&str>, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>, conflict_msg: &str) -> Result<Result<(Option<String>, String), (String, StoredIdempotencyRecord)>, ServiceReply> {
         let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());
         if let Some(raw_k) = clean_key && let Some(refusal) = self.check_optional_idem_key_world(session, verb, raw_k) { return Err(refusal); }

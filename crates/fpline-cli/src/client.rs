@@ -2481,12 +2481,11 @@ fn catalog_read_arguments(
             return Err("coverage case year must be in 1900 through 9998");
         }
     }
-    if verb == "survey.vintage.get" {
-        if !args.get("anchor").and_then(JsonValue::as_str).is_some_and(canonical_anchor_id)
-            || !args.get("fact_id").and_then(JsonValue::as_str).and_then(|id| id.strip_prefix("ff_")).is_some_and(oracle_digest)
-        {
-            return Err("retained vintage requires a canonical --fact-id and --anchor");
-        }
+    if verb == "survey.vintage.get"
+        && (!args.get("anchor").and_then(JsonValue::as_str).is_some_and(canonical_anchor_id)
+            || !args.get("fact_id").and_then(JsonValue::as_str).and_then(|id| id.strip_prefix("ff_")).is_some_and(oracle_digest))
+    {
+        return Err("retained vintage requires a canonical --fact-id and --anchor");
     }
     if verb == "question.run" && args.contains_key("disclosure_use")
         && args.get("question_id").and_then(JsonValue::as_str) != Some("Q-DATA-06")
@@ -3505,7 +3504,7 @@ mod tests {
             assert_eq!(request.verb, format!("books.{}.{action}", noun.replace('-', "_")));
             assert!(request.idempotency_key.is_none());
             assert_eq!(request.args.len(), (words.len() - 3) / 2);
-            for pair in words[3..].chunks_exact(2) {
+            for pair in words[3..].as_chunks::<2>().0 {
                 assert_eq!(request.args[pair[0].trim_start_matches("--")].as_str(), Some(pair[1]));
             }
             words.extend(["--amount", "42"]);
@@ -3567,6 +3566,7 @@ mod tests {
     #[test]
     fn refusal_commands_round_trip_to_read_only_requests() {
         let cut = "anc_0000000000000007";
+        #[allow(clippy::type_complexity)]
         let cases: &[(&[&str], &str, &[(&str, &str)])] = &[
             (&["filing", "get", "--as-of", cut, "--fact-id", "ff_rb_001", "--vintage", "latest-at-cut"],
                 "filing.get", &[("fact_id", "ff_rb_001"), ("as_of", cut), ("vintage", "latest-at-cut")]),
@@ -5885,6 +5885,7 @@ mod tests {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_json_arg(
     args: &mut BTreeMap<String, JsonValue>,
     key: &str,

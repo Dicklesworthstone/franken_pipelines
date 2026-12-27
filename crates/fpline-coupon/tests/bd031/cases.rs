@@ -583,7 +583,7 @@ impl Rig<'_> {
         let raw = format!(
             "{seed:04}|{}|{}",
             1000 + seed,
-            if seed % 2 == 0 {
+            if seed.is_multiple_of(2) {
                 "post_timely"
             } else {
                 "abort"

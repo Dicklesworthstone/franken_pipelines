@@ -642,6 +642,7 @@ fn a_cycle_queues_its_batches_and_refuses_what_it_cannot_place() {
         batch("btch_c", "MSW", 11_550, 3_600),
         batch("btch_d", "WCS", 11_550, 50_000),
     ];
+    #[allow(clippy::result_large_err)]
     let run = |list: &[Batch]| sequence_cycle(cycle.clone(), list, &spec);
     let s = run(&list).unwrap();
     let seen: Vec<_> = s

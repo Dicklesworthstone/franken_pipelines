@@ -236,6 +236,7 @@ pub(crate) fn access_field(
 impl Filed {
     /// Consume the actual guarded ff_ and its issuer's lf_. Calendar time,
     /// source publication, admission and the viewer's clock all stay distinct.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_admitted(
         scope: FilingScope,
         route: Route,

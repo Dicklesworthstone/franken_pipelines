@@ -188,6 +188,7 @@ pub fn build_verified_record(step: TestlogStep<'_>) -> Result<Record, CodecError
 
 /// Convert a [`CaseEvidence`] into a canonical self-checked `fpline.testlog/1` record
 /// against an explicit `expected_trace_digest` (non-tautological, `W14-LAB-09`).
+#[allow(clippy::too_many_arguments)]
 pub fn record_from_case(
     ts: &str,
     run_id: &str,

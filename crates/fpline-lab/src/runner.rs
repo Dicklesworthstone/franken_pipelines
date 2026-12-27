@@ -1751,6 +1751,7 @@ pub fn run_dpor_exploration(base_seed: u64, max_runs: usize) -> DporSummary {
         let remaining = max_runs - executed_runs;
         let cfg = ExplorerConfig::new(next_seed, remaining).max_steps(4096);
         let mut explorer = DporExplorer::new(cfg);
+        #[allow(clippy::type_complexity)]
         let round_outcomes: Arc<Mutex<Vec<(BTreeSet<ProtocolBoundary>, Vec<&'static str>, bool)>>> =
             Arc::new(Mutex::new(Vec::new()));
         let outcomes_cb = Arc::clone(&round_outcomes);

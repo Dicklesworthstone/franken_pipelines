@@ -296,7 +296,7 @@ fn execute_full_gate_rb_04(reverse_worker_order: bool) -> FullRb04Measurement {
                 let mut taps = mutated[0].clone();
                 taps.cid = "C990001".to_owned();
                 taps.is_taps = true;
-                taps.end_cost = taps.end_cost * 3;
+                taps.end_cost *= 3;
                 mutated.push(taps);
             }
             7 => {

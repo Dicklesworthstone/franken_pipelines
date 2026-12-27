@@ -339,30 +339,28 @@ pub fn evaluate_archive_monitor(
     let mut missed_90d_windows: u64 = 0;
     let collection_started = input.admitted_monitor_days > 0;
     for (slot, exp) in &expected_by_key {
-        if !complete_slots.contains(slot) {
-            if collection_started {
+        if !complete_slots.contains(slot) && collection_started {
+            alarms.insert(MonitorAlarm {
+                kind: AlarmKind::OutageMissingSnapshot,
+                pipeline: slot.pipeline.clone(),
+                dataset: slot.dataset.clone(),
+                target: format!("{}:{}", slot.gas_day, slot.cycle_or_window),
+                detected_at_unix_secs: input.evaluated_at_unix_secs,
+                refusal_code: None,
+                detail: "expected EBB archive snapshot missing or incomplete".into(),
+            });
+            if exp.is_90d_transactional_window {
+                missed_90d_windows = missed_90d_windows.saturating_add(1);
                 alarms.insert(MonitorAlarm {
-                    kind: AlarmKind::OutageMissingSnapshot,
+                    kind: AlarmKind::MissedTransactionalWindow90d,
                     pipeline: slot.pipeline.clone(),
                     dataset: slot.dataset.clone(),
                     target: format!("{}:{}", slot.gas_day, slot.cycle_or_window),
                     detected_at_unix_secs: input.evaluated_at_unix_secs,
                     refusal_code: None,
-                    detail: "expected EBB archive snapshot missing or incomplete".into(),
+                    detail: "missed 18 CFR 284.13(b) 90-day transactional archive window"
+                        .into(),
                 });
-                if exp.is_90d_transactional_window {
-                    missed_90d_windows = missed_90d_windows.saturating_add(1);
-                    alarms.insert(MonitorAlarm {
-                        kind: AlarmKind::MissedTransactionalWindow90d,
-                        pipeline: slot.pipeline.clone(),
-                        dataset: slot.dataset.clone(),
-                        target: format!("{}:{}", slot.gas_day, slot.cycle_or_window),
-                        detected_at_unix_secs: input.evaluated_at_unix_secs,
-                        refusal_code: None,
-                        detail: "missed 18 CFR 284.13(b) 90-day transactional archive window"
-                            .into(),
-                    });
-                }
             }
         }
     }
@@ -464,11 +462,7 @@ pub fn evaluate_archive_monitor(
 
     let expected_snapshots = expected_by_key.len() as u64;
     let admitted_complete_snapshots = complete_slots.len() as u64;
-    let coverage_bps = if expected_snapshots == 0 {
-        0
-    } else {
-        admitted_complete_snapshots.saturating_mul(10_000) / expected_snapshots
-    };
+    let coverage_bps = admitted_complete_snapshots.saturating_mul(10_000).checked_div(expected_snapshots).unwrap_or(0);
     let coverage_meets_threshold = expected_snapshots > 0
         && admitted_complete_snapshots.saturating_mul(MIN_COVERAGE_PCT_DEN)
             >= expected_snapshots.saturating_mul(MIN_COVERAGE_PCT_NUM);

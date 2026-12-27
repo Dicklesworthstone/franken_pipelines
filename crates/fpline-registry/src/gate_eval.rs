@@ -170,12 +170,11 @@ impl GateCatalogue {
             if spec.forbidden_scopes.contains(&spec.required_scope) {
                 return Err(eval_err(&spec.gate_id, "forbidden_scopes", ErrorKind::InvalidValue, "required_scope cannot also be forbidden"));
             }
-            if spec.permitted_outcomes.contains(&OutcomeKind::NotRun) {
-                if spec.permitted_not_run_reasons.is_empty()
-                    || spec.permitted_not_run_reasons.iter().any(|r| r.trim().is_empty())
-                {
-                    return Err(eval_err(&spec.gate_id, "permitted_not_run_reasons", ErrorKind::MissingField, "stage permitting NOT-RUN must declare non-empty permitted_not_run_reasons"));
-                }
+            if spec.permitted_outcomes.contains(&OutcomeKind::NotRun)
+                && (spec.permitted_not_run_reasons.is_empty()
+                    || spec.permitted_not_run_reasons.iter().any(|r| r.trim().is_empty()))
+            {
+                return Err(eval_err(&spec.gate_id, "permitted_not_run_reasons", ErrorKind::MissingField, "stage permitting NOT-RUN must declare non-empty permitted_not_run_reasons"));
             }
             match &spec.acceptance {
                 AcceptanceClass::Pass if !spec.permitted_outcomes.contains(&OutcomeKind::Pass) => {

@@ -710,10 +710,10 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(2);
         }
     }
-    if let Some(anchors_path) = receipt_trust_anchors {
-        if let Err(code) = attach_receipt_trust_anchors(&mut node, &anchors_path) {
-            return code;
-        }
+    if let Some(anchors_path) = receipt_trust_anchors
+        && let Err(code) = attach_receipt_trust_anchors(&mut node, &anchors_path)
+    {
+        return code;
     }
 
     #[cfg(feature = "m0")]

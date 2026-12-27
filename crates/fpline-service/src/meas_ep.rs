@@ -116,6 +116,7 @@ impl ServiceNode {
     }
 
     /// Collect authoritative `(seq, batch_digest)` high-water marks across all projected contexts.
+    #[allow(clippy::type_complexity)]
     pub(crate) fn projected_ledger_hwms(&self) -> (BTreeMap<String, (u64, [u8; 32])>, BTreeMap<String, u64>) {
         let mut expected_hwms = BTreeMap::new();
         let mut cut_heads = BTreeMap::new();
@@ -1205,6 +1206,7 @@ impl ServiceNode {
         Ok(None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_m1_obligation_transition(
         &mut self,
         kind: ObligationKind,

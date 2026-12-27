@@ -2909,7 +2909,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
                     payload: b"{}".to_vec(),
                 }],
                 vec![],
-                Some(cg_te.clone()),
+                Some(cg_te),
             )
             .unwrap();
         let seg_bytes = fs::read(cg_store.active_segment_path(ContextId::CellFil)).unwrap();
@@ -3009,7 +3009,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
                 payload: b"{}".to_vec(),
             }],
             vec![],
-            Some(te.clone()),
+            Some(te),
         )
         .unwrap();
     let f_bytes = fs::read(aud_store.active_segment_path(ContextId::CellFil)).unwrap();
@@ -3039,7 +3039,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
                 payload: b"{}".to_vec(),
             }],
             vec![],
-            Some(te.clone()),
+            Some(te),
         )
         .unwrap();
     // Tampering pub RepairPlan.expected_heads while keeping old plan_digest MUST fail InvalidRepairPlan (W11-SD-3).
@@ -3090,7 +3090,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
                 DurabilityClass::Durable,
                 vec![],
                 vec![],
-                Some(te.clone()),
+                Some(te),
             )
             .unwrap();
         let real_ctx = sym_ledger.join("CELL-FIL");

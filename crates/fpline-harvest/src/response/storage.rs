@@ -63,6 +63,7 @@ impl PreparedRequest {
 
     /// Revalidate the prepared request, including inherited restrictions, for
     /// the durable owner's audit record. This remains a current guarded check.
+    #[allow(clippy::type_complexity)]
     pub fn project_admission_for_storage(
         &self, catalog: &SourceCatalog, policy: &SourcePolicy, context: &ViewContext<'_>,
     ) -> Result<Projected<Result<(crate::AdmissionView, Label), HarvestError>>, ClaimError> {

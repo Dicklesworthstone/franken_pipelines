@@ -296,7 +296,7 @@ fn xbrl_return_and_income_tax_bind_at_the_year_end_instant_as_ferc_files_them() 
             context: if line.xbrl_year_end_instant() { "year-end" } else { "annual" }.into(),
             dimensions: BTreeMap::new(),
         };
-        if line.xbrl_year_end_instant() { fact.key.cell.period = year_end.clone(); }
+        if line.xbrl_year_end_instant() { fact.key.cell.period = year_end; }
     });
     let mut spec = f.rules.spec().clone();
     for (binding, selected) in spec.bindings.iter_mut().zip(&f.selections) {
@@ -312,11 +312,11 @@ fn xbrl_return_and_income_tax_bind_at_the_year_end_instant_as_ferc_files_them() 
     assert!(Page700Rules::from_admitted(other).is_err());
     // A duration line cannot be bound at the instant.
     let mut other = spec.clone();
-    other.bindings[0].cell.period = year_end.clone();
+    other.bindings[0].cell.period = year_end;
     assert!(Page700Rules::from_admitted(other).is_err());
     // Page-line (DBF) bindings stay annual durations on every line.
     let mut page = fixture().rules.spec().clone();
-    page.bindings[4].cell.period = year_end.clone();
+    page.bindings[4].cell.period = year_end;
     assert!(Page700Rules::from_admitted(page).is_err());
     // An instant fact does not satisfy a duration binding for the same line.
     let mut duration_bound = spec;

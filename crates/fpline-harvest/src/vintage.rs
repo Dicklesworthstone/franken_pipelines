@@ -555,13 +555,11 @@ impl HarvestFactRecord {
                 reason: "start exceeds end",
             });
         }
-        if let Some(av) = self.public_availability {
-            if av.earliest_unix_secs > av.latest_unix_secs {
-                return Err(VintageError::Invalid {
-                    field: "public_availability",
-                    reason: "earliest exceeds latest",
-                });
-            }
+        if let Some(av) = self.public_availability && av.earliest_unix_secs > av.latest_unix_secs {
+            return Err(VintageError::Invalid {
+                field: "public_availability",
+                reason: "earliest exceeds latest",
+            });
         }
         self.admission.validate()?;
         if !nonzero(self.schema_fingerprint) {
@@ -819,6 +817,7 @@ impl Default for AsOfQueryOptions {
 
 /// Result of an as-of query over a harvested series.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum AsOfResolution {
     Resolved(HarvestFactRecord),
     Conflicted {
@@ -1438,22 +1437,21 @@ impl VintageSeriesStore {
                 vintage_id: rec.vintage_id.clone(),
             });
         }
-        if opts.decision_facing {
-            if let Some(fp) = self
+        if opts.decision_facing
+            && let Some(fp) = self
                 .schemas
                 .get(&(rec.series.source_key.clone(), rec.schema_fingerprint))
-            {
-                let outside_cut = matches!(mode,
-                    AsOfReadMode::OperationalAsKnownAt { cut_seq, .. }
-                    if self.released_at.get(&(rec.series.source_key.clone(), rec.schema_fingerprint))
-                        .is_some_and(|release| release > cut_seq));
-                if fp.quarantined || outside_cut {
-                    return Err(VintageError::SchemaDrift {
-                        source_key: rec.series.source_key.clone(),
-                        fingerprint: rec.schema_fingerprint,
-                        reason: "fact was parsed under a quarantined schema fingerprint; pass goldens to revalidate",
-                    });
-                }
+        {
+            let outside_cut = matches!(mode,
+                AsOfReadMode::OperationalAsKnownAt { cut_seq, .. }
+                if self.released_at.get(&(rec.series.source_key.clone(), rec.schema_fingerprint))
+                    .is_some_and(|release| release > cut_seq));
+            if fp.quarantined || outside_cut {
+                return Err(VintageError::SchemaDrift {
+                    source_key: rec.series.source_key.clone(),
+                    fingerprint: rec.schema_fingerprint,
+                    reason: "fact was parsed under a quarantined schema fingerprint; pass goldens to revalidate",
+                });
             }
         }
         Ok(())

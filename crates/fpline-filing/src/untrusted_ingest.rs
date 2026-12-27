@@ -958,7 +958,7 @@ pub fn decode_rtf_to_normalized_utf8(rtf_bytes: &[u8]) -> Result<String, Untrust
                                 "par" | "line" => out.push('\n'),
                                 "tab" => out.push('\t'),
                                 "uc" => {
-                                    if let Some(n) = param.filter(|&v| v >= 0 && v <= 8) {
+                                    if let Some(n) = param.filter(|&v| (0..=8).contains(&v)) {
                                         uc_skip_count = n as usize;
                                     }
                                 }
@@ -1819,11 +1819,11 @@ fn iter_lines_with_offsets(text: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-fn split_fields_with_offsets<'a>(
-    line: &'a str,
+fn split_fields_with_offsets(
+    line: &str,
     line_start: usize,
     delim: char,
-) -> Vec<(&'a str, Range<usize>)> {
+) -> Vec<(&str, Range<usize>)> {
     let mut out = Vec::new();
     let mut cursor = 0usize;
     for part in line.split(delim) {

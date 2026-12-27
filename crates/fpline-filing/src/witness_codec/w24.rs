@@ -438,6 +438,7 @@ pub struct ParsedAnnualFigure {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum ParsedAnnualPrecision {
     PublishedFigures {
         decimal_places: u8,
@@ -811,6 +812,7 @@ pub struct ParsedXwalkIssuerAssertion {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum ParsedXwalkEvidenceKind {
     Snapshot {
         grain: String,
@@ -1224,6 +1226,7 @@ pub struct ParsedWorkpaperEndpoint {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum ParsedWorkpaperDisposition {
     Eligible {
         base: ParsedWorkpaperEndpoint,

@@ -409,7 +409,7 @@ fn parse_amendment(item: &Value) -> Result<AmendmentEdge, VintageError> {
     })
 }
 
-fn bundle_root<'a>(root: &'a Value) -> &'a Value {
+fn bundle_root(root: &Value) -> &Value {
     root.get("bundle")
         .filter(|v| matches!(v, Value::Object(_)))
         .unwrap_or(root)

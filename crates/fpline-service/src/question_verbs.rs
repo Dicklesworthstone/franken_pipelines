@@ -1865,7 +1865,7 @@ impl ServiceNode {
                 let t = hx.trim();
                 if t.is_empty() || !t.len().is_multiple_of(2) || t.len() / 2 > json::MAX_BYTES { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex must be non-empty even-length hex within 1 MiB.", ExitCode::Usage, vec![]); }
                 let mut out = Vec::with_capacity(t.len() / 2);
-                for ch in t.as_bytes().chunks_exact(2) {
+                for ch in t.as_bytes().as_chunks::<2>().0 {
                     if !ch[0].is_ascii_hexdigit() || !ch[1].is_ascii_hexdigit() { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex contains invalid ASCII hex digit.", ExitCode::Usage, vec![]); }
                     let Ok(s) = std::str::from_utf8(ch) else { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex must be ASCII hex.", ExitCode::Usage, vec![]); };
                     let Ok(b) = u8::from_str_radix(s, 16) else { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex contains invalid hex byte.", ExitCode::Usage, vec![]); };

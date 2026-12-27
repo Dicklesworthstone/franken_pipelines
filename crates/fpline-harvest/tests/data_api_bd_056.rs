@@ -39,7 +39,7 @@ fn now() -> Instant {
 
 #[test]
 fn dataset_routes_and_no_alias_golden() {
-    assert!(!M0_TO_M2_ACCEPTANCE_DEPENDENCY);
+    const { assert!(!M0_TO_M2_ACCEPTANCE_DEPENDENCY) };
     for (id, expected) in [
         (0, DataApiDataset::Form552PurchaseSales),
         (1, DataApiDataset::Form552IndexReporting),

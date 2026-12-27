@@ -106,6 +106,7 @@ impl ReturnPopulationView {
     }
 }
 
+#[allow(clippy::needless_range_loop)]
 fn measure(cohort: &[(&ScopeId, [Rational; 3])]) -> Result<StabilityReport, StabilityGap> {
     let n = cohort.len();
     if n == 0 {

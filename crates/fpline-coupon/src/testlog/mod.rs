@@ -620,7 +620,7 @@ fn classify_exec_output_inner(
             && (!stdout.ends_with(b"\n")
                 || stdout
                     .split_inclusive(|&b| b == b'\n')
-                    .last()
+                    .next_back()
                     .is_some_and(|ln| ln.starts_with(b"{") && !ln.trim_ascii_end().ends_with(b"}"))));
 
     let valid_designed_exit = exit.is_some_and(|c| c == 0 || (2..=9).contains(&c));

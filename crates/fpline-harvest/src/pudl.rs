@@ -1277,6 +1277,7 @@ impl PudlStagingIndex {
             PudlVintagePolicy::LatestPublished => {
                 // Retain the latest published vintage per (period, line_or_concept, column, dimensions)
                 // slice so multi-year staging indexes do not silently drop earlier reporting years.
+                #[allow(clippy::type_complexity)]
                 let mut best: BTreeMap<
                     (&PudlPeriod, &str, PudlColumnPeriod, &BTreeMap<String, String>),
                     (i64, &str),
@@ -1345,10 +1346,10 @@ impl PudlStagingIndex {
             };
             match &row.period {
                 PudlPeriod::Duration { .. } => {
-                    if duration_concept.is_none_or(|c| row.line_or_concept == c) {
-                        if let Some((year, end_date)) = row.period.same_calendar_year_duration() {
-                            verified_durations.push((row, row_digest, official_sha, year, end_date));
-                        }
+                    if duration_concept.is_none_or(|c| row.line_or_concept == c)
+                        && let Some((year, end_date)) = row.period.same_calendar_year_duration()
+                    {
+                        verified_durations.push((row, row_digest, official_sha, year, end_date));
                     }
                 }
                 PudlPeriod::Instant { date } => {
