@@ -239,6 +239,19 @@ class Scoring(unittest.TestCase):
         got = check.between(np.array([10.0, 10.0]), np.array(["AA", "BB"]), np.array(["AA", "BB"]), np.array([0, 1]), np.array([1, 2]), np.array([10.0, 0, -10]), np.array(["AA", "AA", "BB"]))
         self.assertAlmostEqual(got["AA", "BB"] * model.M3S, 10)
 
+    def test_gas_the_reports_leave_out_is_what_two_neighbours_are_out_by(self):
+        account = lambda made, used, got=0.0, abroad=0.0: {"production": made, "consumption": used, "from_storage": 0.0, "from_states": got, "from_abroad": abroad}
+        # A has 30 to spare and B is short of 20. C is 6 out the other way, and D, which has 30 to spare, sells it abroad.
+        accounts = {"AA": account(130.0, 60.0, -40.0), "BB": account(10.0, 70.0, 40.0), "CC": account(56.0, 50.0), "DD": account(80.0, 50.0, 0.0, -30.0)}
+        borders = [("AA", "BB"), ("AA", "CC"), ("BB", "CC"), ("BB", "DD")]
+        self.assertEqual(check.unreported(accounts, borders), {("AA", "BB"): 20.0})
+        # Named the other way about, the gas runs the other way.
+        turned = {{"AA": "BB", "BB": "AA"}.get(s, s): a for s, a in accounts.items()}
+        self.assertEqual(check.unreported(turned, borders), {("AA", "BB"): -20.0})
+        # Next to a neighbour with too little missing, or with none beside it at all, nothing is made up.
+        self.assertEqual(check.unreported(accounts, [("AA", "CC"), ("BB", "DD")]), {})
+        self.assertEqual(check.unreported({**accounts, "BB": account(29.0, 70.0, 40.0)}, borders), {})
+
     def test_every_state_sends_out_what_it_is_given(self):
         # Random places in four states and on the water, joined at random, some tied across a border. A flow made of loops and
         # paths balances by itself; what is put in at each place is whatever the flow then needs.

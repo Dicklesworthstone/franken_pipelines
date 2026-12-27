@@ -160,14 +160,15 @@ def mark(links):
 
 
 # Whose list a line's size is from, as lines.bin.gz has it. 0 is a size from what is common all over the country, and 1 one from
-# what the company itself reports. The last is the size that the rest of the same line is listed with.
-TEXAS, OFFSHORE, SAME = 2, 3, 4
-LISTS = {"TX": TEXAS, "": OFFSHORE, "same": SAME}
+# what the company itself reports. SAME is the size that the rest of the same line is listed with, and APPROVED
+# the one that FERC approved for a line that EIA never drew.
+TEXAS, OFFSHORE, SAME, APPROVED = 2, 3, 4, 5
+LISTS = {"TX": TEXAS, "": OFFSHORE, "same": SAME, "FERC": APPROVED}
 
 
 def on_list(known):
     """Which sizes a list gives for the very place."""
-    return (known == TEXAS) | (known == OFFSHORE)
+    return (known == TEXAS) | (known == OFFSHORE) | (known == APPROVED)
 
 
 def listed(layer, links, path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../data/national/listed.json.gz")):

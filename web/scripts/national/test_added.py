@@ -1,4 +1,5 @@
-"""Tests of the large lines that EIA never drew: what is taken from Texas's list, where it goes, and what the gas model does with it.
+"""Tests of the large lines that EIA never drew: what is taken from Texas's list and from a county's map, where it goes, and what the gas model
+does with it.
 
     python3 -B -m unittest test_added        # from web/scripts/national. With NATIONAL_TWIN set, also holds the shipped files to EIA's drawing
 """
@@ -14,11 +15,13 @@ from types import SimpleNamespace
 import numpy as np
 
 import added
+import check
 import facts
 import finer
 import gasnet
 import laid
 import network
+import ties
 from fit import unpack
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../data/national")
@@ -41,6 +44,42 @@ class FromTheList(unittest.TestCase):
         lines = {layer: [] for layer in network.LAYERS}
         lines["gas"] = [SimpleNamespace(operator="Gulf Coast Express", label="Intrastate"), SimpleNamespace(operator="WHISTLER PIPELINE LLC", label="Intrastate")]
         self.assertEqual(added.namesakes(lines), [("Whistler", "WHISTLER PIPELINE LLC", "Intrastate")])
+
+
+class FromACounty(unittest.TestCase):
+    def test_a_routes_pieces_become_one_line_from_its_start(self):
+        # Out of order and turned about, with gaps of 40 and 90 m between them, a short pipe into a station and one that begins too far off.
+        pieces = [np.array(p, float) for p in ([[9000, 0], [5040, 0]], [[0, 0], [2000, 0], [5000, 0]], [[9000, 90], [9000, 4000]], [[5000, 0], [5000, 300]], [[9000, 4101], [9000, 4900]])]
+        line = added.end_to_end(pieces, (9000, 4000))
+        self.assertEqual(line.tolist(), [[9000, 4000], [9000, 90], [9000, 0], [5040, 0], [5000, 0], [2000, 0], [0, 0]])
+        self.assertEqual(added.end_to_end(pieces, (0, 0)).tolist(), line[::-1].tolist())
+
+    def test_a_file_with_too_little_of_a_line_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.mkdir(f"{folder}/mountain-valley")
+            with open(f"{folder}/mountain-valley/route.geojson", "w") as f:
+                json.dump({"features": [{"geometry": {"type": "LineString", "coordinates": [[-80.5, 39.5], [-80.5, 38.5]]}}]}, f)
+            with self.assertRaisesRegex(SystemExit, "69.* miles of Mountain Valley, which is 303.5"):
+                added.elsewhere(folder)
+
+
+class Meetings(unittest.TestCase):
+    def test_a_line_is_tied_to_all_of_the_companys_in_reach_where_they_pass_it(self):
+        # Two lines of B's run past A's end, 1 and 2 km off, and a third of it and one of C's are too far or another's.
+        north = [(-80.0, 38.0), (-80.0, 39.0)]
+        near, far, off = ([(-79.5, lat), (-80.0, lat), (-80.5, lat)] for lat in (39.009, 39.018, 39.1))
+        lines = [SimpleNamespace(operator=o) for o in ("A", "B", "B", "B", "C")]
+        nodes, links = [], []
+        for i, points in enumerate((north, near, far, off, near)):
+            links.append((i, len(nodes), len(nodes) + 1, points))
+            nodes += [(*points[0], "end"), (*points[-1], "end")]
+        made = ties.meetings(nodes, links, lines, [((-80.0, 39.0), "B", 2500)])
+        self.assertEqual({a for a, _ in made}, {1})
+        self.assertEqual(sorted((round(nodes[n][0], 4), nodes[n][1]) for _, n in made), [(-80.0, 39.009), (-80.0, 39.018)])
+        # Each of the two is now in two pieces that meet there, and nothing else is cut.
+        self.assertEqual(sorted(l[0] for l in links), [0, 1, 1, 2, 2, 3, 4])
+        with self.assertRaisesRegex(ValueError, "no line of .'D'."):
+            ties.meetings(nodes, links, lines, [((-80.0, 39.0), "D", 2500)])
 
 
 class WithEiasLines(unittest.TestCase):
@@ -73,6 +112,37 @@ class InTheYear(unittest.TestCase):
         for year, there in ((2021, [1, 0, 0, 0]), (2022, [1, 0, 1, 0]), (2024, [1, 0, 1, 0]), (2025, [1, 1, 1, 1])):
             self.assertEqual(gasnet.there(lines, links, year).astype(int).tolist(), there, year)
 
+    def test_a_line_that_isnt_there_leaves_no_cut_in_another(self):
+        # Two lines run north to south. One that opens later crosses both, twice the first, and an old one crosses the first.
+        lines = [SimpleNamespace(since=s) for s in (0, 0, 2025, 0)]
+        drawn = [[(-90.0, 40.0), (-90.0, 41.0)], [(-89.0, 40.0), (-89.0, 41.0)], [(-90.5, 40.2), (-88.5, 40.2), (-90.5, 40.9)], [(-90.5, 40.4), (-89.5, 40.4)]]
+        for one, points in zip(lines, drawn):
+            one.geo = points
+        nodes, links = [], []
+        for i, points in enumerate(drawn):
+            links.append((i, len(nodes), len(nodes) + 1, points))
+            nodes += [(*points[0], "end"), (*points[-1], "end")]
+        crossed = ties.crossings(nodes, links)
+        pieces = lambda year: [i for i, *_ in links if lines[i].since <= year]
+        self.assertGreater(len([i for i in pieces(2024) if i == 1]), 1)
+        there = gasnet.there(lines, links, 2024)
+        at = {n for l, was in zip(links, there) if was for n in l[1:3]}
+        held = {n for t in crossed if t[0] in at and t[1] in at for n in t}
+        made = ties.uncut(nodes, links, there, held)
+        self.assertEqual(sorted(links[p[0]][0] for p in made), [0, 0, 1, 3, 3])
+        self.assertEqual(sorted(i for p in made for i in p), np.flatnonzero(there).tolist())
+        for p in made:
+            for i, j in zip(p, p[1:]):
+                self.assertEqual((links[i][0], links[i][2]), (links[j][0], links[j][1]))
+            self.assertTrue({links[p[0]][1], links[p[-1]][2]} <= held | set(range(8)))
+        # They are in the order that they'd have if the line had never been drawn, down to the corners.
+        fresh, bare = [n for n in nodes[:8]], [(i, 2 * i, 2 * i + 1, drawn[i]) for i in (0, 1, 3)]
+        ties.crossings(fresh, bare)
+        whole = [ties.healed([links[i] for i in p], lines) for p in made]
+        self.assertEqual([(i, points) for i, _, _, points in whole], [(i, points) for i, _, _, points in bare])
+        # In a year with all of them there, every link stays as it is.
+        self.assertEqual(ties.uncut(nodes, links, np.ones(len(links), bool), {n for t in crossed for n in t}), [[i] for i in range(len(links))])
+
 
 def shipped():
     with gzip.open(network.ADDED) as f:
@@ -101,9 +171,11 @@ class Shipped(unittest.TestCase):
                 listed[head["rows"][row][1]] += finer.miles(points[end - n : end])
         for one in self.lines:
             drawn[one["system"]] += network.length([tuple(p) for p in one["points"]])
-        self.assertEqual(set(drawn), set(added.LINES))
-        for system, miles in drawn.items():
-            self.assertLess(abs(miles / listed[system] - 1), 0.05, (system, miles, listed[system]))
+        self.assertEqual(set(drawn), {*added.LINES, *added.ELSEWHERE})
+        for system in added.LINES:
+            self.assertLess(abs(drawn[system] / listed[system] - 1), 0.05, (system, drawn[system], listed[system]))
+        # FERC's certificate gives Mountain Valley 303.5 miles.
+        self.assertAlmostEqual(drawn["Mountain Valley"], 303.5, delta=3)
         self.assertEqual({a["name"]: a["miles"] for a in self.facts["added"]}.keys(), drawn.keys())
         for a in self.facts["added"]:
             self.assertAlmostEqual(a["miles"], drawn[a["name"]], delta=0.2)
@@ -111,7 +183,7 @@ class Shipped(unittest.TestCase):
     def test_the_gas_lines_carry_gas_and_no_more_than_they_can(self):
         """What each owner says its line can carry, in billion cubic feet a day."""
         a = self.map
-        for name, most in (("Matterhorn Express Pipeline", 2.5), ("Whistler Pipeline", 2.5), ("Permian Highway Pipeline", 2.65)):
+        for name, most in (("Matterhorn Express Pipeline", 2.5), ("Whistler Pipeline", 2.5), ("Permian Highway Pipeline", 2.65), ("Mountain Valley Pipeline", 2.0)):
             mine = np.flatnonzero(a["company"][: self.head["links"]] == self.company.index(name))
             run = self.flow["run"][mine].astype(int) - 1
             flow = np.where(run >= 0, np.abs(self.flow["flow"][run]), 0) / MMCFD / 1000
@@ -121,10 +193,17 @@ class Shipped(unittest.TestCase):
 
     def test_they_are_in_the_size_that_texas_lists(self):
         a = self.map
-        for name, inches in (("Matterhorn Express Pipeline", {42, 36}), ("Whistler Pipeline", {42, 36}), ("Permian Highway Pipeline", {42}), ("Wink To Webster Pipeline", {36})):
+        for name, inches in (("Matterhorn Express Pipeline", {42, 36}), ("Whistler Pipeline", {42, 36}), ("Permian Highway Pipeline", {42}), ("Wink to Webster Pipeline", {36})):
             mine = a["company"] == self.company.index(name)
             miles, big = a["miles"][mine], np.isin(a["inches"][mine], list(inches)) & (a["known"][mine] == facts.TEXAS)
             self.assertGreater(miles[big].sum() / miles.sum(), 0.75, name)
+        mine = a["company"] == self.company.index("Mountain Valley Pipeline")
+        self.assertEqual((set(a["inches"][mine]), set(a["known"][mine]), set(a["strands"][mine])), ({42}, {facts.APPROVED}, {1}))
+
+    def test_mountain_valley_is_one_piece_from_wetzel_county_to_station_165(self):
+        mine, = (l["points"] for l in self.lines if l["system"] == "Mountain Valley")
+        for (lon, lat), at in ((mine[0], (-80.543, 39.562)), (mine[-1], (-79.337, 36.833))):
+            self.assertLess(network.miles((lon, lat), at), 0.5)
 
 
 @unittest.skipUnless(TWIN, "needs NATIONAL_TWIN")
@@ -132,6 +211,44 @@ class AgainstTheDrawing(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.mapped = laid.mapped(TWIN)
+
+    def test_mountain_valley_meets_equitrans_and_transco_at_its_ends_and_else_only_what_it_crosses(self):
+        lines, nodes, links, _, _, crossed, met, *_ = gasnet.joined(TWIN)
+        at = defaultdict(set)
+        for line, a, b, _ in links:
+            at[a].add(line)
+            at[b].add(line)
+        mine = {i for i, l in enumerate(lines) if l.system == "Mountain Valley"}
+        who = defaultdict(int)
+        for a, b in met:
+            self.assertTrue(at[a] <= mine, at[a])
+            for line in at[b]:
+                who[lines[line].operator] += 1
+        self.assertEqual(set(who), {"Equitrans Inc", "Transcontinental Gas PL"})
+        # Of the lines that it crosses, one is Columbia's, where FERC has them join. No other end of a line touches it.
+        over = {lines[line].operator for t in crossed for a, b in (t, t[::-1]) if at[a] <= mine for line in at[b]}
+        self.assertIn("Columbia Gas Trans Co", over)
+        for n, here in at.items():
+            if here & mine:
+                self.assertTrue(here <= mine, (nodes[n], here))
+
+    def test_the_accounts_show_where_the_border_reports_leave_gas_out(self):
+        """New Mexico's gas goes to Texas more every year without a report, and Mountain Valley's in 2025. If EIA ever mends its figures, this fails."""
+        found, was = {}, facts.YEAR
+        names = facts.States(TWIN).names
+        code = {n: c for c, n in names.items()}
+        try:
+            for facts.YEAR in (2023, 2025):
+                year = facts.GasYear(TWIN)
+                accounts = {s: year.account(s) for s in year.states if s not in ("AK", "HI")}
+                borders = sorted({tuple(sorted((code[s], code[t]))) for s, t in facts.state_flows(TWIN) if s in code and t in code})
+                found[facts.YEAR] = {k: round(v / 1000) for k, v in check.unreported(accounts, borders).items()}
+        finally:
+            facts.YEAR = was
+        self.assertEqual({y: set(q) for y, q in found.items()}, {2023: {("NM", "TX")}, 2025: {("NM", "TX"), ("VA", "WV")}})
+        self.assertAlmostEqual(found[2023]["NM", "TX"], 1557, delta=5)
+        self.assertAlmostEqual(found[2025]["NM", "TX"], 2108, delta=5)
+        self.assertAlmostEqual(found[2025]["VA", "WV"], -398, delta=5)
 
     def test_eia_has_none_of_them(self):
         self.assertEqual(added.namesakes(network.load(f"{TWIN}/Geography.sqlite")), [])

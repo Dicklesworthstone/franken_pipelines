@@ -72,7 +72,34 @@ def between(q, a_state, b_state, a, b, put, state):
     return {k: v / model.M3S for k, v in out.items()}
 
 
-def reported(twin, names):
+# The least gas that a border report is taken to have left out, as a part of all that the country uses in the year.
+LOST = 0.01
+
+
+def unreported(accounts, borders):
+    """What EIA's report of gas crossing the state borders leaves out, by its own accounts: {(s, t): million cubic feet from s to t}.
+
+    What a state makes, draws from storage and gets from other states and from abroad should come to what it uses. Where that leaves one state
+    with gas to spare and its neighbour short of it, what they are both out by crossed between them. The largest is taken first, and only
+    from a hundredth of the country's use up, since small sums are left over everywhere.
+
+    accounts  {state: its account for the year}
+    borders   pairs of states, each in alphabetical order"""
+    left = {s: sum(a[k] for k in ("production", "from_storage", "from_states", "from_abroad")) - a["consumption"] for s, a in accounts.items()}
+    least, out = LOST * sum(a["consumption"] for a in accounts.values()), {}
+    borders = [(s, t) for s, t in borders if s in left and t in left]
+    while found := [(min(abs(left[s]), abs(left[t])), s, t) for s, t in borders if left[s] * left[t] < 0]:
+        gas, s, t = max(found)
+        if gas < least:
+            break
+        out[s, t] = gas if left[s] > 0 else -gas
+        left[s] -= out[s, t]
+        left[t] += out[s, t]
+    return out
+
+
+def reported(twin, names, accounts):
+    """What crossed each border in the year and what could each day, with the gas that the reports leave out, and that gas by itself."""
     code = {n: c for c, n in names.items()}
     flow, room = Counter(), Counter()
     for (x, y), (v, c) in facts.state_flows(twin).items():
@@ -80,7 +107,8 @@ def reported(twin, names):
             s, t = code[x], code[y]
             flow[min(s, t), max(s, t)] += (v or 0) * (1 if s < t else -1)
             room[min(s, t), max(s, t)] += c or 0
-    return dict(flow), dict(room)
+    lost = unreported(accounts, sorted(flow))
+    return {k: v + lost.get(k, 0) for k, v in flow.items()}, dict(room), lost
 
 
 def shared(balance, room):
@@ -120,17 +148,19 @@ def year(job):
     facts.YEAR = y
     n = gasnet.build(twin, sources)
     got = between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.group_state)
-    truth, room = reported(twin, n.states.names)
+    truth, room, lost = reported(twin, n.states.names, n.account)
+    raw = {k: v - lost.get(k, 0) for k, v in truth.items()}
     balance = {str(s): n.put[n.group_state == s].sum() / model.M3S for s in np.unique(n.group_state) if s}
     rule = shared(balance, room)
-    return y, error(got, truth), error(rule, truth), least(got, truth), got, truth, rule
+    return y, error(got, truth), error(got, raw), error(rule, truth), least(got, truth), got, truth, rule, lost
 
 
 if __name__ == "__main__":
     twin, sources, *years = sys.argv[1:]
     with Pool(min(4, len(years))) as pool:
-        for y, mine, simple, floor, got, truth, rule in pool.imap(year, [(twin, sources, int(y)) for y in years]):
-            print(f"{y}: model {mine:.1%}, capacity share {simple:.1%}, least possible {floor:.1%}, over {len(truth)} borders and {sum(map(abs, truth.values())) / 1e6:.1f} trillion cubic feet", flush=True)
+        for y, mine, bare, simple, floor, got, truth, rule, lost in pool.imap(year, [(twin, sources, int(y)) for y in years]):
+            print(f"{y}: model {mine:.1%}, {bare:.1%} against the reports as they stand, capacity share {simple:.1%}, least possible {floor:.1%}, over {len(truth)} borders and {sum(map(abs, truth.values())) / 1e6:.1f} trillion cubic feet", flush=True)
+            print("   left out of the reports, in billion cubic feet:", {f"{s} to {t}": round(v / 1e3) for (s, t), v in lost.items()}, flush=True)
             if len(years) == 1:
                 for k in sorted(truth, key=lambda k: -abs(truth[k]))[:40]:
                     print("  ", *k, "reported", round(truth[k] / 1e3), "model", round(got.get(k, 0) / 1e3), "share", round(rule.get(k, 0) / 1e3))

@@ -1,12 +1,13 @@
 """Where the flow model lets gas pass between lines that the map does not join. Every one of these is an assumption.
 
 The map draws no interconnections. Real ones stand mostly where one company's line crosses or meets another's, so the
-model takes four kinds, and the page draws none of them as pipe:
+model takes five kinds, and the page draws none of them as pipe:
 
   gap        two ends of one company's line stop within OWN of each other: the drawing breaks off and starts again.
              Measured on the gas map: 1,049 such gaps, against 211 when each piece is moved 30 to 60 miles at random
   border     EIA's capacity table has a pipeline crossing a state line where the map breaks it, up to LOST apart
   crossing   two lines cross with no join there
+  meeting    a line that EIA never drew is known to meet another company's, which EIA drew some way off
   reach      a piece of network still cut off from the rest is tied to the nearest line of another piece, up to FAR away
 
 `network.py` never uses these. What is drawn and measured as connected stays apart from what the model supposes.
@@ -17,7 +18,7 @@ from collections import defaultdict
 import numpy as np
 from scipy.spatial import cKDTree
 
-from network import CELL, MILE, Union, albers, between
+from network import CELL, MILE, Union, albers, between, nearest
 
 FAR = 25 * MILE
 OWN = 2 * MILE
@@ -90,6 +91,48 @@ def crossings(nodes, links):
             at[int(owner[e])].append((int(e - first[owner[e]]), float(x), (tag, side)))
     where = cut(nodes, links, at)
     return [(where[tag, 0], where[tag, 1]) for tag in found]
+
+
+def meetings(nodes, links, lines, places):
+    """Ties lines that EIA never drew to those they are known to meet, as `network.meetings` lists them. Where a company has several lines
+    in reach they meet at a station, so each is tied. Returns [(node, node)]."""
+    at, here = defaultdict(list), {n[:2]: k for k, n in enumerate(nodes)}
+    for n, (place, company, within) in enumerate(places):
+        p = albers(*place)
+        for i, (line, _, _, points) in enumerate(links):
+            if lines[line].operator == company:
+                xy = [albers(*q) for q in points]
+                far, share, k = min((*nearest(p, a, b), k) for k, (a, b) in enumerate(zip(xy, xy[1:])))
+                if far <= within:
+                    at[i].append((k, share, (n, i)))
+    if missing := set(range(len(places))) - {tag[0] for marks in at.values() for *_, tag in marks}:
+        raise ValueError(f"no line of {[places[n][1] for n in missing]} where one is met")
+    return [(here[places[n][0]], node) for (n, _), node in cut(nodes, links, at).items()]
+
+
+def uncut(nodes, links, there, tied):
+    """Which links make up each piece of line in a year when some lines weren't there yet: those of one line follow one another again where
+    only a line that wasn't there had cut it. `there` says which links were, and `tied` which nodes are still tied to others."""
+    free = {links[i][1]: int(i) for i in np.flatnonzero(there) if nodes[links[i][1]][2] == "crossing" and links[i][1] not in tied}
+    made = []
+    for i in np.flatnonzero(there):
+        if links[i][1] not in free:
+            parts = [int(i)]
+            while links[parts[-1]][2] in free:
+                parts.append(free[links[parts[-1]][2]])
+            made.append(parts)
+    return sorted(made, key=min)  # in the order they would be in uncut, since `cut` leaves a link's last piece in its place
+
+
+def healed(parts, lines):
+    """Pieces of a line that follow one another as one link, without the corners that only the cuts had put in it."""
+    line, a, _, points = parts[0]
+    points = list(points)
+    for _, _, _, more in parts[1:]:
+        if points[-1] not in lines[line].geo:
+            points.pop()
+        points += more[1:]
+    return line, a, parts[-1][2], points
 
 
 def gaps(nodes, links, owner, state, crossed):

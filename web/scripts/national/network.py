@@ -80,13 +80,13 @@ def miles(a, b):
 
 class Line:
     """One drawn part of one feature: its operator, its lon/lat points and the same points on the map. `system` and `since` are the
-    name and the first full year of one that EIA hasn't drawn."""
+    name and the first full year of one that EIA hasn't drawn, `route` whose route it is, and `inches` its size where that comes with it."""
 
-    __slots__ = ("layer", "feature", "part", "operator", "label", "geo", "xy", "system", "since")
+    __slots__ = ("layer", "feature", "part", "operator", "label", "geo", "xy", "system", "since", "inches", "route")
 
-    def __init__(self, layer, feature, part, operator, label, geo, system="", since=0):
+    def __init__(self, layer, feature, part, operator, label, geo, system="", since=0, inches=0, route=""):
         self.layer, self.feature, self.part, self.operator, self.label = layer, feature, part, operator, label
-        self.system, self.since = system, since
+        self.system, self.since, self.inches, self.route = system, since, inches, route
         self.geo = [tuple(p) for p in geo]
         self.xy = [albers(*p) for p in self.geo]
 
@@ -110,15 +110,21 @@ def load(path):
 
 
 def drawing(path, added=ADDED):
-    """The same with the large lines that EIA never drew, which `added.py` takes from Texas's list."""
+    """The same with the large lines that EIA never drew, which `added.py` writes."""
     lines = load(path)
     last, number = {layer: max((l.feature for l in some), default=0) for layer, some in lines.items()}, {}
     with gzip.open(added) as f:
         for part, one in enumerate(json.load(f)["lines"]):
             # Each is one feature of its layer, numbered on from EIA's.
             feature = last[one["layer"]] + number.setdefault(one["system"], len(number) + 1)
-            lines[one["layer"]].append(Line(one["layer"], feature, part, one["operator"], one["label"], one["points"], one["system"], one["since"]))
+            lines[one["layer"]].append(Line(one["layer"], feature, part, one["operator"], one["label"], one["points"], one["system"], one["since"], one.get("inches", 0), one.get("route", "")))
     return lines
+
+
+def meetings(added=ADDED):
+    """Where those lines are known to meet others: [(the place on it, the other company, how many metres off that one's lines may be drawn)]."""
+    with gzip.open(added) as f:
+        return [(tuple(m["at"]), m["company"], m["within"]) for m in json.load(f).get("meets", [])]
 
 
 def shapeless(path):

@@ -434,7 +434,7 @@ def main(twin, sources, out):
     line_bytes = p.write(f"{out}/lines.bin.gz", {"links": len(columns["a"]), "nodes": len(nodes), "gas": gas_links, "unit": UNIT, "layers": LAYERS, "states": codes, "lower48": [int(v) for v in (*xy.min(0), *xy.max(0))]})
 
     got = check.between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.group_state)
-    truth, room = check.reported(twin, n.states.names)
+    truth, room, lost = check.reported(twin, n.states.names, n.account)
     balance = {str(s): n.put[n.group_state == s].sum() / model.M3S for s in np.unique(n.group_state) if s}
     totals["year"] = facts.YEAR
     body = {
@@ -444,16 +444,16 @@ def main(twin, sources, out):
         "companies": company,
         "stations": listed,
         "states": {c: n.states.names[c] for c in n.states.codes},
-        # From the first state to the second, in billion cubic feet over the year.
-        "borders": [{"from": s, "to": t, "reported": round(truth.get((s, t), 0) / 1000, 1), "solved": round(got.get((s, t), 0) / 1000, 1), "capacity": round(room.get((s, t), 0))} for s, t in sorted({*truth, *got}) if abs(truth.get((s, t), 0)) + abs(got.get((s, t), 0)) > 500],
+        # From the first state to the second, in billion cubic feet over the year. `unreported` is what EIA's report leaves out by its own accounts.
+        "borders": [{"from": s, "to": t, "reported": round((truth.get((s, t), 0) - lost.get((s, t), 0)) / 1000, 1), "unreported": round(lost.get((s, t), 0) / 1000, 1), "solved": round(got.get((s, t), 0) / 1000, 1), "capacity": round(room.get((s, t), 0))} for s, t in sorted({*truth, *got}) if abs(truth.get((s, t), 0)) + abs(got.get((s, t), 0)) > 500],
         "accounts": {s: {k: round(v / 1000, 1) for k, v in a.items()} for s, a in n.account.items()},
         # The part of its state's gas that each of EIA's districts made, in the last year EIA gives it for.
         "districts": {s: {"year": y, "made": {d: round(v, 4) for d, v in parts.items()}} for s, (parts, y) in n.made.items() if parts},
         # Billion cubic feet burned to move the gas. Never given to the solver.
         "pipeline_fuel": round(n.pipeline_fuel / 1000, 1),
         # The lines that EIA never drew: what each is called, and whose name it has here.
-        "added": [{"name": s, "layer": layer, "company": spoken(o), "miles": round(sum(network.length(l.geo) for l in drawn[layer] if l.system == s), 1)}
-                  for layer in LAYERS for s, o in sorted({(l.system, l.operator) for l in drawn[layer] if l.system})],
+        "added": [{"name": s, "layer": layer, "company": spoken(o), "route": r, "miles": round(sum(network.length(l.geo) for l in drawn[layer] if l.system == s), 1)}
+                  for layer in LAYERS for s, o, r in sorted({(l.system, l.operator, l.route) for l in drawn[layer] if l.system})],
         "checks": {
             "without_a_line": network.shapeless(f"{twin}/Geography.sqlite"),
             "converted": network.converted(f"{twin}/Geography.sqlite"),
@@ -471,7 +471,7 @@ def main(twin, sources, out):
             "joined_by_chance": n.report["by_chance"],
             # For each product: [metres, joins found out to there past the last band, the same by chance].
             "bands": bands,
-            "supposed": {"crossings": len(n.crossed), "gaps": len(n.gaps), "reaches": len(n.far)},
+            "supposed": {"crossings": len(n.crossed), "meetings": len(n.met), "gaps": len(n.gaps), "reaches": len(n.far)},
             "stations_on_lines": sum(1 for s in listed if "link" in s),
             "places_without_height": sum(low),
         },
