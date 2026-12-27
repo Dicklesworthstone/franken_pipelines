@@ -492,7 +492,7 @@ class Reducing(unittest.TestCase):
     def cut(ends, put, miles=None, months=()):
         a, b = np.array(ends).T
         size = len(ends)
-        n = types.SimpleNamespace(links=ends, a=a, b=b, put=np.array(put, float), months=[np.array(m, float) for m in months], k=np.full(size, 2.0), q=np.zeros(size), inches=np.full(size, 24), strands=np.ones(size, int), miles=np.array(miles or [1.0] * size))
+        n = types.SimpleNamespace(links=ends, a=a, b=b, put=np.array(put, float), months=[np.array(m, float) for m in months], k=np.full(size, 2.0), q=np.zeros(size), inches=np.full(size, 24), strands=np.ones(size, int), miles=np.array(miles or [1.0] * size), limit=np.full(size, 1000))
         return build.reduced(n, {})
 
     def test_a_plain_line_becomes_one_run_with_all_its_resistance(self):
@@ -951,7 +951,7 @@ class Months(unittest.TestCase):
         store = {"name": "DEEP-LAKE FIELD", "operator": "EXAMPLE DTE GAS CO, LLC", "state": "OH", "at": (-83.0, 41.0), "holds": 2000.0, "gave": 5.0, "took": 4.0, "rock": ["Salt Cavern"], "feet": (900.0, 1200.0), "since": 1950}
         n = types.SimpleNamespace(account={"OH": {}}, year=y, stores=[store, {**store, "state": "AK"}, {**store, "holds": 0.0, "gave": 0.0, "took": 0.0}], months=[np.array([0, 1.1, 0, -3.3]) * m for m in range(1, 13)])
         path = f"{self.folder.name}/months.bin.gz"
-        build.calendar(n, [1, 3], path)
+        build.calendar(n, [1, 3], {}, path)
         head, arrays, _ = fit.unpack(path)
         np.testing.assert_allclose(arrays["put"].reshape(2, 12), [[v * m for m in range(1, 13)] for v in (1.1, -3.3)], rtol=1 / 2**16)
         [s] = head["stores"]

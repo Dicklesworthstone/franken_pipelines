@@ -179,7 +179,7 @@ class Shipped(Net):
         self.first, self.last = group[first], group[last]
         self.first_state, self.last_state = state[first], state[last]
         self.group_put = np.zeros(group.max() + 1)
-        self.group_put[group[len(state) :]] = self.put
+        np.add.at(self.group_put, group[len(state) :], self.put)
         named = [Counter() for _ in self.group_put]
         for g, s in zip(group, state):
             if s:
@@ -227,6 +227,8 @@ class Shipped(Net):
                 ties.append((into[i], out[was]))
             was = i
         ties.append((out[was], nodes + self.b[self.run[was]]))
+        # A metering run between two pressures is no line on the map: both its ends are at one place.
+        ties += [(nodes + self.a[r], nodes + self.b[r]) for r in np.setdiff1d(np.arange(len(self.a)), self.run[self.moving])]
         return model.merged(nodes + self.places, ties)
 
 

@@ -53,7 +53,11 @@ JOINT = 60 + 8 + 30
 def resistance(miles_long, inches, strands, joints=0):
     """K in p1² - p2² = K q|q|, with pressure in pascals and q in standard cubic metres a second. `joints` is how many of the line's two
     ends meet other lines."""
-    d = bore(inches)
+    return drag(bore(inches), miles_long, strands, joints)
+
+
+def drag(d, miles_long, strands, joints=0):
+    """The same for pipe of a given bore in metres."""
     long = np.maximum(miles_long, SHORTEST) * MILE + JOINT * d * joints
     f = (-1.8 * np.log10((ROUGH / d / 3.7) ** 1.11)) ** -2
     return 16 * f * ZRT * RHO**2 * long / (np.pi**2 * d**5) / np.asarray(strands, float) ** 2

@@ -34,7 +34,7 @@ from scipy.spatial import cKDTree
 import network
 from build import Packer, thin
 from fit import unpack
-from names import key, spoken
+from names import alike, key, spoken
 from network import MILE
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -50,8 +50,6 @@ UNIT, TOLERANCE = 2, 2.5  # metres to a step of a stored position, and that a li
 BESIDE, ALONG = 3000, 1000  # metres within which two lines may be one pipe, and for how far they must run together
 STRAY = 35_000  # metres that EIA's drawing of a line may be from the filed route, if both have its name
 LONE = 5000  # metres: a stretch of the national map's line this long with no listed one beside it is still drawn
-# First words that many companies share. Two names that begin with one of these are alike only if the next word is the same too.
-COMMON = set("TEXAS GULF NORTHERN SOUTHERN EASTERN WESTERN WEST EAST SOUTH NORTH SOUTHWEST CENTRAL EL LONE BIG RED NATURAL AMERICA AMERICAN UNITED".split())
 # Lines on EIA's map that were sold, and who has them now, by how their names begin. The lists show the buyer's line beside the
 # old owner's in each case, but beside less than a quarter of all it had.
 SOLD = {
@@ -358,18 +356,6 @@ def beside(tree, way, points, along):
     first, rows = there.argmax(1), np.arange(len(points))
     found = there[rows, first]
     return np.where(found, at[rows, first], -1), np.where(found, far[rows, first], np.inf)
-
-
-def words(name):
-    """The words that tell a company from others, in order."""
-    return [w for w in re.sub(r"[^A-Z0-9 ]", " ", key(name)).split() if w]
-
-
-def alike(a, b):
-    """Whether two companies' names begin alike: "NuStar Energy" and "NuStar Logistics", but not "Texas Eastern" and "Texas"."""
-    a, b = words(a), words(b)
-    n = 2 if a and a[0] in COMMON else 1
-    return bool(a) and (a == b or len(b) >= n and a[:n] == b[:n])
 
 
 class Twins:

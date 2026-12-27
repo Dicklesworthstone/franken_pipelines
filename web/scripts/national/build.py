@@ -5,8 +5,10 @@
 TWIN is the research twin's folder (EIA lines and gas accounts, PHMSA reports, Census outlines); SOURCES holds the compressor
 stations and terrain tiles. Writes to web/data/national by default:
 
-  lines.bin.gz   every mapped line of the four products, cut at its joins, with its company, state, miles and pipe size
-  flow.bin.gz    the gas network as the solver takes it, with what enters and leaves, and the year's solved flows
+  lines.bin.gz   every mapped line of the four products, cut at its joins, with its company, state, miles and pipe size, and the
+                 document that says how high the pressure in it may go, if there is one
+  flow.bin.gz    the gas network as the solver takes it, with what enters and leaves, how much pressure each place may hold, and
+                 the year's solved flows
   states.json    the lower 48's outlines (Census Bureau)
   facts.json     companies, stations, state-to-state flows as reported and as solved, sources, and the build's own checks
 
@@ -34,6 +36,7 @@ import filings
 import gasnet
 import model
 import network
+import pressures
 import stations
 import ties
 from names import FAMILY, key, spoken
@@ -269,9 +272,12 @@ def stood(n, standing):
     return spots, parent
 
 
+SAME = 0.9  # Pipes whose limits are nearer than this meet as they are, and all of them keep to the lowest.
+
+
 def reduced(n, stations):
     """The gas network with every plain joint taken out: a run of links with nothing entering, leaving or pumping between
-    them carries one flow. Returns the short network and where each link lies in it.
+    them, and no change in how high its pressure may go, carries one flow. Returns the short network and where each link lies in it.
 
     A run that comes back to the place it left is cut in two halfway round, because a run has to join two places."""
     moving = np.flatnonzero(n.a != n.b)
@@ -280,7 +286,7 @@ def reduced(n, stations):
         beside[n.a[i]].append(i)
         beside[n.b[i]].append(i)
     used = np.any([n.put, *n.months], axis=0)
-    fixed = {g for g, mine in beside.items() if len(mine) != 2 or used[g] or g in stations or mine[0] == mine[1]}
+    fixed = {g for g, mine in beside.items() if len(mine) != 2 or used[g] or g in stations or mine[0] == mine[1] or min(n.limit[mine]) < SAME * max(n.limit[mine])}
     while True:
         runs, run, sign, before, halfway = walked(n, moving, beside, fixed)
         if not halfway:
@@ -291,7 +297,66 @@ def reduced(n, stations):
     return places, [(number[s], number[t], *rest) for s, t, *rest in runs], run, sign, before
 
 
-def calendar(n, places, path):
+def levels(n, places, runs, run):
+    """Cuts each place where pipe of different limits meets into one place for every level of pressure, with a short metering run
+    down from each to the next, as wide as all the pipe below it: that is where a regulator stands. Returns the places, the runs, the
+    most that each place may hold in lb/in², and {place: its levels, the lowest first}. The lowest keeps the place's number."""
+    on = run >= 0
+    least = np.full(len(runs), np.inf)
+    np.minimum.at(least, run[on], n.limit[on])
+    meet = [[] for _ in places]
+    for r, (a, b, *_) in enumerate(runs):
+        meet[a].append((least[r], r, 0))
+        meet[b].append((least[r], r, 1))
+    places, runs, tops, cut = list(places), [list(r) for r in runs], [0.0] * len(places), {}
+    for g, mine in enumerate(meet):
+        steps, widest, over = [g], [[]], [0.0]
+        for limit, r, end in sorted(mine):
+            if limit * SAME > (tops[steps[-1]] or limit):
+                steps.append(len(places))
+                places.append(places[g])
+                tops.append(limit)
+                widest.append([])
+                over.append(0.0)
+            tops[steps[-1]] = tops[steps[-1]] or limit
+            _, _, _, _, flow, bore, pipes = runs[r]
+            widest[-1].append((bore, pipes))
+            over[-1] += flow if end else -flow
+            runs[r][end] = steps[-1]
+        if len(steps) == 1:
+            continue
+        cut[g] = steps
+        # What the place takes in or gives out goes by the same rule as `placed`.
+        gives = -sum(over)
+        over[-1 if gives > 0 else 0] += gives
+        for j in range(len(steps) - 1):
+            under = [w for level in widest[: j + 1] for w in level]
+            bore = max(under)[0]
+            pipes = sum((b / bore) ** 2.5 * many for b, many in under)
+            volume = bore**2 * math.pi / 4 * model.SHORTEST * MILE * pipes
+            runs.append([steps[j + 1], steps[j], float(model.drag(bore, 0, pipes, 2)), volume, sum(over[j + 1 :]), bore, pipes])
+    return places, runs, tops, cut
+
+
+def placed(put, places, cut):
+    """The gas put in at each place, from that of each place of the whole network: where one was cut into levels, gas enters at the
+    highest and is taken from the lowest."""
+    out = np.asarray(put)[..., places]
+    for steps in cut.values():
+        v = out[..., steps[0]].copy()
+        out[..., steps] = 0
+        out[..., steps[-1]] = np.maximum(v, 0)
+        out[..., steps[0]] += np.minimum(v, 0)
+    return out
+
+
+def lifted(n, places, runs, run, cut, g, operator):
+    """The level of a cut place that a compressor station pushes gas into: the highest that its own company's pipe is on."""
+    ends = [end for i in np.flatnonzero((run >= 0) & ((n.a == g) | (n.b == g)) & (n.operator == operator)) for end in runs[run[i]][:2] if places[end] == g]
+    return max(ends or cut, key=cut.index)
+
+
+def calendar(n, places, cut, path):
     """Each month's gas at every place of the short network, and the country's stores: what each holds, what it gives or takes
     each month, and how full its state's stores are when the month ends. Volumes are in million cubic feet, a day's or in all."""
     states = sorted(n.account)
@@ -320,7 +385,7 @@ def calendar(n, places, path):
     full = {s: [round(v) for m in range(1, 13) if (v := n.year.stored(s, m)) is not None] for s in states if holds[s]}
     # A place's twelve figures go side by side, and each keeps 16 of its 24 bits: that packs to a fifth, and a month still
     # balances far closer than the browser's solver asks.
-    put = np.array(n.months, "<f4")[:, places].T.ravel()
+    put = placed(n.months, places, cut).astype("<f4").T.ravel()
     p = Packer()
     p.add("put", "f", ((put.view("<u4") + np.uint32(0x80)) & np.uint32(0xFFFFFF00)).view("<f4"))
     return p.write(path, {"year": facts.YEAR, "places": len(places), "days": facts.DAYS, "stores": stores, "nation": nation, "holds": {s: round(v) for s, v in holds.items() if s in n.account}, "stored": {s: v for s, v in full.items() if len(v) == 12}})
@@ -403,6 +468,9 @@ def main(twin, sources, out):
     routes = {key(l.operator): l.geo for l in n.lines if l.system and key(l.operator) in stations.PERMITTED}
     standing = stations.everything(sources, routes)
     spots, parent = stood(n, standing)
+    limit, document, documents = pressures.limits(n.links, n.a, n.b, n.miles, n.inches, n.operator, sources)
+    n.limit = np.where(limit, limit, pressures.USUAL)
+    print(f"{n.miles[limit > 0].sum():,.0f} of {n.miles.sum():,.0f} miles of gas line with a published limit, from {len(documents)} documents")
 
     columns = defaultdict(list)
     nodes, starts, inner = [], [0], []
@@ -424,7 +492,7 @@ def main(twin, sources, out):
 
     lay("gas", n.lines, n.nodes, n.links, n.miles, n.inches, n.strands, n.known, [n.state[a] or n.state[b] for _, a, b, _ in n.links])
     gas_links = len(n.links)
-    totals["gas"] = {"features": len({l.feature for l in n.lines if not l.system}), "miles": float(n.miles.sum()), "sized": float(n.miles[n.known > 0].sum()), "listed": float(n.miles[facts.on_list(n.known)].sum())}
+    totals["gas"] = {"features": len({l.feature for l in n.lines if not l.system}), "miles": float(n.miles.sum()), "sized": float(n.miles[n.known > 0].sum()), "listed": float(n.miles[facts.on_list(n.known)].sum()), "limited": float(n.miles[limit > 0].sum())}
     for layer in LAYERS[1:]:
         layer_nodes, links, joins, miles, operator, inches, strands, known, moved, state = liquid(twin, layer, drawn[layer], n.states, sizes, barrels)
         lay(layer, drawn[layer], layer_nodes, links, miles, inches, strands, known, state)
@@ -461,8 +529,12 @@ def main(twin, sources, out):
 
     places, runs, run, sign, before = reduced(n, pumping)
     number = {g: k for k, g in enumerate(places)}
+    places, runs, tops, cut = levels(n, places, runs, run)
+    power = {}
     for i, g in at.items():
-        listed[i]["place"] = number[g]
+        steps = cut.get(number[g])
+        listed[i]["place"] = k = lifted(n, places, runs, run, steps, g, n.operator[spots[i][1]]) if steps else number[g]
+        power[k] = power.get(k, 0) + (standing[i]["hp"] or 0)
     first = np.zeros(n.count, int)
     first[n.group[::-1]] = np.arange(len(n.nodes))[::-1]
     heights = [ground.height(*n.nodes[first[g]][:2]) for g in places]
@@ -482,7 +554,8 @@ def main(twin, sources, out):
     np.subtract.at(enters, [r[1] for r in runs], through)
     p.add("put", "f", enters)
     p.add("height", "h", [round(max(h, 0)) if h is not None else 0 for h in heights], 1)
-    p.add("pumping", "I", [round(pumping[g]) + 1 if g in pumping else 0 for g in places])
+    p.add("pumping", "I", [round(power[k]) + 1 if k in power else 0 for k in range(len(places))])
+    p.add("top", "H", [int(v) for v in tops])
     p.add("x", "i", [round(albers(*n.nodes[first[g]][:2])[0] / UNIT) for g in places], 1)
     p.add("y", "i", [round(albers(*n.nodes[first[g]][:2])[1] / UNIT) for g in places], 1)
     p.add("run", "I", run + 1, 1)
@@ -490,13 +563,15 @@ def main(twin, sources, out):
     p.add("before", "f", before)
     flow_bytes = p.write(f"{out}/flow.bin.gz", {"places": len(places), "runs": len(runs), "links": gas_links, "unit": UNIT, "year": facts.YEAR, "zrt": model.ZRT, "rho": model.RHO, "rough": model.ROUGH})
 
-    month_bytes = calendar(n, places, f"{out}/months.bin.gz")
+    month_bytes = calendar(n, places, cut, f"{out}/months.bin.gz")
 
     p = Packer()
     for name in ("a", "b"):
         p.add(name, "I", columns[name], 1)
     for name, fmt, delta in (("company", "H", 0), ("layer", "B", 0), ("kind", "B", 0), ("state", "B", 0), ("miles", "I", 0), ("inches", "B", 0), ("strands", "B", 0), ("known", "B", 0), ("feature", "I", 1)):
         p.add(name, fmt, columns[name], delta)
+    # Which of `limits` in facts.json says how high the pressure in each gas line may go, counted from 1. 0 is none of them.
+    p.add("limit", "H", document + 1)
     p.add("istart", "I", starts, 1)
     p.add("inner", "i", np.array(inner).ravel(), 2)
     p.add("nodes", "i", np.array(nodes).ravel(), 2)
@@ -516,6 +591,9 @@ def main(twin, sources, out):
         "totals": {k: {a: round(b, 1) for a, b in v.items()} if isinstance(v, dict) else v for k, v in totals.items()},
         "companies": company,
         "stations": listed,
+        # The documents that say how high the pressure in a gas line may go, lb/in². With nobody named in `by`, it is a company's own
+        # report to PHMSA of something that went wrong on the line.
+        "limits": documents,
         "states": {c: n.states.names[c] for c in n.states.codes},
         # From the first state to the second, in billion cubic feet over the year. `unreported` is what EIA's report leaves out by its own accounts.
         "borders": [{"from": s, "to": t, "reported": round((truth.get((s, t), 0) - lost.get((s, t), 0)) / 1000, 1), "unreported": round(lost.get((s, t), 0) / 1000, 1), "solved": round(got.get((s, t), 0) / 1000, 1), "capacity": round(room.get((s, t), 0))} for s, t in sorted({*truth, *got}) if abs(truth.get((s, t), 0)) + abs(got.get((s, t), 0)) > 500],

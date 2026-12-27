@@ -205,3 +205,19 @@ def words(name):
 def key(name):
     k = words(name)
     return RENAMED.get(k, k)
+
+
+# First words that many companies share. Two names that begin with one of these are alike only if the next word is the same too.
+COMMON = set("TEXAS GULF NORTHERN SOUTHERN EASTERN WESTERN WEST EAST SOUTH NORTH SOUTHWEST CENTRAL EL LONE BIG RED NATURAL AMERICA AMERICAN UNITED".split())
+
+
+def parts(name):
+    """The words that tell a company from others, in order."""
+    return [w for w in re.sub(r"[^A-Z0-9 ]", " ", key(name)).split() if w]
+
+
+def alike(a, b):
+    """Whether two companies' names begin alike: "NuStar Energy" and "NuStar Logistics", but not "Texas Eastern" and "Texas"."""
+    a, b = parts(a), parts(b)
+    n = 2 if a and a[0] in COMMON else 1
+    return bool(a) and (a == b or len(b) >= n and a[:n] == b[:n])
