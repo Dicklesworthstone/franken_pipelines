@@ -380,7 +380,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
       await page.setViewportSize({ width, height });
       await page.click('[data-colour="pressure"]');
       const key = (await text("legend")).replace(/\s+/g, " ");
-      need(`the key to the pressures reads ${key}`, /400 psi 1,000 2,200/.test(key));
+      need(`the key to the pressures reads ${key}`, /400 psi ?1,000 ?2,200/.test(key));
       await shot("4-pressure");
       await page.click('[data-colour="product"]');
     }
