@@ -519,14 +519,14 @@ async function corners(browser: Browser, name: string) {
       await page.keyboard.press("Enter");
       await page.click('[data-do="stand"]', { timeout: 5000 });
     };
-    // Elmore on Southern Natural Gas gives all it is listed with. With it stopped, the next station on the same line works harder until it does too, and the panel says which it is.
-    await page.goto(`${server.url.href}map/#at=-86.31997,32.52317,120`);
+    // Pell City on Southern Natural Gas gives all it is listed with. With it stopped, the next station on the same line works harder until it does too, and the panel says which it is.
+    await page.goto(`${server.url.href}map/#at=-86.25484,33.60137,120`);
     await page.waitForSelector(settled, { timeout: 90_000 });
     await page.locator(".nat-map").focus();
     await page.keyboard.press("Enter");
     const panel = '[data-slot="side"]:not([hidden])', number = (s: string | undefined) => Number((s ?? "0").replace(/,/g, ""));
     const station = (await page.locator(panel).innerText()).replace(/\s+/g, " ");
-    if (!/Compressor station Elmore .* In Alabama, run by .* Can give [\d,]+ hp from \d+ compressors? .* HIFLD compressor stations, 2022\./i.test(station)) failed.push(`Elmore reads ${station.slice(0, 300)}`);
+    if (!/Compressor station Pell City .* In Alabama, run by .* Can give [\d,]+ hp from \d+ compressors? .* HIFLD compressor stations, 2022\./i.test(station)) failed.push(`Pell City reads ${station.slice(0, 300)}`);
     const low = await page.locator(`${panel} [data-do="stop"]`).boundingBox(), box = await page.locator(panel).boundingBox();
     if (!low || !box || low.y + low.height > box.y + box.height) failed.push("a station's own stop button is out of sight on a desk's screen");
     const works = number(/Power it takes now\s+([\d,]+) hp, all it has/.exec(await page.locator(panel).innerText())?.[1]);
@@ -534,7 +534,7 @@ async function corners(browser: Browser, name: string) {
     await page.click(`${panel} [data-do="stop"]`);
     const load = await page.waitForFunction((where) => /Taking up its load\s+(.+), ([\d,]+) hp more, all it has/.exec(document.querySelector<HTMLElement>(where)?.innerText ?? ""), panel, { timeout: 60_000 })
       .then((found) => found.jsonValue(), () => null);
-    if (!/Auburn/.test(load?.[1] ?? "") || number(load?.[2]) < 5000 || number(load?.[2]) > works) failed.push(`with Elmore stopped, ${load?.[0] ?? "no station takes up its load with all it has"}`);
+    if (!/Dearmanville/.test(load?.[1] ?? "") || number(load?.[2]) < 5000 || number(load?.[2]) > works) failed.push(`with Pell City stopped, ${load?.[0] ?? "no station takes up its load with all it has"}`);
     // Far out in the Gulf no trench is dug. Under the harbour at Memphis the dig moves along the line to the bank.
     const wet = async (at: string, picture: string) => {
       await stand(at);
