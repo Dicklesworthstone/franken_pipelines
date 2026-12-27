@@ -235,8 +235,10 @@ class OnePipeDrawnTwice(unittest.TestCase):
 
     def test_a_known_sale_counts_where_the_buyer_has_only_a_part(self):
         listed = [np.array([[0, 400], [8000, 400]], float)]
-        for product, hidden in (("gas", [7]), ("crude", [])):
-            self.assertEqual(finer.Twins([self.ours], [7], ["El Paso Texas Pipeline Co"], [True], listed, ["Enterprise Products Operating"], product).hidden, hidden, product)
+        for product, hidden in (("crude", [7]), ("gas", [])):
+            self.assertEqual(finer.Twins([self.ours], [7], ["Koch Pipeline Co"], [True], listed, ["Flint Hills Resources"], product).hidden, hidden, product)
+        # One that `names.py` knows was sold whole counts as the buyer's from the start.
+        self.assertEqual(finer.Twins([self.ours], [7], ["El Paso Texas Pipeline Co"], [True], listed, ["Enterprise Products Operating"], "gas").hidden, [7])
 
 
 class Emptied(unittest.TestCase):

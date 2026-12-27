@@ -118,11 +118,37 @@ test("every station on a line says how far from it the station stands", () => {
       expect(s.metres).toBeUndefined();
       continue;
     }
-    if (s.link >= net.gas || !(s.metres! >= 0 && s.metres! <= 3000)) throw Error(`${s.name}: link ${s.link} at ${s.metres} m`);
+    // Two miles, or 25 for one that EPA lists, whose name or owner says which line it is on: EIA draws some lines that far from where they run.
+    if (s.link >= net.gas || !(s.metres! >= 0 && s.metres! <= (s.from === "both" || s.from === "EPA" ? 40_234 : 3000))) throw Error(`${s.name}: link ${s.link} at ${s.metres} m`);
     // The build measures to the line as its source has it. The drawn line leaves out corners, by up to 60 m, and rounds to 10.
     const [x, y] = [s.x * net.unit, s.y * net.unit], n = nearestOn(net.points.subarray(net.starts[s.link]! * 2, net.starts[s.link + 1]! * 2), x, y);
     if (Math.hypot(n.x - x, n.y - y) > s.metres! + 80) throw Error(`${s.name} stands ${Math.round(Math.hypot(n.x - x, n.y - y))} m from its line, not ${s.metres}`);
   }
+});
+
+test("a station raises the pressure at its own place in the solver, with the power it is listed with", () => {
+  const power = new Map<number, number>();
+  let alone = 0;
+  for (const s of facts.stations) {
+    expect(s.place === undefined, s.name).toBe(s.link === undefined);
+    if (s.place === undefined) continue;
+    const r = flow.run[s.link!]! - 1;
+    if (r < 0) alone++; // both ends of its line are one place to the solver
+    else if (flow.a[r] !== s.place && flow.b[r] !== s.place) throw Error(`${s.name} is at place ${s.place}, and its line runs from ${flow.a[r]} to ${flow.b[r]}`);
+    power.set(s.place, (power.get(s.place) ?? 0) + (s.hp ?? 0));
+  }
+  expect(alone).toBeLessThan(5);
+  const pumping = flow.arrays.pumping!;
+  for (let p = 0; p < flow.places; p++) if (pumping[p]! !== (power.has(p) ? power.get(p)! + 1 : 0)) throw Error(`place ${p} has ${pumping[p]} and not ${power.get(p)}`);
+  // Where it stands on the drawn line is where the line was cut for it, or an end within half a mile. One with no line cut for it would be miles away.
+  let far = 0;
+  for (const s of facts.stations) {
+    if (s.link === undefined) continue;
+    const [x, y] = [s.x * net.unit, s.y * net.unit], n = nearestOn(net.points.subarray(net.starts[s.link]! * 2, net.starts[s.link + 1]! * 2), x, y);
+    const ends = [net.starts[s.link]!, net.starts[s.link + 1]! - 1].map((k) => Math.hypot(net.points[k * 2]! - n.x, net.points[k * 2 + 1]! - n.y));
+    far = Math.max(far, Math.min(...ends));
+  }
+  expect(far).toBeLessThan(1000);
 });
 
 test("drawn shapes are as long as the links say", () => {

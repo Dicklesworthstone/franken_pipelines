@@ -101,9 +101,16 @@ export interface Site {
   year: number;
 }
 
+/** Whose word a compressor station's figures are, and of which year. */
+export const STATIONS = {
+  HIFLD: { source: "HIFLD compressor stations", year: 2022 },
+  both: { source: "HIFLD compressor stations, with the power that EPA lists", year: 2023 },
+  EPA: { source: "EPA’s greenhouse gas reports", year: 2023 },
+  FERC: { source: "FERC’s permit for the line", year: 2017 },
+};
 /** Every plant in the file, and the compressor stations the map already knew, which their list numbers in tens of metres too. */
 export function sites(file: SitesFile, stations: Station[]): Site[] {
-  const out: Site[] = stations.map((s) => ({ kind: "compressors", name: s.name, x: s.x * 10, y: s.y * 10, company: s.company, known: 0, size: s.hp, units: s.units, link: s.link, source: "HIFLD compressor stations", year: 2022 }));
+  const out: Site[] = stations.map((s) => ({ kind: "compressors", name: s.name, x: s.x * 10, y: s.y * 10, company: s.company, known: 0, size: s.hp, units: s.units, link: s.link, ...STATIONS[s.from ?? "HIFLD"] }));
   for (const kind of DRAWN) {
     const list = file.kinds[kind];
     if (!list) continue;

@@ -54,7 +54,6 @@ COMMON = set("TEXAS GULF NORTHERN SOUTHERN EASTERN WESTERN WEST EAST SOUTH NORTH
 # Lines on EIA's map that were sold, and who has them now, by how their names begin. The lists show the buyer's line beside the
 # old owner's in each case, but beside less than a quarter of all it had.
 SOLD = {
-    ("gas", "EL PASO TEXAS"): ["ENTERPRISE"],  # GulfTerra's Texas system, Enterprise's since 2004
     ("gas", "CROSSTEX TEXAS"): ["TARGA SOUTHTEX", "MAX MIDSTREAM", "REPUBLIC COAST", "ENLINK"],
     ("gas", "TRANSWESTERN"): ["TRANSWESTERN", "ENERGY TRANSFER"],
     ("gas", "GULF COAST EXPRESS"): ["KINDER MORGAN"],  # which runs it
@@ -540,11 +539,15 @@ def national(data):
 def names(data):
     """The national map's links that are known by a name, as `laid.py` found them: {link: name}."""
     out, first = {}, 0
+    cut = unpack(f"{data}/lines.bin.gz")[0]["cut"]  # each link that a compressor station cut off a gas line, by the one it was part of
     with gzip.open(f"{data}/listed.json.gz") as f:
         said = json.load(f)
     for layer in network.LAYERS:
         out.update({first + i: name for i, name in said[layer]["called"]})
         first += said[layer]["links"]
+        if layer == "gas":
+            out.update({first + i: out[whole] for i, whole in enumerate(cut) if whole in out})
+            first += len(cut)
     return out
 
 

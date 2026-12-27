@@ -124,8 +124,12 @@ export interface Station {
   y: number;
   hp?: number;
   units?: number;
+  /** The gas line it stands on, how far off that is drawn, and its place in the solver's network. */
   link?: number;
   metres?: number;
+  place?: number;
+  /** Whose list has it, if not HIFLD's alone. "both" has its place from there and its power from EPA. */
+  from?: "both" | "EPA" | "FERC";
 }
 export interface Company {
   name: string;

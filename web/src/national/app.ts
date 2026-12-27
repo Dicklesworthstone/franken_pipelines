@@ -1,7 +1,7 @@
 /** The national map as a reader uses it: look, find, pick a line, shut it, and watch what the gas does. */
 import { $, $$, esc, fmt, reduced } from "../client/lib";
 import { type Calendar, calendar, columns, drawn, full, MONTHS, rock } from "./calendar";
-import { type Abroad, abroad, type Canada, type Facts, fetched, flowFile, type Layer, LAYERS, lines, unzipped } from "./data";
+import { type Abroad, abroad, type Canada, type Facts, fetched, flowFile, type Layer, LAYERS, lines, type Station, unzipped } from "./data";
 import { coming, Finer, follows, pieces, shows, type Square, tints, told } from "./finer";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
@@ -487,15 +487,16 @@ async function start() {
 
   /* ---------- The picked line ---------- */
   const runOf = (link: number) => (link < net.gas ? flow.run[link]! - 1 : -1);
+  /** The largest station at each place of the solver's network that has any. */
+  const largest = new Map<number, Station>();
+  for (const s of facts.stations) if (s.place !== undefined && (s.hp ?? 0) >= (largest.get(s.place)?.hp ?? 0)) largest.set(s.place, s);
+  /** The station at an end of a link's run, the larger if both have one. */
   const station = (link: number) => {
-    const r = runOf(link);
-    return r < 0 ? undefined : facts.stations.filter((s) => s.link !== undefined && runOf(s.link) === r).sort((a, b) => (b.hp ?? 0) - (a.hp ?? 0))[0];
+    const r = runOf(link), [a, b] = r < 0 ? [] : [largest.get(flow.a[r]!), largest.get(flow.b[r]!)];
+    return a && b ? ((b.hp ?? 0) > (a.hp ?? 0) ? b : a) : (a ?? b);
   };
-  /** The end of a link's run that has a listed station, or −1. */
-  const pumped = (link: number) => {
-    const r = runOf(link);
-    return r < 0 ? -1 : ([flow.a[r]!, flow.b[r]!].find((p) => flow.pumping[p]) ?? -1);
-  };
+  /** Where the station that the panel is about pumps: the one picked, or else the one on the line. −1 without one. */
+  const pumped = (link: number) => (facts.stations[plantOn] ?? station(link))?.place ?? -1;
   let standing = false;
   /** What a plant is, and where what is known of it is from. */
   const headed = (s: Site) => {
@@ -540,7 +541,7 @@ async function start() {
       if (stopped.has(place)) {
         // The listed station that works the most harder for it. Under 1%, nobody has noticed yet.
         const next = facts.stations.reduce<{ name: string; more: number; at: number }>((best, s) => {
-          const at = s.link === undefined ? -1 : pumped(s.link), more = at < 0 || stopped.has(at) ? 0 : power[at]! - rested[at]!;
+          const at = s.place ?? -1, more = at < 0 || stopped.has(at) ? 0 : power[at]! - rested[at]!;
           return more > Math.max(best.more, 0.01 * rested[at]!) ? { name: s.name, more, at } : best;
         }, { name: "", more: 0, at: 0 });
         if (next.more) rows.push(["Taking up its load", `${esc(next.name)}, ${fmt(next.more / HP)} hp more${spent(next.at)}`, tag("modelled", "Simulated")]);

@@ -519,14 +519,14 @@ async function corners(browser: Browser, name: string) {
       await page.keyboard.press("Enter");
       await page.click('[data-do="stand"]', { timeout: 5000 });
     };
-    // Pell City on Southern Natural Gas gives all it is listed with. With it stopped, the next station on the same line works harder until it does too, and the panel says which it is.
-    await page.goto(`${server.url.href}map/#at=-86.25484,33.60137,120`);
+    // Mount Vernon on Northwest Pipeline gives all it is listed with. With it stopped, the next station on the same line works harder until it does too, and the panel says which it is.
+    await page.goto(`${server.url.href}map/#at=-122.21511,48.42204,120`);
     await page.waitForSelector(settled, { timeout: 90_000 });
     await page.locator(".nat-map").focus();
     await page.keyboard.press("Enter");
     const panel = '[data-slot="side"]:not([hidden])', number = (s: string | undefined) => Number((s ?? "0").replace(/,/g, ""));
     const station = (await page.locator(panel).innerText()).replace(/\s+/g, " ");
-    if (!/Compressor station Pell City .* In Alabama, run by .* Can give [\d,]+ hp from \d+ compressors? .* HIFLD compressor stations, 2022\./i.test(station)) failed.push(`Pell City reads ${station.slice(0, 300)}`);
+    if (!/Compressor station Mount Vernon .* In Washington, run by .* Can give 24,738 hp from 4 compressors .* HIFLD compressor stations, with the power that EPA lists, 2023\./i.test(station)) failed.push(`Mount Vernon reads ${station.slice(0, 300)}`);
     const low = await page.locator(`${panel} [data-do="stop"]`).boundingBox(), box = await page.locator(panel).boundingBox();
     if (!low || !box || low.y + low.height > box.y + box.height) failed.push("a station's own stop button is out of sight on a desk's screen");
     const works = number(/Power it takes now\s+([\d,]+) hp, all it has/.exec(await page.locator(panel).innerText())?.[1]);
@@ -534,7 +534,19 @@ async function corners(browser: Browser, name: string) {
     await page.click(`${panel} [data-do="stop"]`);
     const load = await page.waitForFunction((where) => /Taking up its load\s+(.+), ([\d,]+) hp more, all it has/.exec(document.querySelector<HTMLElement>(where)?.innerText ?? ""), panel, { timeout: 60_000 })
       .then((found) => found.jsonValue(), () => null);
-    if (!/Dearmanville/.test(load?.[1] ?? "") || number(load?.[2]) < 5000 || number(load?.[2]) > works) failed.push(`with Pell City stopped, ${load?.[0] ?? "no station takes up its load with all it has"}`);
+    if (!/Snohomish/.test(load?.[1] ?? "") || number(load?.[2]) < 5000 || number(load?.[2]) > works) failed.push(`with Mount Vernon stopped, ${load?.[0] ?? "no station takes up its load with all it has"}`);
+    // Two that opened since the older list: EPA's Devils River on Gulf Coast Express, and Bradshaw on Mountain Valley, whose permit gives its power.
+    for (const [at, says] of [
+      ["-100.80219,29.82835,120", /Compressor station Devils River .* In Texas, run by Gulf Coast Express.* Can give 55,400 hp from 2 compressors .* EPA’s greenhouse gas reports, 2023\./i],
+      ["-80.53420,39.53208,120", /Compressor station Bradshaw .* In West Virginia, run by Mountain Valley Pipeline.* Can give 89,600 hp .* FERC’s permit for the line, 2017\./i],
+    ] as const) {
+      await fresh(page, at);
+      await page.waitForSelector(settled, { timeout: 90_000 });
+      await page.locator(".nat-map").focus();
+      await page.keyboard.press("Enter");
+      const reads = (await page.locator(panel).innerText()).replace(/\s+/g, " ");
+      if (!says.test(reads) || !/Power it takes now [\d,]+ hp/.test(reads)) failed.push(`a new station reads ${reads.slice(0, 400)}`);
+    }
     // Far out in the Gulf no trench is dug. Under the harbour at Memphis the dig moves along the line to the bank.
     const wet = async (at: string, picture: string) => {
       await stand(at);

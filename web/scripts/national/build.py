@@ -33,12 +33,14 @@ import facts
 import gasnet
 import model
 import network
+import stations
+import ties
 from names import FAMILY, key, spoken
 from network import MILE, albers
 
 UNIT = 10  # metres to one step of a stored position
 TOLERANCE = 60  # metres a drawn line may leave its source by
-ON_LINE = 3000  # metres a station may stand from the line it is put on
+AT_END = MILE / 2  # metres. A station this near an end of its link is put at that end, and two this near each other are at one place
 LAYERS = network.LAYERS
 
 
@@ -206,6 +208,66 @@ class Beside:
         return best
 
 
+def on_line(beside, at, lines, reach, alone=True):
+    """Which of its owners' lines a station is on: the nearest within reach, or, further off, the only one of them about."""
+    near = sorted(f for line in dict.fromkeys(lines) if (f := beside.nearest((line,), albers(*at))) and f[0] <= max(reach, stations.ALONE * alone))
+    return near[0] if near and (near[0][0] <= reach or len(near) == 1) else None
+
+
+def stood(n, standing):
+    """Finds where each station stands on its own company's line, and cuts the line there. By now the gas is shared out and every pipe has
+    its size, and a cut changes neither: it only lets the pressure be raised where it really is. Returns {station: (metres off, link, node)}
+    and, for each link that the cuts added, the one it was part of. A station that only its second record puts on a line takes its place."""
+    beside = Beside(n.operator, [points for *_, points in n.links])
+    spots, marks = {}, defaultdict(list)
+    for i, s in enumerate(standing):
+        found = on_line(beside, s["at"], s["lines"], s["reach"], s["from"] == stations.EPA)
+        if not found and "or" in s and (found := on_line(beside, s["or"]["at"], s["or"]["lines"], s["or"]["reach"])):
+            s |= {"at": s["or"]["at"], "line": s["or"]["line"]}
+        if not found:
+            continue
+        metres, link, along = found
+        xy = np.array([albers(*p[:2]) for p in n.links[link][3]])
+        gone = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))])
+        at = along * gone[-1]
+        spots[i] = metres, link, n.links[link][1 if along <= 0.5 else 2]
+        if min(at, gone[-1] - at) >= AT_END:
+            k = min(int(np.searchsorted(gone, at, "right")) - 1, len(gone) - 2)
+            marks[link].append((at, k, (at - gone[k]) / (gone[k + 1] - gone[k]), i))
+    nodes, parent, pieces = len(n.nodes), [], {}
+    for link, rows in marks.items():
+        cuts, whose, last = [], {}, -np.inf
+        for at, k, share, i in sorted(rows):
+            if at - last >= AT_END:
+                cuts.append((k, share, i))
+                last, first = at, i
+            whose[i] = first
+        were = len(n.links)
+        where = ties.cut(n.nodes, n.links, {link: cuts})
+        parent += [link] * (len(n.links) - were)
+        pieces[link] = link, *range(were, len(n.links))
+        spots |= {i: (spots[i][0], link, where[first]) for i, first in whose.items()}
+    # Each is on the piece that its place is an end of, one that was at the line's end before it was cut among them.
+    spots = {i: (metres, next(j for j in pieces.get(link, (link,)) if node in n.links[j][1:3]), node) for i, (metres, link, node) in spots.items()}
+    made = len(n.nodes) - nodes
+    n.state = np.concatenate([n.state, n.states.of([p[:2] for p in n.nodes[nodes:]])]) if made else n.state
+    n.group = np.concatenate([n.group, n.count + np.arange(made)])
+    n.group_state = np.concatenate([n.group_state, n.state[nodes:]])
+    n.count += made
+    n.put, n.months = np.concatenate([n.put, np.zeros(made)]), [np.concatenate([m, np.zeros(made)]) for m in n.months]
+    whole = n.miles
+    for name in ("miles", "inches", "strands", "known", "operator", "k", "q"):
+        v = getattr(n, name)
+        setattr(n, name, np.concatenate([v, v[parent]]) if parent else v)
+    long = np.array([network.length(points) for *_, points in n.links])
+    of = np.concatenate([np.arange(len(whole)), np.array(parent, int)])
+    share = np.divide(long, np.bincount(of, weights=long)[of], out=np.ones(len(of)), where=np.isin(of, parent))
+    n.miles, n.k = n.miles * share, n.k * share
+    ends = np.array([l[1:3] for l in n.links])
+    (n.a, n.b), (n.a_state, n.b_state) = n.group[ends].T, n.state[ends].T
+    return spots, parent
+
+
 def reduced(n, stations):
     """The gas network with every plain joint taken out: a run of links with nothing entering, leaving or pumping between
     them carries one flow. Returns the short network and where each link lies in it.
@@ -336,6 +398,11 @@ def main(twin, sources, out):
             company.append({"name": said, "key": key(name), "miles": {}})
         return names[said]
 
+    # A station goes on its own company's line, where one is near enough, and the line is cut there.
+    routes = {key(l.operator): l.geo for l in n.lines if l.system and key(l.operator) in stations.PERMITTED}
+    standing = stations.everything(sources, routes)
+    spots, parent = stood(n, standing)
+
     columns = defaultdict(list)
     nodes, starts, inner = [], [0], []
     kinds = {"Interstate": 1, "Intrastate": 2, "Gathering": 3}
@@ -373,25 +440,28 @@ def main(twin, sources, out):
         if older:
             c["barrels_year"] = older
 
-    # A station goes on its own company's line, where one is near.
-    beside = Beside(n.operator, [points for *_, points in n.links])
-    pumping, listed = {}, []
-    for s in n.stations:
+    pumping, listed, at = {}, [], {}
+    for i, s in enumerate(standing):
         x, y = albers(*s["at"])
-        found = beside.nearest((s["key"], s["owner"]), (x, y))
-        entry = {"name": s["name"].title(), "company": spoken(s["operator"], short=True), "x": round(x / UNIT), "y": round(y / UNIT)}
+        # One whose name says which line it is on goes by that line's name here.
+        ours = next((l.operator for l in n.lines if key(l.operator) == s["line"]), "") if s.get("line") else ""
+        entry = {"name": s["said"], "company": spoken(ours or s["who"], short=True), "x": round(x / UNIT), "y": round(y / UNIT)}
         if s["hp"]:
             entry["hp"] = round(s["hp"])
         if s["units"]:
             entry["units"] = s["units"]
-        if found and found[0] <= ON_LINE:
-            metres, i, along = found
-            entry["link"], entry["metres"] = i, round(metres)
-            g = int(n.group[n.links[i][1 if along <= 0.5 else 2]])
-            pumping[g] = pumping.get(g, 0) + (s["hp"] or 0)
+        if s["from"]:
+            entry["from"] = s["from"]
+        if i in spots:
+            metres, entry["link"], node = spots[i]
+            entry["metres"], at[i] = round(metres), int(n.group[node])
+            pumping[at[i]] = pumping.get(at[i], 0) + (s["hp"] or 0)
         listed.append(entry)
 
     places, runs, run, sign, before = reduced(n, pumping)
+    number = {g: k for k, g in enumerate(places)}
+    for i, g in at.items():
+        listed[i]["place"] = number[g]
     first = np.zeros(n.count, int)
     first[n.group[::-1]] = np.arange(len(n.nodes))[::-1]
     heights = [ground.height(*n.nodes[first[g]][:2]) for g in places]
@@ -431,7 +501,7 @@ def main(twin, sources, out):
     p.add("nodes", "i", np.array(nodes).ravel(), 2)
     # The box of the lower 48: everything but Alaska's lines.
     xy = np.array(nodes)[[a for a, s in zip(columns["a"], columns["state"]) if codes[s] != "AK"]] * UNIT
-    line_bytes = p.write(f"{out}/lines.bin.gz", {"links": len(columns["a"]), "nodes": len(nodes), "gas": gas_links, "unit": UNIT, "layers": LAYERS, "states": codes, "lower48": [int(v) for v in (*xy.min(0), *xy.max(0))]})
+    line_bytes = p.write(f"{out}/lines.bin.gz", {"links": len(columns["a"]), "nodes": len(nodes), "gas": gas_links, "cut": parent, "unit": UNIT, "layers": LAYERS, "states": codes, "lower48": [int(v) for v in (*xy.min(0), *xy.max(0))]})
 
     got = check.between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.group_state)
     truth, room, lost = check.reported(twin, n.states.names, n.account)

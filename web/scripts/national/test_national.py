@@ -25,6 +25,7 @@ import fit
 import model
 import names
 import network
+import stations
 import ties
 from network import Line, albers, components, length, lonlat
 
@@ -977,7 +978,7 @@ class Beside(unittest.TestCase):
         self.assertEqual(line, 0)
         self.assertAlmostEqual(along, 0.25)
         # Its nearest corner is 12 miles off, so by corners alone it was on no line.
-        self.assertGreater(min(math.dist(at, network.albers(*p)) for p in lines[0]), 6 * build.ON_LINE)
+        self.assertGreater(min(math.dist(at, network.albers(*p)) for p in lines[0]), 6 * stations.ON_LINE)
         self.assertEqual(beside.nearest(("B",), at)[1], 1)
         self.assertIsNone(beside.nearest(("NOBODY",), at))
 
