@@ -1,4 +1,5 @@
-"""Fits the national gas flows to what EIA reports crossing the state borders, and scores the fit on borders it never saw.
+"""Fits the national gas flows to what crossed the state borders by EIA's totals and by each company's own filings, and scores the fit on
+borders it never saw.
 
     python3 -B web/scripts/national/fit.py [FOLDER]
 
@@ -7,13 +8,13 @@ not only where it is easiest, and the reported flows say something about where t
 drive, found together with the flows: the flows still balance at every place, and spend the least against friction less what
 the drives give. The page's own solver is handed the drives and has to find the same flows (web/flow).
 
-flow.bin.gz gains `drive`, and its `flow` becomes the fitted one. In facts.json each border gains `hidden`, what the model
-says of it when its report, and a fifth of all the others, are kept from the fit.
+flow.bin.gz gains `drive`, and its `flow` becomes the fitted one. In facts.json each border, and each company's filing for one, gains
+`hidden`: what the model says of it when everything reported there, and at a fifth of all the other borders, is kept from the fit.
 """
 import json
 import os
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from multiprocessing import Pool
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # one core to a solve, and as many solves as cores
@@ -22,11 +23,13 @@ import gzip
 import struct
 
 import numpy as np
-from scipy.sparse import csr_matrix
+from scipy.sparse import csr_matrix, vstack
 
 import build
 import check
+import filings
 import model
+from names import key
 
 # What a miss costs against friction. Too little and the reports teach nothing; too much and the flows bend round one border
 # to please it, which spoils its neighbours. Hidden borders were missed by 39% with no fit, and with 3e3, 3e4, 1e5, 3e5, 1e6
@@ -34,6 +37,8 @@ import model
 # that had no part in the choice agree. They were run while Pony Express was still on the gas map: 2023 went from 43% with no
 # fit to 31%, and 2024 from 42% to 31%. A limit on how hard one report can pull was tried then too, and gained nothing.
 WEIGHT = 1e5
+# The same for what a company filed.
+OWN = 10 * WEIGHT
 SHUFFLES = (2, 3, 4, 5)
 FOLDS = 5
 WIDTH = {"I": "<u4", "i": "<i4", "H": "<u2", "h": "<i2", "B": "u1", "f": "<f4"}
@@ -75,8 +80,64 @@ def within(points, ring):
     return odd
 
 
-class Shipped:
-    """The gas network as the page has it, with the state of every line end and what crosses each border."""
+class Net:
+    """A gas network with the state of every line end, what crossed each border in the year, and what each company filed there.
+
+    places, a, b, k, put   the places, the runs from one to another, their resistance, and the gas put in at each place
+    moving, run, sign      the links that carry gas, the run each is part of, and -1 where it is drawn against its run
+    first, last            the place at each end of a link, among those that group_put and group_state are for
+    owner                  the company of each link"""
+
+    def known(self, truth, filed, because):
+        """Takes what was reported, in million cubic feet over the year from the first state of each pair to the second: `truth` for each
+        border, and `filed` and `because` as `filings.carried` gives them."""
+        self.truth, self.filed, self.because = truth, filed, because
+        self.pairs, self.own_pairs = sorted(truth), sorted(filed)
+        self.over = filings.over(self.first, self.last, self.first_state, self.last_state, self.group_state, self.moving)
+        self.crossing = self.rows([(None, *p) for p in self.pairs])
+        self.own = self.rows(self.own_pairs)
+
+    def rows(self, wanted):
+        """What a cubic metre a second in each run adds to each yearly flow wanted: (a company, or None for them all, state, state)."""
+        at = {w: i for i, w in enumerate(wanted)}
+        rows, cols, vals = [], [], []
+        for i, s, t in self.over:
+            for o in (None, self.owner[i]):
+                if (row := at.get((o, min(s, t), max(s, t)))) is not None:
+                    rows.append(row)
+                    cols.append(self.run[i])
+                    vals.append(self.sign[i] * (1 if s < t else -1) / model.M3S)
+        return csr_matrix((vals, (rows, cols)), shape=(len(wanted), len(self.k)))
+
+    def solve(self, hidden=(), start=None, reports=True):
+        """The flow in each run, and its drive, from all that was reported but at the hidden borders. Without reports only friction decides.
+        A filing that has to do with a hidden border is hidden with it."""
+        told = None
+        if reports:
+            hidden = set(hidden)
+            every, own = [i for i, p in enumerate(self.pairs) if p not in hidden], [i for i, p in enumerate(self.own_pairs) if not self.because[p] & hidden]
+            y = np.array([self.truth[self.pairs[i]] for i in every] + [self.filed[self.own_pairs[i]] for i in own])
+            told = vstack([self.crossing[every], self.own[own]], "csr"), y, np.repeat([WEIGHT, OWN], [len(every), len(own)])
+        q, _, info = model.flows(self.places, self.a, self.b, self.k, self.put, start, reports=told)
+        if not info["change"] < 1e-6:
+            raise ValueError(f"the flows hadn't settled after {info['rounds']} rounds")
+        return q, info["drive"]
+
+    def between(self, q):
+        i = self.moving
+        got = check.between(q[self.run[i]] * self.sign[i], self.first_state[i], self.last_state[i], self.first[i], self.last[i], self.group_put, self.group_state)
+        return {k: got.get(k, 0.0) for k in {*got, *self.pairs}}
+
+    def by_company(self, q):
+        return dict(zip(self.own_pairs, (self.own @ q).tolist()))
+
+    def home(self, own):
+        """The border whose turn it is to be hidden when a company's filing is scored. Gas that came under the sea has none of its own."""
+        return own[1:] if own[1:] in self.truth else min((p for p in self.because[own] if p in self.truth), default=None)
+
+
+class Shipped(Net):
+    """The gas network as the page has it."""
 
     def __init__(self, folder):
         self.folder = folder
@@ -103,9 +164,13 @@ class Shipped:
         self.group_state = np.array([c.most_common(1)[0][0] if c else "" for c in named])
         # Million cubic feet over the year, from the first state of each pair to the second.
         self.raw = {(b["from"], b["to"]): b["reported"] * 1000 for b in self.facts["borders"]}
-        self.truth = {(b["from"], b["to"]): (b["reported"] + b["unreported"]) * 1000 for b in self.facts["borders"]}
-        self.pairs = sorted(self.truth)
-        self.crossing = self.crossings()
+        named = [key(c["name"]) for c in self.facts["companies"]]
+        self.owner = [named[c] for c in l["company"][:gas]]
+        self.known(
+            {(b["from"], b["to"]): (b["reported"] + b["unreported"]) * 1000 for b in self.facts["borders"]},
+            {(f["who"], f["from"], f["to"]): f["filed"] * 1000 for f in self.facts["filed"]},
+            {(f["who"], f["from"], f["to"]): {tuple(p) for p in f["because"]} for f in self.facts["filed"]},
+        )
 
     def states(self, lines, l, first, last):
         """The state each line end lies in. The file gives every link its first end's, or its last end's if that has none."""
@@ -141,33 +206,6 @@ class Shipped:
         ties.append((out[was], nodes + self.b[self.run[was]]))
         return model.merged(nodes + self.places, ties)
 
-    def crossings(self):
-        """B: what a cubic metre a second in each run adds to each border's yearly flow. A place can span a border too."""
-        at = {p: i for i, p in enumerate(self.pairs)}
-        rows, cols, vals = [], [], []
-        for i in self.moving:
-            way = [self.group_state[self.first[i]], self.first_state[i], self.last_state[i], self.group_state[self.last[i]]]
-            for s, t in zip(way, way[1:]):
-                if s and t and s != t and (min(s, t), max(s, t)) in at:
-                    rows.append(at[min(s, t), max(s, t)])
-                    cols.append(self.run[i])
-                    vals.append(self.sign[i] * (1 if s < t else -1) / model.M3S)
-        return csr_matrix((vals, (rows, cols)), shape=(len(self.pairs), len(self.k)))
-
-    def solve(self, use=(), start=None):
-        """The flow in each run, and its drive, from the reports numbered in `use`."""
-        use = list(use)
-        reports = (self.crossing[use], np.array([self.truth[self.pairs[u]] for u in use]), WEIGHT) if use else None
-        q, _, info = model.flows(self.places, self.a, self.b, self.k, self.put, start, reports=reports)
-        if not info["change"] < 1e-6:
-            raise ValueError(f"the flows hadn't settled after {info['rounds']} rounds")
-        return q, info["drive"]
-
-    def between(self, q):
-        i = self.moving
-        got = check.between(q[self.run[i]] * self.sign[i], self.first_state[i], self.last_state[i], self.first[i], self.last[i], self.group_put, self.group_state)
-        return {k: got.get(k, 0.0) for k in {*got, *self.pairs}}
-
 
 def folds(count, seed):
     """Every number below `count` in one of the folds, each fold a random fifth."""
@@ -176,46 +214,75 @@ def folds(count, seed):
 
 
 def hide(net, start, hidden):
-    """What the model says of the hidden borders when it is fitted to all the others."""
-    q, _ = net.solve([i for i in range(len(net.pairs)) if i not in set(hidden)], start)
-    got = net.between(q)
-    return {i: got[net.pairs[i]] for i in hidden}
+    """What the model says of the hidden borders, and of what each company sent over them, when it is fitted to everything else."""
+    q, _ = net.solve(hidden, start)
+    got, own = net.between(q), net.by_company(q)
+    return {p: got[p] for p in hidden}, {o: v for o, v in own.items() if net.home(o) in hidden}
 
 
-def ready(folder, start):
+def ready(net, start):
     global NET, START
-    NET, START = Shipped(folder), start
+    NET, START = net, start
 
 
 def job(hidden):
     return hide(NET, START, hidden)
 
 
+def guessed(net, start, shuffles=SHUFFLES):
+    """What the model says of every border, and of every company's filing, while each was hidden: two lists, with an entry for each shuffle."""
+    jobs = [(n, [net.pairs[i] for i in f]) for n, s in enumerate(shuffles) for f in folds(len(net.pairs), s)]
+    said, own = [{} for _ in shuffles], [{} for _ in shuffles]
+    with Pool(min(8, os.cpu_count()), ready, (net, start)) as pool:
+        for (n, _), (borders, companies) in zip(jobs, pool.imap(job, [f for _, f in jobs])):
+            said[n].update(borders)
+            own[n].update(companies)
+    return said, own
+
+
+def missed(said, filed):
+    """The sum of the misses over the sum of what was filed, for the filings that `said` speaks of."""
+    return sum(abs(v - filed[o]) for o, v in said.items()) / sum(abs(filed[o]) for o in said)
+
+
 def main(folder):
     net = Shipped(folder)
-    alone, _ = net.solve()
-    fitted, drive = net.solve(range(len(net.pairs)), alone)
-    jobs = [(s, f) for s in SHUFFLES for f in folds(len(net.pairs), s)]
-    with Pool(min(8, os.cpu_count()), ready, (folder, alone)) as pool:
-        answers = pool.map(job, [f for _, f in jobs], chunksize=1)
-    said = {s: {} for s in SHUFFLES}
-    for (s, _), got in zip(jobs, answers):
-        said[s].update({net.pairs[i]: v for i, v in got.items()})
+    alone, _ = net.solve(reports=False)
+    fitted, drive = net.solve((), alone)
+    said, own = guessed(net, alone)
+
+    def mean(score, over=said):
+        return round(float(np.mean([score(s) for s in over])), 4)
+
     before, after = net.between(alone), net.between(fitted)
     checks = net.facts["checks"]
-    checks["error"] = round(float(np.mean([check.error(said[s], net.truth) for s in SHUFFLES])), 4)
+    checks["error"] = mean(lambda s: check.error(s, net.truth))
     # The same against the reports as they stand, without the gas that they leave out.
-    checks["raw_error"] = round(float(np.mean([check.error(said[s], net.raw) for s in SHUFFLES])), 4)
+    checks["raw_error"] = mean(lambda s: check.error(s, net.raw))
     # And with those borders left out. What the reports lack is worked out from the accounts that the solver starts from, so it could flatter the first.
-    sound = [p for p in net.truth if net.truth[p] == net.raw[p]]
-    checks["sound_error"] = round(float(np.mean([check.error({p: said[s].get(p, 0) for p in sound}, {p: net.truth[p] for p in sound}) for s in SHUFFLES])), 4)
+    sound = {p: v for p, v in net.truth.items() if v == net.raw[p]}
+    checks["sound_error"] = mean(lambda s: check.error({p: s.get(p, 0) for p in sound}, sound))
     checks["physics_error"] = round(check.error(before, net.truth), 4)
     checks["fitted_error"] = round(check.error(after, net.truth), 4)
+    checks["filed"] |= {
+        "error": mean(lambda s: missed(s, net.filed), own),
+        "physics_error": round(missed(net.by_company(alone), net.filed), 4),
+        "fitted_error": round(missed(net.by_company(fitted), net.filed), 4),
+    }
     for b in net.facts["borders"]:
         pair = b["from"], b["to"]
         b["solved"] = round(after[pair] / 1000, 1)
-        b["hidden"] = round(float(np.mean([said[s][pair] for s in SHUFFLES])) / 1000, 1)
-    print(json.dumps({"by shuffle": [round(check.error(said[s], net.truth), 4) for s in SHUFFLES], **{k: checks[k] for k in ("error", "raw_error", "sound_error", "physics_error", "fitted_error", "least_error")}}))
+        b["hidden"] = round(float(np.mean([s[pair] for s in said])) / 1000, 1)
+    links, solved = defaultdict(set), net.by_company(fitted)
+    for i, s, t in net.over:
+        links[net.owner[i], min(s, t), max(s, t)].add(i)
+    for f in net.facts["filed"]:
+        o = f["who"], f["from"], f["to"]
+        f["solved"] = round(solved[o] / 1000, 3)
+        if net.home(o):
+            f["hidden"] = round(float(np.mean([s[o] for s in own])) / 1000, 3)
+        f["links"] = sorted(links[o])
+    print(json.dumps({"by shuffle": [round(check.error(s, net.truth), 4) for s in said], **{k: checks[k] for k in ("error", "raw_error", "sound_error", "physics_error", "fitted_error", "least_error", "filed")}}))
     net.arrays["flow"], net.arrays["drive"], net.stored["drive"] = fitted, drive, ("f", 0)
     print(pack(f"{folder}/flow.bin.gz", net.head, net.arrays, net.stored), "bytes of flow.bin.gz")
     with open(f"{folder}/facts.json", "w") as f:

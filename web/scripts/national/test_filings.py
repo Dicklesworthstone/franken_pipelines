@@ -1,0 +1,185 @@
+"""Tests of what each company filed at the state lines, and of the fit that uses it. Run: python3 -B -m unittest test_filings"""
+import json
+import os
+import unittest
+from collections import Counter
+
+import numpy as np
+
+import check
+import filings
+import fit
+import model
+
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../data/national")
+
+
+def sent(number, s, t, to, mcf, by="pipeline", kind="subnational"):
+    return {"operator_id_eia": number, "operating_state": s, "recipient_location": t, "recipient_name": to, "volume_mcf": str(mcf), "mode_of_transportation": by, "recipient_location_type": kind}
+
+
+def got(s, t, of, mcf):
+    return {"operating_state": t, "supplier_location": s, "supplier_name": of, "volume_mcf": str(mcf)}
+
+
+class Filings(unittest.TestCase):
+    def test_a_sender_is_called_what_those_who_took_its_gas_call_it(self):
+        out = filings.transfers(
+            [sent("1OH", "OH", "IN", "rockies express pipeline limited liability company", 2_000_000), sent("1OH", "OH", "MI", "consumers energy company", 500_000)],
+            [got("OH", "IN", "rockies express pipeline limited liability company", 2_000_000.0), got("OH", "MI", "somebody else", 499_999)],
+        )
+        # The other state's filing has the volume as a number written another way.
+        self.assertEqual(out, [("", "ROCKIES EXPRESS", "OH", "IN", 2000.0), ("", "CONSUMERS ENERGY", "OH", "MI", 500.0)])
+        out = filings.transfers(
+            [sent("1OH", "OH", "IN", "rockies express pipeline limited liability company", 2_000_000.0), sent("1OH", "OH", "MI", "consumers energy company", 500_000.0)],
+            [got("OH", "IN", "rockies express pipeline limited liability company", 2_000_000.0)],
+        )
+        self.assertEqual([row[0] for row in out], ["ROCKIES EXPRESS"] * 2)
+
+    def test_only_gas_piped_between_the_lower_48_counts(self):
+        rows = [sent("1", "OH", "IN", "a", 9e6), sent("1", "OH", "IN", "a", 9e6, by="truck"), sent("1", "MT", "CN", "a", 9e6, kind="national_or_other"), sent("1", "LA", "FX", "a", 9e6), sent("1", "AK", "WA", "a", 9e6), sent("1", "OH", "IN", "a", "")]
+        self.assertEqual(filings.transfers(rows, []), [("", "A", "OH", "IN", 9000.0)][:1])
+
+    def test_names_as_the_form_has_them_find_the_company_on_the_map(self):
+        for filed, on_map in (
+            ("transcontinental gas pipeline company limited liability company", "TRANSCONTINENTAL"),
+            ("texas gas transmission limited liability com", "TEXAS"),
+            ("gulfstream natural gas system limited liabil", "GULFSTREAM MANAGEMENT SERVICES"),
+            ("bhe gt&s limited liability company", "EASTERN STORAGE"),
+            ("transcanada gas transmission nw", "GAS TRANSMISSION NORTHWEST"),
+            ("rover pipeline company", "ROVER"),
+        ):
+            with self.subTest(filed):
+                self.assertEqual(filings.who(filed), on_map)
+
+
+class Carried(unittest.TestCase):
+    def test_gas_filed_far_off_went_through_every_state_between(self):
+        lines = {("T", "IN", "OH"), ("T", "IN", "KY"), ("T", "KY", "TN")}
+        gas, because, left = filings.carried([("T", "T", "TN", "KY", 900.0), ("T", "T", "OH", "TN", 600.0)], lines)
+        # South from Ohio, against what goes north out of Tennessee.
+        self.assertEqual(gas, {("T", "IN", "OH"): -600.0, ("T", "IN", "KY"): 600.0, ("T", "KY", "TN"): -300.0})
+        self.assertEqual(because["T", "KY", "TN"], {("KY", "TN"), ("OH", "TN")})
+        self.assertEqual(left, [])
+
+    def test_gas_that_is_filed_out_and_back_only_crosses_where_it_goes(self):
+        """Rover files all its gas from West Virginia to Pennsylvania and from there to Ohio, but its lines run from both into Ohio."""
+        gas, *_ = filings.carried([("R", "R", "WV", "PA", 987.0), ("R", "R", "PA", "OH", 987.0)], {("R", "PA", "WV"), ("R", "OH", "WV")})
+        self.assertEqual(gas, {("R", "PA", "WV"): 0.0, ("R", "OH", "WV"): -987.0})
+
+    def test_a_line_goes_under_the_sea_only_where_none_goes_by_land(self):
+        filed = [("G", "G", "AL", "FL", 5.0)]
+        self.assertEqual(filings.carried(filed, {("G", "AL", ""), ("G", "", "FL")})[0], {("G", "", "AL"): -5.0, ("G", "", "FL"): 5.0})
+        self.assertEqual(filings.carried(filed, {("G", "AL", ""), ("G", "", "FL"), ("G", "AL", "GA"), ("G", "FL", "GA")})[0], {("G", "AL", "GA"): 5.0, ("G", "FL", "GA"): -5.0})
+
+    def test_the_receivers_line_carries_it_where_the_sender_has_none_and_the_rest_is_left(self):
+        gas, _, left = filings.carried([("A", "B", "OH", "MI", 7.0), ("C", "D", "OH", "MI", 3.0)], {("B", "MI", "OH")})
+        self.assertEqual((gas, left), ({("B", "MI", "OH"): -7.0}, [("C", "OH", "MI", 3.0)]))
+
+    def test_a_place_that_spans_a_border_is_crossed_too(self):
+        # One link inside Ohio, ending at a place in Indiana. The next starts there, drawn from the Ohio side.
+        first, last = np.array([0, 1]), np.array([1, 2])
+        got = filings.over(first, last, ["OH", "OH"], ["OH", "IN"], ["OH", "IN", "IN"], [0, 1])
+        self.assertEqual(got, [(0, "OH", "IN"), (1, "IN", "OH"), (1, "OH", "IN")])
+
+
+class Small(fit.Net):
+    """Two companies' lines from A to B side by side, and one of them on from B to C. 10 goes in at A; B uses 4 and C uses 6."""
+
+    def __init__(self, truth, filed, because=None):
+        self.places, self.a, self.b = 3, np.array([0, 0, 1]), np.array([1, 1, 2])
+        self.k, self.put = np.array([1.0, 1.0, 1.0]), np.array([10.0, -4.0, -6.0])
+        self.moving, self.run, self.sign = np.arange(3), np.arange(3), np.ones(3, int)
+        self.first, self.last, self.owner = self.a, self.b, ["X", "Y", "X"]
+        self.group_put, self.group_state = self.put, np.array(["AA", "BB", "CC"])
+        self.first_state, self.last_state = self.group_state[self.a], self.group_state[self.b]
+        year = lambda v: v / model.M3S
+        self.known({p: year(v) for p, v in truth.items()}, {o: year(v) for o, v in filed.items()}, because or {o: {o[1:]} for o in filed})
+
+
+class Fit(unittest.TestCase):
+    truth, filed = {("AA", "BB"): 10.0, ("BB", "CC"): 6.0}, {("X", "AA", "BB"): 8.0, ("Y", "AA", "BB"): 2.0, ("X", "BB", "CC"): 6.0}
+
+    def test_each_company_carries_what_it_filed(self):
+        net = Small(self.truth, self.filed)
+        alone, _ = net.solve(reports=False)
+        np.testing.assert_allclose(alone, [5, 5, 6], atol=1e-4)
+        q, drive = net.solve((), alone)
+        np.testing.assert_allclose(q, [8, 2, 6], atol=0.01)
+        self.assertGreater(drive[0], 0)
+        self.assertLess(drive[1], 0)
+        self.assertLess(fit.missed(net.by_company(q), net.filed), 0.001)
+        self.assertAlmostEqual(fit.missed(net.by_company(alone), net.filed), 6 / 16, 4)
+
+    def test_a_hidden_border_hides_the_totals_and_the_filings_that_have_to_do_with_it(self):
+        net = Small(self.truth, self.filed)
+        got, own = fit.hide(net, None, [("AA", "BB")])
+        # Nothing left says that X carries more than Y, so friction alone shares the gas out.
+        self.assertAlmostEqual(own["X", "AA", "BB"] * model.M3S, 5, 3)
+        self.assertEqual(set(got), {("AA", "BB")})
+        self.assertEqual(set(own), {("X", "AA", "BB"), ("Y", "AA", "BB")})
+        # A figure at one border that was worked out from the filing for another goes with that one too.
+        net = Small(self.truth, self.filed, {o: {o[1:], ("BB", "CC")} for o in self.filed})
+        q, _ = net.solve([("BB", "CC")])
+        np.testing.assert_allclose(q[:2], [5, 5], atol=1e-3)
+
+    def test_the_misses_are_added_up_over_what_was_filed(self):
+        self.assertAlmostEqual(fit.missed({"a": 5.0, "b": -1.0}, {"a": 4.0, "b": -4.0, "c": 100.0}), 4 / 8)
+
+
+class Shipped(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with open(f"{DATA}/facts.json") as f:
+            cls.facts = json.load(f)
+        cls.filed = {(f["who"], f["from"], f["to"]): f for f in cls.facts["filed"]}
+        cls.checks = cls.facts["checks"]["filed"]
+
+    def test_nearly_all_the_gas_filed_is_on_a_line_of_the_company_that_filed_it(self):
+        self.assertGreater(self.checks["carried"], 0.95)
+        self.assertGreater(len(self.filed), 250)
+        self.assertTrue(all(f["links"] for f in self.filed.values()))
+
+    def test_the_flows_on_the_page_are_the_ones_filed(self):
+        net = fit.Shipped(DATA)
+        said = net.by_company(net.arrays["flow"].astype(float))
+        self.assertAlmostEqual(fit.missed(said, net.filed), self.checks["fitted_error"], 4)
+        self.assertLess(self.checks["fitted_error"], 0.10)
+        for f in self.facts["filed"]:
+            self.assertAlmostEqual(said[f["who"], f["from"], f["to"]] / 1000, f["solved"], 2)
+
+    def test_the_filings_help_with_borders_that_were_hidden(self):
+        self.assertLess(self.checks["error"], self.checks["physics_error"])
+        said = {o: f["hidden"] for o, f in self.filed.items() if "hidden" in f}
+        self.assertGreater(len(said), 0.95 * len(self.filed))
+
+    def test_lines_run_the_way_their_owners_filed(self):
+        day = lambda who, s, t: (self.filed[who, s, t]["filed"] / 0.365, self.filed[who, s, t]["solved"] / 0.365)
+        # Million cubic feet a day in 2025, from the first state to the second.
+        for who, s, t, filed in (("TUSCARORA", "CA", "OR", -135), ("ROCKIES EXPRESS", "IN", "OH", -1928), ("TEXAS EASTERN", "OH", "WV", -2612), ("GAS TRANSMISSION NORTHWEST", "CA", "OR", -1454), ("MIDCONTINENT EXPRESS", "AL", "MS", -491)):
+            with self.subTest(who):
+                said, solved = day(who, s, t)
+                self.assertAlmostEqual(said, filed, delta=1)
+                self.assertAlmostEqual(solved, filed, delta=0.1 * abs(filed) + 40)
+
+    def test_the_filings_add_up_to_the_totals_that_eia_publishes(self):
+        """Where every filing for a border is on a line of its own there, with none only passing through."""
+        own, through = Counter(), set()
+        for (who, s, t), f in self.filed.items():
+            own[s, t] += f["filed"]
+            if len(f["because"]) > 1 or [s, t] not in f["because"]:
+                through.add((s, t))
+        same = [abs(own[b["from"], b["to"]] - b["reported"]) <= 0.01 * abs(b["reported"]) + 5 for b in self.facts["borders"] if (b["from"], b["to"]) in own and (b["from"], b["to"]) not in through]
+        self.assertGreater(len(same), 60)
+        self.assertGreater(sum(same) / len(same), 0.6)
+
+    def test_nothing_else_reads_the_filings(self):
+        """They never size a pipe or place gas: the modules that do can't even see them."""
+        home = os.path.dirname(os.path.abspath(__file__))
+        for name in ("gasnet", "model", "facts", "ties", "check"):
+            with open(f"{home}/{name}.py") as f:
+                self.assertNotIn("filings", f.read(), name)
+
+
+if __name__ == "__main__":
+    unittest.main()

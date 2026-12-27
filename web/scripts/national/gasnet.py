@@ -21,9 +21,11 @@ def joined(twin):
     nodes, links, report = network.join(lines)
     drawn = len(links)
     crossed = ties.crossings(nodes, links)
-    met = ties.meetings(nodes, links, lines, network.meetings())
+    owner = [key(l.operator) for l in lines]
+    met = ties.meetings(nodes, links, lines, network.meetings() + ties.ends(nodes, links, [owner[l[0]] for l in links]))
+    ended = ties.endings(nodes, links, [owner[l[0]] for l in links])
     states = facts.States(twin)
-    return lines, nodes, links, report, drawn, crossed, met, states, states.of([n[:2] for n in nodes])
+    return lines, nodes, links, report, drawn, crossed, met, ended, states, states.of([n[:2] for n in nodes])
 
 
 def there(lines, links, year):
@@ -32,12 +34,12 @@ def there(lines, links, year):
 
 
 def build(twin, sources):
-    lines, nodes, links, report, drawn, crossed, met, states, state = joined(twin)
+    lines, nodes, links, report, drawn, crossed, met, ended, states, state = joined(twin)
     # A line that wasn't there yet ties nothing together, and the cuts it made in others are undone.
     then = there(lines, links, facts.YEAR)
     at = {n for l, was in zip(links, then) if was for n in l[1:3]}
-    crossed, met = ([t for t in found if t[0] in at and t[1] in at] for found in (crossed, met))
-    pieces = ties.uncut(nodes, links, then, {n for t in (*crossed, *met) for n in t})
+    crossed, met, ended = ([t for t in found if t[0] in at and t[1] in at] for found in (crossed, met, ended))
+    pieces = ties.uncut(nodes, links, then, {n for t in (*crossed, *met, *ended) for n in t})
     longest = [max(p, key=lambda i: network.length(links[i][3])) for p in pieces]
     sizes = [v[longest] for v in facts.listed("gas", links)]
     links = [ties.healed([links[i] for i in p], lines) for p in pieces]
@@ -46,7 +48,7 @@ def build(twin, sources):
     number = {n: k for k, n in enumerate(used)}
     nodes, state = [nodes[n] for n in used], state[used]
     links = [(line, number[m], number[n], points) for line, m, n, points in links]
-    crossed, met = ([(number[m], number[n]) for m, n in found] for found in (crossed, met))
+    crossed, met, ended = ([(number[m], number[n]) for m, n in found] for found in (crossed, met, ended))
     operator = np.array([key(lines[l[0]].operator) for l in links])
     code = {n: c for c, n in states.names.items()}
     listed = {(o, code[s], code[t]): c for (o, s, t), c in facts.capacities(twin).items() if s in code and t in code and c > 0}
@@ -55,8 +57,8 @@ def build(twin, sources):
         pair = (o, min(s, t), max(s, t))
         room[pair] = max(room.get(pair, 0), c)
     gaps = ties.gaps(nodes, links, operator, state, list(room))
-    far = ties.reach(nodes, links, [*crossed, *met, *gaps])
-    group = model.merged(len(nodes), [*crossed, *met, *gaps, *far])
+    far = ties.reach(nodes, links, [*crossed, *met, *ended, *gaps])
+    group = model.merged(len(nodes), [*crossed, *met, *ended, *gaps, *far])
     count = int(group.max()) + 1
     a, b = group[[l[1] for l in links]], group[[l[2] for l in links]]
     miles = np.array([network.length(points) for *_, points in links])
@@ -138,4 +140,4 @@ def build(twin, sources):
     inches[one], strands[one], factor[one] = model.fitted(alone[one], inches[one], strands[one], factor[one], miles[one], owner[one], stocked)
     k = model.resistance(miles, inches, strands) / factor**2
     q[moving], potential, solved = model.flows(count, a[moving], b[moving], k[moving], put, last)
-    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, met=met, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, months=months, year=year, stores=stores, stations=stations, made=made, known=np.where(sized, by, owner != ""), inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())
+    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, met=met, ended=ended, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, months=months, year=year, stores=stores, stations=stations, made=made, known=np.where(sized, by, owner != ""), inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())

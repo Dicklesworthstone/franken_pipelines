@@ -30,6 +30,7 @@ from scipy.sparse.csgraph import connected_components
 
 import check
 import facts
+import filings
 import gasnet
 import model
 import network
@@ -505,6 +506,8 @@ def main(twin, sources, out):
 
     got = check.between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.group_state)
     truth, room, lost = check.reported(twin, n.states.names, n.account)
+    everything = filings.read(sources, facts.YEAR)
+    filed, because, unplaced = filings.carried(everything, filings.passed(n))
     balance = {str(s): n.put[n.group_state == s].sum() / model.M3S for s in np.unique(n.group_state) if s}
     totals["year"] = facts.YEAR
     body = {
@@ -516,6 +519,8 @@ def main(twin, sources, out):
         "states": {c: n.states.names[c] for c in n.states.codes},
         # From the first state to the second, in billion cubic feet over the year. `unreported` is what EIA's report leaves out by its own accounts.
         "borders": [{"from": s, "to": t, "reported": round((truth.get((s, t), 0) - lost.get((s, t), 0)) / 1000, 1), "unreported": round(lost.get((s, t), 0) / 1000, 1), "solved": round(got.get((s, t), 0) / 1000, 1), "capacity": round(room.get((s, t), 0))} for s, t in sorted({*truth, *got}) if abs(truth.get((s, t), 0)) + abs(got.get((s, t), 0)) > 500],
+        # What each company filed that its line carried over a border, the same way, and the borders whose filings that comes from.
+        "filed": [{"who": str(o), "from": s, "to": t, "filed": round(v / 1000, 3), "because": sorted(because[o, s, t])} for (o, s, t), v in sorted(filed.items())],
         "accounts": {s: {k: round(v / 1000, 1) for k, v in a.items()} for s, a in n.account.items()},
         # The part of its state's gas that each of EIA's districts made, in the last year EIA gives it for.
         "districts": {s: {"year": y, "made": {d: round(v, 4) for d, v in parts.items()}} for s, (parts, y) in n.made.items() if parts},
@@ -531,6 +536,8 @@ def main(twin, sources, out):
             "error": round(check.error(got, truth), 4),
             # EIA's state accounts and its border flows don't agree with each other, so no flow could score nothing.
             "least_error": round(check.least(got, truth), 4),
+            # The part of all the gas filed at the state lines that some line on the map could have carried there.
+            "filed": {"carried": round(1 - sum(f[-1] for f in unplaced) / sum(f[-1] for f in everything), 4)},
             "simple_rule_error": round(check.error(check.shared(balance, room), truth), 4),
             "imbalance": n.solved["imbalance"],
             # For the year and for each month: gas in less gas out as EIA reports them, as a share of all that is used. The use
@@ -541,7 +548,7 @@ def main(twin, sources, out):
             "joined_by_chance": n.report["by_chance"],
             # For each product: [metres, joins found out to there past the last band, the same by chance].
             "bands": bands,
-            "supposed": {"crossings": len(n.crossed), "meetings": len(n.met), "gaps": len(n.gaps), "reaches": len(n.far)},
+            "supposed": {"crossings": len(n.crossed), "meetings": len(n.met), "endings": len(n.ended), "gaps": len(n.gaps), "reaches": len(n.far)},
             "stations_on_lines": sum(1 for s in listed if "link" in s),
             "places_without_height": sum(low),
         },

@@ -1,13 +1,15 @@
 """Where the flow model lets gas pass between lines that the map does not join. Every one of these is an assumption.
 
 The map draws no interconnections. Real ones stand mostly where one company's line crosses or meets another's, so the
-model takes five kinds, and the page draws none of them as pipe:
+model takes six kinds, and the page draws none of them as pipe:
 
   gap        two ends of one company's line stop within OWN of each other: the drawing breaks off and starts again.
              Measured on the gas map: 1,049 such gaps, against 211 when each piece is moved 30 to 60 miles at random
   border     EIA's capacity table has a pipeline crossing a state line where the map breaks it, up to LOST apart
   crossing   two lines cross with no join there
-  meeting    a line that EIA never drew is known to meet another company's, which EIA drew some way off
+  ending     a line stops within HAND of another line it isn't joined to. 1,201 ends stop that near another company's line and 1,173 near
+             one of their own, against 626 and 230 when each is moved 30 to 60 miles at random
+  meeting    a line that EIA never drew, or stops short, is known to meet another company's, which EIA drew some way off
   reach      a piece of network still cut off from the rest is tied to the nearest line of another piece, up to FAR away
 
 `network.py` never uses these. What is drawn and measured as connected stays apart from what the model supposes.
@@ -18,10 +20,17 @@ from collections import defaultdict
 import numpy as np
 from scipy.spatial import cKDTree
 
+from names import key
 from network import CELL, MILE, Union, albers, between, nearest
 
 FAR = 25 * MILE
 OWN = 2 * MILE
+HAND = 250  # metres
+# Where a line that EIA's drawing stops short is known to end: (its end on the map, whose it is, whose line it joins, how far off that is).
+ENDS = [
+    # Transco's Station 85 near Butler, Alabama, by Kinder Morgan's own overview of the line.
+    ((-88.292, 32.107), "MIDCONTINENT EXPRESS", "TRANSCONTINENTAL", 6 * MILE),
+]
 LOST = 60 * MILE
 
 
@@ -93,14 +102,60 @@ def crossings(nodes, links):
     return [(where[tag, 0], where[tag, 1]) for tag in found]
 
 
+def endings(nodes, links, owner):
+    """Ties each line that stops just short of another line to the nearest point of it. Returns [(node, node)]."""
+    on = defaultdict(list)
+    for i, (_, a, b, _) in enumerate(links):
+        on[a].append(i)
+        on[b].append(i)
+    # The links a line's end belongs with already: its own, and those that one joins at its other end.
+    kin = {n: {j for m in links[i][1:3] for j in on[m]} for n, (i, *more) in on.items() if not more and owner[i]}
+    ends = list(kin)
+    segments = [(i, k, albers(*p), albers(*q)) for i, (*_, points) in enumerate(links) if owner[i] for k, (p, q) in enumerate(zip(points, points[1:]))]
+    if not ends or not segments:
+        return []
+    # A point at least every HAND along every line finds the segments that could be near enough.
+    spots, of = [], []
+    for s, (_, _, p, q) in enumerate(segments):
+        for t in range(steps := int(math.dist(p, q) / HAND) + 1):
+            spots.append((p[0] + (q[0] - p[0]) * (t + 0.5) / steps, p[1] + (q[1] - p[1]) * (t + 0.5) / steps))
+            of.append(s)
+    where = [albers(*nodes[n][:2]) for n in ends]
+    at, tied = defaultdict(list), []
+    for n, p, close in zip(ends, where, cKDTree(np.array(spots)).query_ball_point(np.array(where), 1.5 * HAND)):
+        found = [(*nearest(p, *segments[s][2:]), *segments[s][:2]) for s in sorted({of[c] for c in close}) if segments[s][0] not in kin[n]]
+        if found and (best := min(found))[0] <= HAND:
+            at[best[2]].append((best[3], best[1], n))
+            tied.append(n)
+    node = cut(nodes, links, at)
+    return [(n, node[n]) for n in tied if node[n] != n]
+
+
+def ends(nodes, links, owner, known=ENDS):
+    """The ends of lines that EIA stops short, as `meetings` takes them: [(the end, the company whose line it joins, how far off that may be)]."""
+    degree, whose = defaultdict(int), {}
+    for (_, a, b, _), name in zip(links, owner):
+        for n in (a, b):
+            degree[n] += 1
+            whose[n] = name
+    out = []
+    for place, company, other, off in known:
+        p = albers(*place)
+        far, n = min((math.dist(p, albers(*nodes[n][:2])), n) for n, d in degree.items() if d == 1 and whose[n] == company)
+        if far > MILE:
+            raise ValueError(f"no line of {company} ends at {place}")
+        out.append((nodes[n][:2], other, off))
+    return out
+
+
 def meetings(nodes, links, lines, places):
-    """Ties lines that EIA never drew to those they are known to meet, as `network.meetings` lists them. Where a company has several lines
-    in reach they meet at a station, so each is tied. Returns [(node, node)]."""
+    """Ties lines to those they are known to meet: lines that EIA never drew, as `network.meetings` lists them, and lines that it stops
+    short, as `ends` does. Where a company has several lines in reach they meet at a station, so each is tied. Returns [(node, node)]."""
     at, here = defaultdict(list), {n[:2]: k for k, n in enumerate(nodes)}
     for n, (place, company, within) in enumerate(places):
         p = albers(*place)
         for i, (line, _, _, points) in enumerate(links):
-            if lines[line].operator == company:
+            if company in (lines[line].operator, key(lines[line].operator)):
                 xy = [albers(*q) for q in points]
                 far, share, k = min((*nearest(p, a, b), k) for k, (a, b) in enumerate(zip(xy, xy[1:])))
                 if far <= within:
@@ -173,11 +228,14 @@ def gaps(nodes, links, owner, state, crossed):
                 k = int(np.argmin(d))
                 if d[k] <= LOST:
                     far.append((float(d[k]), left[k], right[int(j[k])]))
+        tied = set()
         for kind, found in (("gap", near), ("border", sorted(far))):
             for d, i, j in found:
-                if find(ends[i]) != find(ends[j]):
+                # A line that breaks off and starts again has a gap even if its two halves meet somewhere else, a thousand miles on.
+                if find(ends[i]) != find(ends[j]) or (kind == "gap" and not {i, j} & tied):
                     union[find(ends[i])] = find(ends[j])
                     made.append((ends[i], ends[j], d, kind))
+                    tied |= {i, j}
     return made
 
 
