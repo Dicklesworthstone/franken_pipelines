@@ -43,14 +43,16 @@ export class FlowNet {
   /** Opens the network with this much gas put in at each place, everything open and running. */
   load(put: ArrayLike<number>) {
     const file = this.file, { places, runs, arrays, head } = file;
-    const n = 4 + runs * 8 + places * 3;
+    const n = 4 + runs * 8 + places * 4;
     const at = this.x.fl_room(n);
     const room = new Float64Array(this.x.memory.buffer, at, n);
     room.set([head.zrt, head.rho, MU, head.rough]);
     // A network fitted to no reports has no drives.
     const drive = arrays.drive ?? new Float32Array(runs);
     [file.a, file.b, arrays.k!, arrays.volume!, arrays.bore!, arrays.pipes!, arrays.flow!, drive].forEach((v, i) => room.set(v, 4 + i * runs));
-    [arrays.height!, put, arrays.pumping!].forEach((v, i) => room.set(v, 4 + runs * 8 + i * places));
+    // The most that each place may hold, lb/in²: what the solver supposes where a file gives none.
+    const top = arrays.top ?? new Float32Array(places).fill(1000);
+    [arrays.height!, put, arrays.pumping!, top].forEach((v, i) => room.set(v, 4 + runs * 8 + i * places));
     this.told(this.x.fl_open(places, runs));
   }
   /** Passes a result on, or throws the solver's own reason for refusing. */
