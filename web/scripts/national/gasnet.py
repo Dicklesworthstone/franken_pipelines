@@ -17,7 +17,7 @@ ROUNDS = 3  # sizes depend on flows and flows on sizes; after three rounds the s
 @cache
 def joined(twin):
     """The gas lines joined and cut at their crossings. The same for every year."""
-    lines = network.load(f"{twin}/Geography.sqlite")["gas"]
+    lines = network.drawing(f"{twin}/Geography.sqlite")["gas"]
     nodes, links, report = network.join(lines)
     drawn = len(links)
     crossed = ties.crossings(nodes, links)
@@ -25,8 +25,15 @@ def joined(twin):
     return lines, nodes, links, report, drawn, crossed, states, states.of([n[:2] for n in nodes])
 
 
+def there(lines, links, year):
+    """Which links were there all through a year. EIA doesn't say when a line of its own was built."""
+    return np.array([lines[l[0]].since <= year for l in links])
+
+
 def build(twin, sources):
     lines, nodes, links, report, drawn, crossed, states, state = joined(twin)
+    sizes, then = facts.listed("gas", links), there(lines, links, facts.YEAR)
+    links = [l for l, was in zip(links, then) if was]
     operator = np.array([key(lines[l[0]].operator) for l in links])
     code = {n: c for c, n in states.names.items()}
     listed = {(o, code[s], code[t]): c for (o, s, t), c in facts.capacities(twin).items() if s in code and t in code and c > 0}
@@ -58,7 +65,7 @@ def build(twin, sources):
     ends = np.flatnonzero((degree == 1) & (group_state != ""))
     made = {s: year.districts(s) for s in facts.DISTRICTS}
     # Where a public list gives a line's size, that is its size. The rest are worked out below from what each operator reports.
-    real, side, over, by = facts.listed("gas", links)
+    real, side, over, by = (v[then] for v in sizes)
     sized, guess = real > 0, real == 0
     wide, most = model.outlets(count, a, b, group_state, ends, real, side, over)
     rich = model.richness(group_state, {n: districts.of(group_state[n], nodes[first[n]][:2]) for n in ends}, ends, {s: parts for s, (parts, _) in made.items()}, wide)

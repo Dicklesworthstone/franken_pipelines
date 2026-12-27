@@ -25,6 +25,11 @@ from names import key
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STRETCH = 10  # samples of 200 m: a line's size is read for each two kilometres of it
+# Lines that EIA drew kilometres off, so that only the name tells which listed line they are: {(product, operator or label): what `finer.SYSTEMS` calls it}.
+CALLED = {
+    ("gas", "Gulf Coast Express"): "Gulf Coast Express", ("crude", "Gray Oak Pipeline"): "Gray Oak", ("crude", "EPIC Crude Pipeline"): "EPIC Crude",
+    ("hgl", "Sand Hills"): "Sand Hills", ("hgl", "Shin Oak Pipeline"): "Shin Oak", ("hgl", "Texas Express NGL Pipeline"): "Texas Express", ("hgl", "Southern Hills"): "Southern Hills",
+}
 NOMINAL = {2.38: 2, 2.88: 2.5, 3.5: 3, 4.5: 4, 5.56: 5, 6.63: 6, 8.63: 8, 10.75: 10, 12.75: 12}
 
 
@@ -62,9 +67,12 @@ def together(found, count):
     whole = np.average(wide[seen] ** -2.0, weights=long[seen]) ** -0.5
     # The size to name is the widest that the line has along a good part of it, unless the whole carries far less than such a pipe.
     share = (pipes[seen] > 0).T @ long[seen] / long[seen].sum()
-    fits = np.flatnonzero((share >= min(0.4, share.max())) & (one < 1.5 * whole))
+    fits = np.flatnonzero((share >= min(0.4, share.max())) & (one < 2 * whole))
     k = fits[-1] if len(fits) else int(np.abs(np.log(one / whole)).argmin())
-    side = max(1, round(whole / one[k]))
+    # And the number is that of the pipes that lie side by side along the better half of it, less any that are small beside this one.
+    beside = pipes[seen][:, one > one[k] / 4].sum(1)
+    order = np.argsort(beside)
+    side = max(1, int(beside[order][np.searchsorted(np.cumsum(long[seen][order]), long[seen].sum() / 2)]))
     return float(sizes[k]), side, float(whole / (side * one[k]))
 
 
@@ -117,11 +125,16 @@ def alike(size, found, samples, feature, states, miles):
     return out
 
 
+def called(line):
+    """The name in the public list of a line of the national map, where that is how it is known."""
+    return line.system or CALLED.get((line.layer, line.operator)) or CALLED.get((line.layer, line.label)) or ""
+
+
 def mapped(twin):
     """The national map's links as `build.py` numbers them: {product: (lines, links, the state of each link)}."""
     lines, nodes, links, *_, states, state = gasnet.joined(twin)
     out = {"gas": (lines, links, [state[a] or state[b] for _, a, b, _ in links])}
-    for layer, lines in network.load(f"{twin}/Geography.sqlite").items():
+    for layer, lines in network.drawing(f"{twin}/Geography.sqlite").items():
         if layer != "gas":
             nodes, links, _ = network.join(lines)
             _, links, _, state = network.at_borders(nodes, links, states)
@@ -161,7 +174,8 @@ def beside(listed, layer, lines, links, states):
         some = [(row, line) for row, line in all_of_it if row[2] == p and row[5]]
         if not some:
             continue
-        twins = finer.Twins([shapes[i] for i in alive], alive, names, [states[i] == state for i in alive], [line for _, line in some], [row[0] for row, _ in some], layer)
+        twins = finer.Twins([shapes[i] for i in alive], alive, names, [states[i] == state for i in alive], [line for _, line in some], [row[0] for row, _ in some], layer,
+                             [called(lines[links[i][0]]) for i in alive], [row[1] for row, _ in some])
         samples = dict(zip(alive, twins.samples.tolist()))
         for i, (link, _) in twins.of.items():
             # A line listed with two sizes tapers from one to the other, and the list doesn't say where.
@@ -182,7 +196,7 @@ def main(twin, sources, out):
         by = {i: by.get(i, "TX" if states[i] == "TX" else "") for i, q in enumerate(size) if q}
         for i, q in alike(size, found, samples, [lines[l[0]].feature for l in links], states, miles).items():
             size[i], by[i] = q, "same"
-        said[layer] = {"links": len(links), "mark": facts.mark(links), "sizes": [[i, d, side, round(over, 3), by[i]] for i, q in enumerate(size) if q for d, side, over in [q]]}
+        said[layer] = {"links": len(links), "mark": facts.mark(links), "called": [[i, name] for i, l in enumerate(links) if (name := called(lines[l[0]]))], "sizes": [[i, d, side, round(over, 3), by[i]] for i, q in enumerate(size) if q for d, side, over in [q]]}
         print(f"{layer}: {len(size) - size.count(None)} of {len(links)} links have a size, {sum(miles[i] for i in by):.0f} of {miles.sum():.0f} miles, and {sum(miles[i] for i, s in by.items() if s == 'same'):.0f} of them from the rest of their line", flush=True)
     with open(out, "wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0, filename="") as z:
         z.write(json.dumps(said, separators=(",", ":")).encode())

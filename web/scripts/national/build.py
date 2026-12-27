@@ -323,7 +323,7 @@ def main(twin, sources, out):
     outlines(facts.States(twin), out)
     n = gasnet.build(twin, sources)
     ground = facts.Terrain(sources)
-    drawn = network.load(f"{twin}/Geography.sqlite")
+    drawn = network.drawing(f"{twin}/Geography.sqlite")
     sizes, barrels = facts.sizes(twin, n.states.names), facts.barrel_miles(twin, n.states.names)
 
     # Every company once, by its name as written here; the same company can move several products.
@@ -356,11 +356,11 @@ def main(twin, sources, out):
 
     lay("gas", n.lines, n.nodes, n.links, n.miles, n.inches, n.strands, n.known, [n.state[a] or n.state[b] for _, a, b, _ in n.links])
     gas_links = len(n.links)
-    totals["gas"] = {"features": len({(l.feature) for l in n.lines}), "miles": float(n.miles.sum()), "sized": float(n.miles[n.known > 0].sum()), "listed": float(n.miles[facts.on_list(n.known)].sum())}
+    totals["gas"] = {"features": len({l.feature for l in n.lines if not l.system}), "miles": float(n.miles.sum()), "sized": float(n.miles[n.known > 0].sum()), "listed": float(n.miles[facts.on_list(n.known)].sum())}
     for layer in LAYERS[1:]:
         layer_nodes, links, joins, miles, operator, inches, strands, known, moved, state = liquid(twin, layer, drawn[layer], n.states, sizes, barrels)
         lay(layer, drawn[layer], layer_nodes, links, miles, inches, strands, known, state)
-        totals[layer] = {"features": len({l.feature for l in drawn[layer]}), "miles": float(miles.sum()), "sized": float(miles[known > 0].sum()), "listed": float(miles[facts.on_list(known)].sum())}
+        totals[layer] = {"features": len({l.feature for l in drawn[layer] if not l.system}), "miles": float(miles.sum()), "sized": float(miles[known > 0].sum()), "listed": float(miles[facts.on_list(known)].sum())}
         liquids[layer] = moved
         bands[layer] = joins["bands"]
     for c in company:
@@ -451,6 +451,9 @@ def main(twin, sources, out):
         "districts": {s: {"year": y, "made": {d: round(v, 4) for d, v in parts.items()}} for s, (parts, y) in n.made.items() if parts},
         # Billion cubic feet burned to move the gas. Never given to the solver.
         "pipeline_fuel": round(n.pipeline_fuel / 1000, 1),
+        # The lines that EIA never drew: what each is called, and whose name it has here.
+        "added": [{"name": s, "layer": layer, "company": spoken(o), "miles": round(sum(network.length(l.geo) for l in drawn[layer] if l.system == s), 1)}
+                  for layer in LAYERS for s, o in sorted({(l.system, l.operator) for l in drawn[layer] if l.system})],
         "checks": {
             "without_a_line": network.shapeless(f"{twin}/Geography.sqlite"),
             "converted": network.converted(f"{twin}/Geography.sqlite"),

@@ -13,7 +13,6 @@ import numpy as np
 import facts
 import laid
 import model
-from fit import unpack
 from names import key
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../data/national")
@@ -56,6 +55,16 @@ class Together(unittest.TestCase):
         whole = ((carries(24) ** -2 + carries(16) ** -2) / 2) ** -0.5
         self.assertAlmostEqual(side * over * carries(size), whole, places=9)
         self.assertEqual(side, 1)
+
+    def test_the_number_of_pipes_is_what_lies_there_and_not_what_would_carry_as_much(self):
+        # One 30-inch pipe with 20-inch ends carries about what two 20-inch ones do.
+        size, side, over = laid.together(pipe(20, 0, 20, 1) + pipe(30, 20, 80, 2) + pipe(20, 80, 100, 3), 100)
+        self.assertEqual((size, side), (30, 1))
+        self.assertAlmostEqual(over * carries(30), (0.4 * carries(20) ** -2 + 0.6 * carries(30) ** -2) ** -0.5, places=9)
+        # Two pipes along nearly all of the way are two, though a first stretch with one of them holds them back.
+        size, side, over = laid.together(pipe(24, 0, 100, 1) + pipe(30, 10, 100, 2), 100)
+        self.assertEqual((size, side), (30, 2))
+        self.assertAlmostEqual(side * over * carries(30), (0.1 * carries(24) ** -2 + 0.9 * (carries(24) + carries(30)) ** -2) ** -0.5, places=9)
 
     def test_a_small_lateral_beside_a_trunk_line_changes_nothing_to_speak_of(self):
         size, side, over = laid.together(pipe(42, 0, 100, 1) + pipe(4, 30, 60, 2), 100)
@@ -181,7 +190,12 @@ class Listed(unittest.TestCase):
             self.assertEqual(len(size), len(links))
             self.assertTrue((size > 0).any(), layer)
             self.assertTrue(((size == 0) | (size >= 1) & (size <= 48)).all())
-            self.assertTrue(((over > 0.3) & (over < 1.6)).all(), (over.min(), over.max()))
+            # A line is never named for a pipe that carries twice what it does, and nearly all carry about what the pipes they are named for would.
+            self.assertGreater((side * over)[size > 0].min(), 0.5)
+            miles = np.array([laid.network.length(p) for *_, p in links])
+            near = (over > 0.35) & (over < 1.5)
+            self.assertGreater(miles[near & (size > 0)].sum() / miles[size > 0].sum(), 0.99, layer)
+            self.assertLess(over.max(), 2)
             self.assertEqual(set(by[size > 0].tolist()) - {facts.TEXAS, facts.OFFSHORE, facts.SAME}, set())
             self.assertFalse(by[size == 0].any())
         with self.assertRaises(ValueError):
@@ -201,29 +215,6 @@ class Listed(unittest.TestCase):
         # Destin laid 76 miles of 36-inch pipe from Main Pass 260 to Pascagoula, and 45 of 24-inch on to Viosca Knoll 900.
         for inches, long in ((36, 76), (24, 45)):
             self.assertAlmostEqual(miles[(operator == "DESTIN") & (size == inches) & facts.on_list(by)].sum(), long, delta=4)
-
-    def test_permian_highway_is_42_inches_where_it_runs_along_a_line_and_not_where_it_only_joins_one(self):
-        """EIA hasn't drawn it under its own name, so it stands beside the line of the same company that it was laid along."""
-        import finer
-
-        _, links, _ = self.mapped["gas"]
-        size, *_ = facts.listed("gas", links)
-        along = np.zeros(len(links))
-        with open(f"{DATA}/finer/about.json") as f:
-            tiles = json.load(f)["tiles"]
-        for x, y in tiles:
-            head, a = unpack(f"{DATA}/finer/{x}.{y}.bin.gz")[:2]
-            points, ends = np.column_stack([a["x"], a["y"]]) * float(head["unit"]), np.cumsum(a["count"].astype(int))
-            for row, link, end, n in zip(a["row"], a["link"], ends, a["count"]):
-                if link and head["rows"][row][1] == "Permian Highway":
-                    along[link - 1] += finer.miles(points[end - n : end])
-        # The national map's gas lines come first and in this order, less those too short to draw.
-        miles = np.array([laid.network.length(points) for *_, points in links])
-        whole, part = along > 0.9 * miles, (along > 5) & (along < 0.5 * miles)
-        self.assertGreater(along[whole].sum(), 100)
-        self.assertEqual(set(size[whole & (along > 5)].tolist()), {42})
-        self.assertGreater(part.sum(), 0)
-        self.assertNotIn(42, size[part].tolist())
 
 
 if __name__ == "__main__":

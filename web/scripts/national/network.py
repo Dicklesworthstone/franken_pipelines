@@ -19,8 +19,10 @@ passes under the other. Nothing is added to a line's length: a join closes a gap
 `control` repeats the search with every loose end moved a few kilometres in a random direction. What it still finds is
 found by chance, so it measures how many of the real joins are likely to be false.
 """
+import gzip
 import json
 import math
+import os
 import random
 import sqlite3
 from collections import Counter, defaultdict
@@ -28,6 +30,7 @@ from collections import Counter, defaultdict
 import numpy as np
 
 LAYERS = ("gas", "crude", "products", "hgl")
+ADDED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../data/national/added.json.gz")
 # Lines a layer still shows after they stopped carrying its product. Pony Express was turned from gas to crude oil in 2014: its
 # owner, Tallgrass, reports 1,042 miles of crude line to PHMSA and none of gas, EIA's own capacity table has no gas on it, and
 # the crude layer draws the same pipe under the owner's name.
@@ -76,12 +79,14 @@ def miles(a, b):
 
 
 class Line:
-    """One drawn part of one feature: its operator, its lon/lat points and the same points on the map."""
+    """One drawn part of one feature: its operator, its lon/lat points and the same points on the map. `system` and `since` are the
+    name and the first full year of one that EIA hasn't drawn."""
 
-    __slots__ = ("layer", "feature", "part", "operator", "label", "geo", "xy")
+    __slots__ = ("layer", "feature", "part", "operator", "label", "geo", "xy", "system", "since")
 
-    def __init__(self, layer, feature, part, operator, label, geo):
+    def __init__(self, layer, feature, part, operator, label, geo, system="", since=0):
         self.layer, self.feature, self.part, self.operator, self.label = layer, feature, part, operator, label
+        self.system, self.since = system, since
         self.geo = [tuple(p) for p in geo]
         self.xy = [albers(*p) for p in self.geo]
 
@@ -101,6 +106,18 @@ def load(path):
         if len(points) > 1 and (layer, about[layer, feature][0]) not in CONVERTED:
             lines[layer].append(Line(layer, feature, part, *about[layer, feature], points))
     db.close()
+    return lines
+
+
+def drawing(path, added=ADDED):
+    """The same with the large lines that EIA never drew, which `added.py` takes from Texas's list."""
+    lines = load(path)
+    last, number = {layer: max((l.feature for l in some), default=0) for layer, some in lines.items()}, {}
+    with gzip.open(added) as f:
+        for part, one in enumerate(json.load(f)["lines"]):
+            # Each is one feature of its layer, numbered on from EIA's.
+            feature = last[one["layer"]] + number.setdefault(one["system"], len(number) + 1)
+            lines[one["layer"]].append(Line(one["layer"], feature, part, one["operator"], one["label"], one["points"], one["system"], one["since"]))
     return lines
 
 

@@ -47,6 +47,7 @@ KINDS = ["transmission", "gathering", "offshore", "federal", "coming"]  # the fo
 SIDE = 100_000  # metres along a square's side
 UNIT, TOLERANCE = 2, 2.5  # metres to a step of a stored position, and that a line is thinned by: within 4 of its source in all
 BESIDE, ALONG = 3000, 1000  # metres within which two lines may be one pipe, and for how far they must run together
+STRAY = 35_000  # metres that EIA's drawing of a line may be from the filed route, if both have its name
 LONE = 5000  # metres: a stretch of the national map's line this long with no listed one beside it is still drawn
 # First words that many companies share. Two names that begin with one of these are alike only if the next word is the same too.
 COMMON = set("TEXAS GULF NORTHERN SOUTHERN EASTERN WESTERN WEST EAST SOUTH NORTH SOUTHWEST CENTRAL EL LONE BIG RED NATURAL AMERICA AMERICAN UNITED".split())
@@ -368,9 +369,12 @@ class Twins:
 
     EIA's lines stand a few hundred metres from the listed ones and often carry a former owner's name. So a company's lines are
     taken to be run now by whoever has a name like its own, by whoever is known to have bought them, and by whoever has a line
-    beside a quarter of all it has where the list applies. `covered` says which of the national map's lines are there."""
+    beside a quarter of all it has where the list applies. `covered` says which of the national map's lines are there.
 
-    def __init__(self, shapes, links, companies, covered, lines, operators, product=""):
+    A line with a name of its own on both, `called` on the national map and among `systems` in the list, is the line of that name and no
+    other, however far off EIA drew it."""
+
+    def __init__(self, shapes, links, companies, covered, lines, operators, product="", called=(), systems=()):
         self.lines, links = lines, np.asarray(links)
         names, company = np.unique(np.asarray(companies), return_inverse=True)
         runners, operator = np.unique(np.asarray(operators), return_inverse=True)
@@ -393,8 +397,20 @@ class Twins:
         twin = np.zeros(len(points), bool)
         start = np.searchsorted(on, np.arange(len(shapes) + 1))
         link, off, spot = np.full(len(theirs), -1), np.full(len(theirs), np.inf), np.full(len(theirs), -1)
+        named = sorted(set(called) & set(systems) - {""})
+        ours_called = np.asarray(called)[on] if named else np.full(len(on), "")
+        theirs_called = np.asarray(systems)[their_on] if named else np.full(len(their_on), "")
+        for name in named:
+            mine, others = np.flatnonzero(ours_called == name), np.flatnonzero(theirs_called == name)
+            back = cKDTree(theirs[others]).query(points[mine])[0]
+            twin[mine] = back < STRAY
+            far, at = cKDTree(points[mine]).query(theirs[others])
+            # A branch that EIA left out is nearest to where it leaves the line, and the farther along it the less the two are one.
+            its = (far < STRAY) & (far <= 1.5 * back[at] + 2000)
+            link[others[its]], off[others[its]], spot[others[its]] = links[on[mine[at[its]]]], far[its], mine[at[its]] - start[on[mine[at[its]]]]
+        ours_free, theirs_free = ~np.isin(ours_called, named), ~np.isin(theirs_called, named)
         for c in np.flatnonzero(self.runs.any(0)):
-            mine, others = np.flatnonzero(whose == c), np.flatnonzero(self.runs[by, c])
+            mine, others = np.flatnonzero((whose == c) & ours_free), np.flatnonzero(self.runs[by, c] & theirs_free)
             if not len(mine) or not len(others):
                 continue
             twin[mine] = beside(cKDTree(theirs[others]), their_way[others], points[mine], way[mine])[0] >= 0
@@ -494,9 +510,20 @@ def national(data):
     return out
 
 
+def names(data):
+    """The national map's links that are known by a name, as `laid.py` found them: {link: name}."""
+    out, first = {}, 0
+    with gzip.open(f"{data}/listed.json.gz") as f:
+        said = json.load(f)
+    for layer in network.LAYERS:
+        out.update({first + i: name for i, name in said[layer]["called"]})
+        first += said[layer]["links"]
+    return out
+
+
 def main(sources, data):
     fetch(sources)
-    ours = national(data)
+    ours, called = national(data), names(data)
     about = {"retrieved": "2026-12-26", "side": SIDE, "tiles": [], "sources": {}}
     rows, kept, hidden = [], [], set()
     for folder, reads, state in (("texas-pipelines", texan, "TX"), ("offshore-pipelines", offshore, "")):
@@ -517,7 +544,8 @@ def main(sources, data):
             if not some:
                 continue
             shapes, links, owners = ours[product]
-            twins = Twins(shapes, links, [q[0] for q in owners], [q[2] == state for q in owners], [line for _, line in some], [row[0] for row, _ in some], product) if shapes else None
+            twins = Twins(shapes, links, [q[0] for q in owners], [q[2] == state for q in owners], [line for _, line in some], [row[0] for row, _ in some], product,
+                          [called.get(i, "") for i in links], [row[1] for row, _ in some]) if shapes else None
             if twins:
                 hidden.update(twins.hidden)
                 for link, line in twins.rest:

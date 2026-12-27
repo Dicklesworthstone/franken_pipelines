@@ -170,6 +170,31 @@ class OnePipeDrawnTwice(unittest.TestCase):
         t = finer.Twins([self.ours], [7], ["Acme Pipeline"], [True], [np.array(q, float) for q in ([[0, 400], [18_000, 400]], [[22_000, 400], [40_000, 400]])], ["Acme Operating"] * 2)
         self.assertEqual((t.hidden, t.rest), ([7], []))
 
+    def named(self, called, systems, listed):
+        """Acme's line and another of its own 3 km north, by what each is called, and listed lines by theirs."""
+        shapes = [self.ours, self.ours + [0, 3000]]
+        return finer.Twins(shapes, [7, 8], ["Acme Pipeline"] * 2, [True] * 2, [np.array(q, float) for q in listed], ["Acme Operating"] * len(listed), "gas", called, systems)
+
+    def test_a_line_that_was_drawn_far_off_is_known_by_its_name(self):
+        far = [[0, 12_000], [40_000, 12_000]]
+        t = self.named(["Eagle", ""], ["Eagle"], [far])
+        self.assertEqual((t.hidden, t.rest, [link for link, _ in t.parts(0)]), ([7], [], [7]))
+        # Without the name, and with another's, it is a line of its own.
+        for called, systems in ((["", ""], ["Eagle"]), (["Eagle", ""], [""]), (["Eagle", ""], ["Falcon"])):
+            t = self.named(called, systems, [far])
+            self.assertEqual((t.hidden, [link for link, _ in t.parts(0)]), ([], [-1]), (called, systems))
+
+    def test_a_line_with_a_name_takes_nothing_from_the_one_it_runs_along(self):
+        # Two pipes in one trench: the one called Eagle, which is also drawn, and an older one that has no name.
+        t = self.named(["", "Eagle"], ["Eagle", ""], [[[0, 1300], [40_000, 1300]], [[0, 1200], [40_000, 1200]]])
+        self.assertEqual([[link for link, _ in t.parts(i)] for i in (0, 1)], [[8], [7]])
+
+    def test_a_branch_that_wasnt_drawn_stays_apart_from_the_line_it_leaves(self):
+        t = self.named(["Eagle", ""], ["Eagle", "Eagle"], [[[0, 200], [40_000, 200]], [[20_000, 200], [20_000, 60_000]]])
+        (near, _), (off, branch) = t.parts(1)
+        self.assertEqual((near, off), (7, -1))
+        self.assertGreater(finer.miles(branch), 34)
+
     def test_names_are_alike_by_the_first_word_that_tells(self):
         for a, b in (("Kinder Morgan Texas Pipeline Co", "Kinder Morgan Tejas Pipeline"), ("ONEOK", "ONEOK NGL Pipeline"), ("NuStar Energy", "NuStar Logistics"), ("Northern Natural Gas Co", "Northern Natural Gas Co."), ("Texas Eastern Transmission Co", "Texas Eastern Transmission")):
             self.assertTrue(finer.alike(a, b), (a, b))
