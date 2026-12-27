@@ -127,6 +127,10 @@
   .nat-find { margin-top: 0.5rem; }
   .nat-layer { min-height: 1.9rem; padding-block: 0.2rem; }
 }
+/* On a desk the panel's buttons stay at its foot while its figures scroll under them. */
+@media (min-width: 47.51rem) and (min-height: 45rem) {
+  .nat-side .nat-acts { position: sticky; bottom: 0; margin-inline: -1rem; padding: 0.7rem 1rem; background: rgb(7 19 23 / 0.97); border-top: 1px solid var(--line); }
+}
 /* The panel stops above the foot where the two would meet, and above the clock as well where that is as wide. */
 @media (min-width: 47.51rem) and (max-width: 82rem) {
   .nat-clock { justify-self: start; }

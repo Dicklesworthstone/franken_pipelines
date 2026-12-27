@@ -319,6 +319,10 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     need("the picked line shows a pressure, and the most it may hold by whose word", /Pressure\s+[\d,]+ psi\s+Simulated\s+The most it may hold\s+1,4\d\d psi\s+(Told to )?PHMSA, \d{4}/i.test(picked));
     need("the picked line shows its product, company and length", /Natural gas/i.test(picked) && /Northern Border/.test(picked) && /miles? drawn here in Montana/.test(picked));
     need("the picked line shows its size and where that is from", /from the company’s own sizes\s+\d+ inches\s+Estimated/i.test(picked));
+    if (!phone) {
+      const [button, panel] = [await page.locator('[data-slot="side"] [data-do="shut"]').boundingBox(), await page.locator('[data-slot="side"]').boundingBox()];
+      need("the picked line's buttons are out of sight below its figures", !!button && !!panel && button.y + button.height <= panel.y + panel.height);
+    }
     // Rows whose words run into each other or out of their panel.
     const crowded = (where: string) =>
       page.evaluate((w) => {
