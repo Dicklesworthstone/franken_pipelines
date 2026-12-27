@@ -1,6 +1,6 @@
 //! The solver against answers known without it: closed forms, symmetry, conservation and refusals.
 
-use fpline_web_flow::net::{BOTTOM, Net, PSI, TOP};
+use fpline_web_flow::net::{BOTTOM, Net, PSI, RATIO, TOP};
 use fpline_web_flow::pipe::{GRAVITY, Gas, Run, compression, friction, fully_rough, liquid_loss, ratio, ratio_falls, speed};
 
 const GAS: Gas = Gas { zrt: 121_398.0, rho: 0.72, mu: 1.1e-5, rough: 1.8e-5 };
@@ -502,6 +502,167 @@ fn laid(pipes: &[(usize, usize, f64, f64)], height: &[f64], put: &[f64], listed:
     n.pressurise().unwrap();
     n
 }
+/// The same on level ground, with the most that each place may hold, lb/in².
+fn limited(pipes: &[(usize, usize, f64, f64)], put: &[f64], top: &[f64], listed: &[f64]) -> Net {
+    let runs = pipes.iter().map(|&(a, b, miles, bore)| Run::pipe(&GAS, a, b, miles * MILE, bore, 1.0)).collect();
+    let mut n = Net::new(GAS, runs, vec![0.0; put.len()], put.to_vec(), listed.iter().map(|w| *w > 0.0).collect()).unwrap();
+    n.listed.copy_from_slice(listed);
+    n.top = top.iter().map(|p| p * PSI).collect();
+    n.balance().unwrap();
+    n.pressurise().unwrap();
+    n
+}
+/// A line that may hold 1,440 lb/in² for 70 miles, and then one that may hold 800 for 70 more.
+fn high_to_low() -> Net {
+    let pipes: Vec<_> = (0..4).map(|i| (i, i + 1, 35.0, 0.85)).collect();
+    limited(&pipes, &[200.0, 0.0, 0.0, 0.0, -200.0], &[1_440.0, 1_440.0, 800.0, 800.0, 800.0], &[0.0; 5])
+}
+
+#[test]
+fn a_regulator_takes_off_what_the_next_line_may_not_hold() {
+    let mut n = high_to_low();
+    close(n.pressure[0], 1_440.0 * PSI, 1e-9);
+    close(n.pressure[2], 800.0 * PSI, 1e-9);
+    // Friction alone takes gas down either line, and the regulator does no work and burns nothing.
+    for i in [0, 2, 3] {
+        close(n.pressure[i].powi(2) - n.pressure[i + 1].powi(2), n.runs[i].head(&GAS, 200.0).0, 1e-9);
+    }
+    assert!((0..4).all(|i| n.power(i) == 0.0) && n.supposed == 0);
+    // Gas waits before it at the pressure of the high line, and the line holds that much more.
+    let before = (n.pressure[1].powi(2) - n.runs[1].head(&GAS, 200.0).0).sqrt();
+    let mean = |r: usize, end: f64| n.runs[r].volume * (n.pressure[r] + end) / 2.0 / GAS.zrt / GAS.rho;
+    close(n.pack(), mean(0, n.pressure[1]) + mean(1, before) + mean(2, n.pressure[3]) + mean(3, n.pressure[4]), 1e-12);
+    let was = n.pressure.clone();
+    goes_on(&mut n, 3_600.0, 24, "a day at rest");
+    for (a, b) in n.pressure.iter().zip(&was) {
+        close(*a, *b, 1e-6);
+    }
+    assert_eq!(n.stop(2, true), 0, "a regulator is no station to stop");
+}
+
+#[test]
+fn a_regulator_shuts_when_nothing_takes_its_gas_and_holds_it_back_when_its_own_line_is_shut() {
+    for cut in [2, 1] {
+        let mut n = high_to_low();
+        n.shut(cut, true);
+        let pack = n.pack();
+        n.step(1.0).unwrap();
+        close(n.pack(), pack, 1e-6);
+        assert!(n.pressure[2] < 801.0 * PSI, "run {cut} shut let {} lb/in² through", n.pressure[2] / PSI);
+        for _ in 0..48 {
+            goes_on(&mut n, 1_800.0, 1, "a line shut");
+            // It gives a little while the gas behind it comes to rest, as a real one does.
+            assert!(n.pressure[2..].iter().all(|p| *p < 1.05 * 800.0 * PSI), "run {cut} shut: {:?}", n.pressure);
+        }
+        assert!(n.pressure[2] < 800.1 * PSI && n.pressure[1] > 1_440.0 * PSI, "{:?}", n.pressure);
+    }
+}
+
+#[test]
+fn one_station_lifts_gas_from_a_low_line_into_a_high_one() {
+    let pipes = [(0, 1, 20.0, 0.6), (1, 2, 60.0, 0.6)];
+    let put = [100.0, 0.0, -100.0];
+    let mut n = limited(&pipes, &put, &[720.0, 1_440.0, 1_440.0], &[0.0; 3]);
+    close(n.pressure[0], 720.0 * PSI, 1e-9);
+    close(n.pressure[1], 1_440.0 * PSI, 1e-9);
+    assert!(n.supposed == 1 && n.power(0) > 0.0 && n.power(1) == 0.0);
+    // Its power is that of the ratio it works across, from what friction leaves of the low line's pressure.
+    let from = (n.pressure[0].powi(2) - n.runs[0].head(&GAS, 100.0).0).sqrt();
+    assert!(n.pressure[1] / from > RATIO, "more than a station within one line works across");
+    close(n.power(0), compression(&GAS, 100.0, from, n.pressure[1]), 1e-9);
+    // With nothing left to lift, the high line's gas doesn't run back into the low one.
+    n.put[0] = 0.0;
+    for _ in 0..48 {
+        goes_on(&mut n, 1_800.0, 1, "nothing to lift");
+        assert!(n.flow[0] > -1e-2, "{} runs back", n.flow[0]);
+    }
+    // Were both as high, friction would leave enough without a station.
+    assert_eq!(limited(&pipes, &put, &[1_440.0; 3], &[0.0; 3]).supposed, 0);
+}
+
+#[test]
+fn a_station_that_lifts_from_a_low_line_leaves_nearby_gas_of_its_own_line_alone() {
+    // A large stream along the high line, and a small one lifted into it at the station.
+    let meet = |miles: f64| {
+        let pipes = [(0, 1, miles, 0.85), (2, 1, 20.0, 0.4), (1, 3, 30.0, 0.85)];
+        limited(&pipes, &[250.0, 0.0, 30.0, -280.0], &[1_440.0, 1_440.0, 720.0, 1_440.0], &[0.0, 6e7, 0.0, 0.0])
+    };
+    let mut near = meet(1.0);
+    assert!(near.power(0) == 0.0 && near.power(1) > 0.0 && near.supposed == 0);
+    close(near.pressure[1], (near.pressure[0].powi(2) - near.runs[0].head(&GAS, 250.0).0).sqrt(), 1e-9);
+    let was = near.pressure.clone();
+    goes_on(&mut near, 3_600.0, 12, "half a day at rest");
+    for (a, b) in near.pressure.iter().zip(&was) {
+        close(*a, *b, 1e-6);
+    }
+    // From 40 miles off it arrives low enough to be worth lifting too.
+    let far = meet(40.0);
+    assert!(far.power(0) > 0.0 && far.power(1) > 0.0);
+    close(far.pressure[1], 1_440.0 * PSI, 1e-9);
+}
+
+#[test]
+fn with_1000_everywhere_it_says_what_it_said_before_there_were_limits() {
+    // What the solver said of this network on 27 December 2026, the day before each place had a limit of its own: hills, a loop,
+    // stations listed and supposed, a drive, then a line shut and more asked for.
+    let pipes = [
+        (0, 1, 60.0, 0.85),
+        (1, 2, 70.0, 0.85),
+        (2, 3, 70.0, 0.85),
+        (3, 4, 50.0, 0.7),
+        (4, 5, 40.0, 0.6),
+        (2, 6, 90.0, 0.5),
+        (6, 3, 60.0, 0.5),
+        (4, 7, 230.0, 0.4),
+        (8, 2, 180.0, 0.35),
+    ];
+    let height = [10.0, 120.0, 300.0, 650.0, 900.0, 400.0, 500.0, 80.0, 1_200.0];
+    let put = [400.0, 0.0, 0.0, -120.0, 0.0, -170.0, -60.0, -70.0, 20.0];
+    let horses = [0.0, 0.0, 60_000.0, 5_000.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let runs = pipes.iter().map(|&(a, b, miles, bore)| Run::pipe(&GAS, a, b, miles * MILE, bore, 1.0)).collect();
+    let mut n = Net::new(GAS, runs, height.to_vec(), put.to_vec(), horses.iter().map(|h| *h > 0.0).collect()).unwrap();
+    n.listed = horses.iter().map(|h| h * 745.699_87).collect();
+    n.top = vec![1_000.0 * PSI; 9];
+    n.drive[5] = 3e12;
+    n.balance().unwrap();
+    n.pressurise().unwrap();
+    let says = |n: &Net, flow: [f64; 9], pressure: [f64; 9], power: [f64; 9]| {
+        for i in 0..9 {
+            assert!((n.flow[i] - flow[i]).abs() < 4e-7, "run {i} carries {} and not {}", n.flow[i], flow[i]);
+            close(n.pressure[i], pressure[i], 1e-9);
+            assert!((n.power(i) - power[i]).abs() < 0.15, "run {i} takes {} W and not {}", n.power(i), power[i]);
+        }
+    };
+    says(
+        &n,
+        [400.0, 400.0, 341.568_682_304, 240.0, 170.0, 78.431_317_696, 18.431_317_696, 70.0, 20.0],
+        [6_894_757.0, 3_733_402.416_8, 6_894_757.0, 4_562_011.673_4, 6_894_757.0, 5_134_484.404_6, 4_059_891.192_4, 6_894_757.0, 6_894_757.0],
+        [0.0, 119_361_885.753, 3_381_296.507, 39_306_445.973, 0.0, 0.0, 347_202.843, 25_745_372.209, 552_754.546],
+    );
+    assert_eq!(n.supposed, 11);
+    n.shut(6, true);
+    n.need = 1.2;
+    for _ in 0..2 {
+        assert_eq!(n.step(1_800.0).unwrap().rounds, 4);
+    }
+    says(
+        &n,
+        [400.001_948_489, 400.017_763_315, 351.627_987_558, 225.466_330_984, 184.512_563_015, 77.400_063_591, 0.0, 68.046_484_038, 20.497_696_6],
+        [
+            6_894_740.334_4,
+            3_733_329.848_4,
+            6_883_758.846_9,
+            4_315_128.412_7,
+            6_706_972.188_4,
+            4_377_658.177_3,
+            4_134_765.449_2,
+            6_541_587.812_5,
+            6_886_785.971_7,
+        ],
+        [0.0, 119_367_186.41, 3_381_296.507, 36_926_167.324, 0.0, 0.0, 0.0, 25_026_886.558, 620_321.633],
+    );
+}
+
 /// Steps on, and checks from outside the solver that all the gas in the pipes came in and hasn't gone out. Returns the most
 /// rounds a step took.
 fn goes_on(n: &mut Net, dt: f64, steps: usize, what: &str) -> usize {
@@ -551,7 +712,20 @@ fn the_plainest_lines_settle_after_a_cut_and_after_its_mending() {
 
 #[test]
 fn whatever_is_shut_stopped_or_asked_for_every_step_settles() {
-    // Networks drawn at random, with loops, hills and stations of every size, and random things done to them and undone.
+    let most = drawn(&[1_000.0]);
+    assert!(most <= 60, "{most} rounds");
+}
+
+#[test]
+fn so_does_every_step_where_each_place_has_a_limit_of_its_own() {
+    // Neighbours as unlike as these meet nowhere on the map, and a step or two among them is taken in halves or quarters.
+    let most = drawn(&[500.0, 750.0, 1_000.0, 1_000.0, 1_200.0, 1_440.0, 2_180.0]);
+    assert!(most <= 160, "{most} rounds");
+}
+
+/// Networks drawn at random, with loops, hills and stations of every size, and random things done to them and undone. Each
+/// place's limit is one of `limits`, lb/in². Returns the most rounds that a step took.
+fn drawn(limits: &[f64]) -> usize {
     let mut state: u64 = 20_261_225;
     let mut draw = |below: usize| {
         state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
@@ -582,16 +756,26 @@ fn whatever_is_shut_stopped_or_asked_for_every_step_settles() {
         let height: Vec<f64> = (0..places).map(|_| draw(600) as f64).collect();
         // Half the places have a station, of a hundred to fifty thousand horsepower.
         let listed: Vec<f64> = (0..places).map(|_| if draw(2) == 0 { 745.7 * 10f64.powf(2.0 + 0.27 * draw(11) as f64) } else { 0.0 }).collect();
-        let mut n = laid(&pipes, &height, &put, &listed);
+        let top: Vec<f64> = (0..places).map(|_| limits[if limits.len() > 1 { draw(limits.len()) } else { 0 }] * PSI).collect();
+        let runs: Vec<Run> = pipes.iter().map(|&(a, b, miles, bore)| Run::pipe(&GAS, a, b, miles * MILE, bore, 1.0)).collect();
+        let mut n = Net::new(GAS, runs, height.clone(), put.clone(), listed.iter().map(|w| *w > 0.0).collect()).unwrap();
+        n.listed.copy_from_slice(&listed);
+        n.top.copy_from_slice(&top);
+        n.balance().unwrap();
         // None is wilder than a pipeline: friction takes no more on any run than two stations in a row give back. A longer row
         // down a steep hill would draw on an empty pipe, which is refused. No row on the national map is steep enough.
-        if n.runs.iter().zip(&n.flow).any(|(r, q)| r.k * q * q > TOP * TOP) {
+        if n.runs.iter().zip(&n.flow).any(|(r, q)| r.k * q * q > top[r.a].min(top[r.b]).powi(2)) {
             continue;
+        }
+        n.pressurise().unwrap();
+        for (p, t) in n.pressure.iter().zip(&top) {
+            assert!(*p <= t * (1.0 + 1e-9), "{pipes:?} {height:?} {put:?} {listed:?} {top:?} starts over a limit: {:?}", n.pressure);
         }
         tried += 1;
         let (run, place, dt) = (draw(pipes.len()), draw(places), [900.0, 1_800.0, 3_600.0][draw(3)]);
         let (cut, off, need) = (draw(5) < 2, draw(5) < 2, [0.4, 0.6, 0.7, 1.0, 1.0, 1.25, 1.5][draw(7)]);
-        let what = format!("network {tried}: {pipes:?} {height:?} {put:?} {listed:?}, run {run} shut {cut}, place {place} stopped {off}, need {need}, {dt} s");
+        let what =
+            format!("network {tried}: {pipes:?} {height:?} {put:?} {listed:?} {top:?}, run {run} shut {cut}, place {place} stopped {off}, need {need}, {dt} s");
         n.need = need;
         n.shut(run, cut);
         n.stop(place, off);
@@ -601,7 +785,7 @@ fn whatever_is_shut_stopped_or_asked_for_every_step_settles() {
         n.stop(place, false);
         most = most.max(goes_on(&mut n, dt, 12, &what));
     }
-    assert!(most <= 60, "{most} rounds");
+    most
 }
 
 #[test]
@@ -614,10 +798,15 @@ fn what_cannot_be_is_refused() {
     assert!(Net::new(GAS, vec![Run { b: 0, ..run }], vec![0.0; 2], vec![0.0; 2], vec![false; 2]).is_err());
     assert!(Net::new(GAS, vec![Run { k: f64::NAN, ..run }], vec![0.0; 2], vec![0.0; 2], vec![false; 2]).is_err());
     let mut sheet = vec![121_398.0, 0.72, 1.1e-5, 1.8e-5, 0.0, 1.0, run.k, run.volume, run.bore, run.pipes, 10.0, f64::NAN];
-    sheet.extend([0.0, 0.0, 10.0, -10.0, 0.0, 0.0]);
+    sheet.extend([0.0, 0.0, 10.0, -10.0, 0.0, 0.0, 1_000.0, 1_440.0]);
     assert!(fpline_web_flow::read(2, 1, &sheet).err().unwrap().contains("drive"));
     sheet[11] = 0.0;
-    assert!(fpline_web_flow::read(2, 1, &sheet).is_ok());
+    let read = fpline_web_flow::read(2, 1, &sheet).unwrap();
+    close(read.top[1], 1_440.0 * PSI, 1e-12);
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        *sheet.last_mut().unwrap() = bad;
+        assert!(fpline_web_flow::read(2, 1, &sheet).err().unwrap().contains("hold"), "{bad} lb/in² is no limit");
+    }
     assert!(cut.step(0.0).is_err());
     assert!(cut.step(f64::NAN).is_err());
 }

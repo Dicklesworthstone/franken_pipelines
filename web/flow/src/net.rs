@@ -5,9 +5,10 @@
 //! 1. [`Net::balance`] finds the flow in every run that balances every place and spends the least against friction, less
 //!    whatever work [`Net::drive`] puts in along the way.
 //! 2. [`Net::pressurise`] walks that flow downstream and sets pressures: friction and height lower or raise them, listed
-//!    compressor stations bring them back to [`TOP`], or as near as their horsepower reaches, and where one would fall
-//!    below [`BOTTOM`] with no station listed, the model supposes one, or as many in a row as a long run needs, and counts them. It supposes one too where a side
-//!    stream reaches a place below the pressure the main stream has there.
+//!    compressor stations bring them back to the most that each place may hold, or as near as their horsepower reaches, and
+//!    where one would fall below half of that with no station listed, the model supposes one, or as many in a row as a long
+//!    run needs, and counts them. It supposes one too where a side stream reaches a place below the pressure the main stream
+//!    has there. Where gas passes from a line that may hold more to one that may hold less, a regulator takes the difference.
 //! 3. [`Net::step`] moves the network through time. Gas in a pipe is stored as pressure, so shutting a line shows first as
 //!    pressure falling downstream, hours before anyone goes short. A station holds its delivery pressure as its suction
 //!    falls, working harder up to its listed horsepower, so stopping one shows first as the next one's work.
@@ -24,16 +25,25 @@ use fs_sparse::Csr;
 use fs_sparse::direct::{DirectOrdering, LdltOptions, SymbolicLdlt};
 
 pub const PSI: f64 = 6_894.757;
-/// The pressure stations restore, and the lowest a line is let fall to before one: 1,000 and 500 lb/in². Typical of long
-/// lines; no public source gives each line's own.
+/// The most that a place holds, where [`Net::top`] isn't told otherwise: 1,000 lb/in², typical of long lines. Stations bring
+/// the pressure back to it.
 pub const TOP: f64 = 1_000.0 * PSI;
-pub const BOTTOM: f64 = 500.0 * PSI;
-/// Deliveries are full above the first pressure and stop at the second.
+/// How far under its most a line is let fall before a station: to one part in this many.
+pub const RATIO: f64 = 2.0;
+/// The least, then, of a line that may hold [`TOP`].
+pub const BOTTOM: f64 = TOP / RATIO;
+/// Deliveries are full above the first pressure and stop at the second. Where a place may hold less than [`TOP`], both are
+/// less by as much.
 const FULL: f64 = 300.0 * PSI;
 const NONE: f64 = 150.0 * PSI;
-/// Wells and terminals push gas in freely up to the first pressure and not at all at the second.
-const FREE: f64 = 1.02 * TOP;
-const HELD: f64 = 1.12 * TOP;
+/// Wells and terminals push gas in freely up to the first pressure and not at all at the second, as shares of the most
+/// that their place may hold.
+const FREE: f64 = 1.02;
+const HELD: f64 = 1.12;
+/// Where a station lifts gas from a lower line, gas that comes along its own line goes by it, if its squared pressure is
+/// short by no more than this share. Otherwise two stations close together would each work to undo the other's friction,
+/// with a check valve between them that no flow settles.
+const CLOSE: f64 = 0.01;
 /// How much harder gas finds it to pass a station backwards: the station's check valve.
 const CHECK: f64 = 1e6;
 /// Rounds a step may take to settle. An ordinary one takes about ten, and the first after a great change up to forty.
@@ -76,8 +86,12 @@ struct Fit {
     count: f64,
     /// Slope of the run as gas feels it: climbing it costs this times the sum of the squared pressures at its ends.
     tilt: f64,
-    /// The one way a station lets gas pass: 1 toward b, −1 toward a, 0 for a plain pipe.
+    /// The one way a station lets gas pass: 1 toward b, −1 toward a, 0 for a plain pipe. For a regulator, the way down.
     way: f64,
+    /// The highest ratio of pressures that one station here works across.
+    lift: f64,
+    /// Whether a regulator stands at the end of the run too, for the place it leads to may hold less than the one it comes from.
+    regulates: bool,
     /// The most shaft power the station may give this run, W. Zero where none is listed: it then never adds more than `boost`.
     watts: f64,
     /// How fast `now` rises with the squared delivery pressure in the round at hand.
@@ -95,12 +109,12 @@ struct Spans {
 }
 
 /// The fewest stations, alike and evenly spaced, that take gas from squared pressure `start` to `end` against `fall`, none
-/// of them working across more than [`BOTTOM`] to [`TOP`].
-fn spans(start: f64, end: f64, fall: f64) -> Option<Spans> {
+/// of them working across a higher ratio of pressures than `lift`.
+fn spans(start: f64, end: f64, fall: f64, lift: f64) -> Option<Spans> {
     (1..=400).find_map(|count: u32| {
         let part = fall / f64::from(count);
         let ends = |ratio: f64| (0..count).fold(start, |y, _| ratio * (y - part));
-        let (mut low, mut high) = (1.0, (TOP / BOTTOM).powi(2));
+        let (mut low, mut high) = (1.0, lift.powi(2));
         if start <= part || ends(high) < end {
             return None;
         }
@@ -219,6 +233,10 @@ pub struct Net {
     pub station: Vec<bool>,
     /// Listed shaft power of the stations at each place, W. Zero where no figure is given.
     pub listed: Vec<f64>,
+    /// The most that each place may hold, Pa: [`TOP`], or what is published for its line.
+    pub top: Vec<f64>,
+    /// The squared pressure that the stations into each place hold it at.
+    aim: Vec<f64>,
     /// Squared pressure that works on each run's gas toward b besides what balances the network, Pa². Gas goes where
     /// contracts and compressors send it, and not only where it's easiest; `scripts/national/fit.py` finds how much of
     /// that the reported flows between states call for.
@@ -247,11 +265,17 @@ pub struct Net {
 }
 
 impl Fit {
+    /// Whether there are stations here, that add to the pressure. A regulator alone takes from it.
+    fn lifts(&self) -> bool {
+        self.boost * self.way > 0.0
+    }
+
     /// What the stations leave of their squared delivery pressure `p`² on the side they draw from, as a share of it, and what
-    /// that leaves of the pressure itself before the last of them. No share where they would leave less than they can.
+    /// that leaves of the pressure itself before the last of them. No share where they would leave less than they can. Before
+    /// a regulator there is more, and the share is over 1.
     fn before(&self, p: f64) -> (Option<f64>, f64) {
-        let left = 1.0 - self.now.abs() / (p * p);
-        let least = 0.9 * (BOTTOM / TOP).powf(2.0 * self.count); // a little under what the highest ratio at each would leave
+        let left = 1.0 - self.way * self.now / (p * p);
+        let least = 0.9 * self.lift.recip().powf(2.0 * self.count); // a little under what the highest ratio at each would leave
         ((left > least).then_some(left), left.max(least).powf(0.5 / self.count))
     }
 }
@@ -316,6 +340,8 @@ impl Net {
             need: 1.0,
             supposed: 0,
             listed: vec![0.0; n],
+            top: vec![TOP; n],
+            aim: vec![TOP * TOP; n],
             gas,
             runs,
             height,
@@ -532,7 +558,8 @@ impl Net {
             }
         }
         let order = self.downstream(&into);
-        let mut square = vec![TOP * TOP; n];
+        let mut square: Vec<f64> = self.top.iter().map(|t| t * t).collect();
+        self.aim.clone_from(&square);
         self.supposed = 0;
         let mut stands = self.station.clone(); // where there is a station, listed or supposed
         let arrives = |net: &Net, square: &[f64], i: usize| {
@@ -545,19 +572,27 @@ impl Net {
         for &i in &order {
             // The largest stream coming in sets the pressure; the others are brought to it.
             let Some(&main) = into[i].iter().max_by(|&&x, &&y| self.flow[x].abs().total_cmp(&self.flow[y].abs())) else { continue };
-            let p = arrives(self, &square, main).min(TOP * TOP);
+            let most = self.top[i].powi(2);
+            let p = arrives(self, &square, main).min(most);
             square[i] = if self.station[i] {
                 self.reach(i, &into[i], &square).unwrap_or_else(|| {
                     self.supposed += 1;
-                    TOP * TOP
+                    most
                 })
-            } else if p < BOTTOM * BOTTOM {
+            } else if p < most / RATIO.powi(2) {
                 self.supposed += 1;
                 stands[i] = true;
-                TOP * TOP
+                most
             } else {
                 p
             };
+            let (lifted, along): (Vec<usize>, Vec<usize>) = into[i].iter().partition(|&&x| self.top[self.runs[x].a + self.runs[x].b - i] < self.top[i]);
+            if stands[i] && !lifted.is_empty() {
+                let close = along.iter().map(|&x| arrives(self, &square, x)).filter(|&v| v < square[i] && v > square[i] * (1.0 - CLOSE));
+                if let Some(v) = close.min_by(f64::total_cmp) {
+                    (square[i], self.aim[i]) = (v, v);
+                }
+            }
         }
         for i in 0..self.runs.len() {
             let r = self.runs[i];
@@ -566,21 +601,25 @@ impl Net {
             let both = square[r.a] + square[r.b];
             let (h, _) = r.head(&self.gas, self.flow[i]);
             let along = if self.flow[i] < 0.0 { -1.0 } else { 1.0 };
-            let (up, down) = if along > 0.0 { (square[r.a], square[r.b]) } else { (square[r.b], square[r.a]) };
+            let (from, to) = if along > 0.0 { (r.a, r.b) } else { (r.b, r.a) };
+            let (up, down) = (square[from], square[to]);
             // Friction and climb on the way down, and what must be added for the two pressures and the flow to agree.
             let fall = (h + tilt * both) * along;
             let rest = down - up + fall;
-            let mut fit = Fit { tilt, shut, ..Fit::default() };
+            let regulates = self.top[to] < self.top[from];
+            let mut fit = Fit { tilt, shut, lift: self.lift(from, to), regulates, ..Fit::default() };
+            if regulates {
+                (fit.way, fit.count) = (along, 1.0);
+            }
             if self.flow[i].abs() <= tiny {
                 fit.valve = 1e15; // nothing moves here: a closed valve between two pressures
             } else if rest > 1e-9 * TOP * TOP {
-                let s = spans(up, down, fall).ok_or_else(|| format!("no number of stations takes run {i}'s gas along it"))?;
+                let s = spans(up, down, fall, fit.lift).ok_or_else(|| format!("no number of stations takes run {i}'s gas along it"))?;
                 fit.way = along;
                 fit.count = f64::from(s.count);
                 if s.count == 1 {
-                    let at = if along > 0.0 { r.b } else { r.a };
-                    self.supposed += usize::from(!stands[at]);
-                    stands[at] = true;
+                    self.supposed += usize::from(!stands[to]);
+                    stands[to] = true;
                     fit.boost = rest * along;
                     fit.keep = rest / down;
                 } else {
@@ -591,8 +630,14 @@ impl Net {
                     self.supposed += s.count as usize - 1;
                 }
                 fit.now = fit.boost;
+            } else if regulates && down >= self.top[to].powi(2) * (1.0 - 1e-9) {
+                fit.boost = rest.min(0.0) * along; // it takes off what the lower line may not hold
+                fit.now = fit.boost;
             } else {
                 fit.valve = (-rest / h.abs()).max(0.0);
+                if self.top[to] > self.top[from] {
+                    fit.way = along; // nothing runs back into a line that couldn't hold it
+                }
             }
             self.fit[i] = fit;
         }
@@ -611,25 +656,33 @@ impl Net {
         Ok(())
     }
 
-    /// The highest squared pressure, up to [`TOP`], at which station `i` can deliver what `runs` bring it with its listed
-    /// horsepower. Where a run needs several stations in a row, `i` is the last of them and works for itself alone. None if
-    /// even [`BOTTOM`] asks for more than it has: another must then stand beside it.
+    /// The highest ratio of pressures that one station works across between two places: from the least that the first is let
+    /// fall to, to the most that the second may hold.
+    fn lift(&self, from: usize, to: usize) -> f64 {
+        RATIO * (self.top[to] / self.top[from]).max(1.0)
+    }
+
+    /// The highest squared pressure, up to the most that its place may hold, at which station `i` can deliver what `runs` bring
+    /// it with its listed horsepower. Where a run needs several stations in a row, `i` is the last of them and works for itself
+    /// alone. None if even the least that a line is let fall to asks for more than it has: another must then stand beside it.
     fn reach(&self, i: usize, runs: &[usize], square: &[f64]) -> Option<f64> {
         let needs = |down: f64| -> f64 {
             let each = runs.iter().map(|&x| {
                 let (r, q) = (&self.runs[x], self.flow[x]);
                 let along = if q < 0.0 { -1.0 } else { 1.0 };
-                let up = square[if q < 0.0 { r.b } else { r.a }];
+                let from = if q < 0.0 { r.b } else { r.a };
+                let up = square[from];
                 let tilt = (GRAVITY * (self.height[r.b] - self.height[r.a]) / self.gas.zrt).tanh();
                 let fall = (r.head(&self.gas, q).0 + tilt * (up + down)) * along;
                 if down - up + fall <= 1e-9 * TOP * TOP {
                     return 0.0;
                 }
-                spans(up, down, fall).map_or(f64::INFINITY, |s| compression(&self.gas, q, 1.0, s.ratio.sqrt()))
+                spans(up, down, fall, self.lift(from, i)).map_or(f64::INFINITY, |s| compression(&self.gas, q, 1.0, s.ratio.sqrt()))
             });
             each.sum()
         };
-        let (mut low, mut high) = (BOTTOM * BOTTOM, TOP * TOP);
+        let mut high = self.top[i].powi(2);
+        let mut low = high / RATIO.powi(2);
         if self.listed[i] <= 0.0 || needs(high) <= self.listed[i] {
             return Some(high);
         }
@@ -658,19 +711,30 @@ impl Net {
 
     /// What the stations of run `i` add at this squared delivery pressure and flow, when they began the step adding `began`.
     /// Then how fast that rises with the squared delivery pressure, and how fast it falls with the flow. They hold their
-    /// delivery pressure, up to their listed horsepower and to a ratio of [`TOP`] over [`BOTTOM`]. With none listed they
-    /// never add more than in the base state, nor work across a higher ratio, so they can't draw on nothing.
+    /// delivery pressure, up to their listed horsepower and to the highest ratio they work across. With none listed they
+    /// never add more than in the base state, nor work across a higher ratio, so they can't draw on nothing. A regulator
+    /// adds less than nothing: it takes off whatever would bring its place over the most that may hold. While the run is shut
+    /// it goes on holding back the gas that stands before it.
     fn work(&self, i: usize, down: f64, q: f64, began: f64) -> (f64, f64, f64) {
         let f = &self.fit[i];
-        if f.boost == 0.0 || f.off || f.shut {
+        if f.regulates {
+            if f.shut {
+                return (began.min(0.0), 0.0, 0.0);
+            }
+            let hold = began + GAIN * (self.top[self.outlet(i)].powi(2) - down);
+            if hold < 0.0 {
+                return (hold, -GAIN, 0.0);
+            }
+        }
+        if !f.lifts() || f.off || f.shut {
             return (0.0, 0.0, 0.0);
         }
-        let hold = began + GAIN * (TOP * TOP - down);
+        let hold = began + GAIN * (self.aim[self.outlet(i)] - down);
         let (limit, part, falls) = if f.watts > 0.0 {
             // Gas that runs back takes no work, so there the horsepower sets no limit, and the ratio alone does.
             let r = ratio(&self.gas, (f.way * q).max(0.0), f.watts);
             let part = self.most(i, q);
-            (part * down, part, if r < TOP / BOTTOM { 2.0 * r.powi(-3) * ratio_falls(r, q) * down } else { 0.0 })
+            (part * down, part, if r < f.lift { 2.0 * r.powi(-3) * ratio_falls(r, q) * down } else { 0.0 })
         } else if f.keep * down > f.boost.abs() * (1.0 - 1e-12) {
             (f.boost.abs(), 0.0, 0.0) // squaring a root loses the last digit, and a base state should stay where it is
         } else {
@@ -688,23 +752,29 @@ impl Net {
     /// The largest share of its squared delivery pressure that run `i`'s stations can be the work of, at flow `q`.
     fn most(&self, i: usize, q: f64) -> f64 {
         let f = &self.fit[i];
-        if f.watts > 0.0 { 1.0 - ratio(&self.gas, (f.way * q).max(0.0), f.watts).min(TOP / BOTTOM).powi(-2) } else { f.keep }
+        if f.watts > 0.0 { 1.0 - ratio(&self.gas, (f.way * q).max(0.0), f.watts).min(f.lift).powi(-2) } else { f.keep }
     }
 
     /// The squared delivery pressures between which run `i`'s stations hold: under the first they are at their limit, and over
-    /// the second they add nothing.
+    /// the second they add nothing. A regulator with no station beside it holds over the first, however high.
     fn band(&self, i: usize, q: f64, began: f64) -> (f64, f64) {
         let f = &self.fit[i];
-        let flat = TOP * TOP + (began - f.boost.abs()) / GAIN; // where one with no figure listed does its work in the base state
-        let low = if f.watts == 0.0 && f.keep * flat >= f.boost.abs() { flat } else { (began + GAIN * TOP * TOP) / (GAIN + self.most(i, q)) };
-        (low, TOP * TOP + began / GAIN)
+        let to = self.outlet(i);
+        if f.regulates && (f.off || !f.lifts()) {
+            return ((self.top[to].powi(2) + began / GAIN).max(0.0), f64::INFINITY);
+        }
+        let aim = self.aim[to];
+        let flat = aim + (began - f.boost.abs()) / GAIN; // where one with no figure listed does its work in the base state
+        let low = if f.watts == 0.0 && f.keep * flat >= f.boost.abs() { flat } else { (began + GAIN * aim) / (GAIN + self.most(i, q)) };
+        (low, aim + began / GAIN)
     }
 
     /// The flow at which a listed station's horsepower gives just what it would hold at this squared delivery pressure, or the
     /// highest ratio. Without bound where it would hold nothing, or lists no figure.
     fn corner(&self, i: usize, down: f64, began: f64) -> f64 {
-        let part = ((began + GAIN * (TOP * TOP - down)) / down).clamp(0.0, 1.0 - (BOTTOM / TOP).powi(2));
-        let watts = self.fit[i].watts;
+        let f = &self.fit[i];
+        let part = ((began + GAIN * (self.aim[self.outlet(i)] - down)) / down).clamp(0.0, 1.0 - f.lift.powi(-2));
+        let watts = f.watts;
         if watts > 0.0 && part > 0.0 { watts / compression(&self.gas, 1.0, 1.0, (1.0 - part).powf(-0.5)) } else { f64::INFINITY }
     }
 
@@ -713,7 +783,8 @@ impl Net {
     /// straight line drawn from one side of a corner says nothing of the other, and rounds that leap it can leap back for ever.
     fn land(&self, p: &[f64], new: &mut [f64], q: &[f64], began: &[f64]) {
         let mut reach: Vec<(f64, f64)> = vec![(f64::NEG_INFINITY, f64::INFINITY); p.len()];
-        for i in (0..q.len()).filter(|&i| self.fit[i].boost != 0.0 && !self.fit[i].off && !self.fit[i].shut) {
+        let holds = |f: &Fit| !f.shut && (f.regulates || (f.boost != 0.0 && !f.off));
+        for i in (0..q.len()).filter(|&i| holds(&self.fit[i])) {
             let at = self.outlet(i);
             let (low, high) = self.band(i, q[i], began[i]);
             let (low, high) = (low.sqrt() * (1.0 + PAST), high.sqrt() * (1.0 - PAST));
@@ -725,7 +796,7 @@ impl Net {
             }
         }
         for (i, (least, most)) in reach.into_iter().enumerate() {
-            let (low, high) = if self.put[i] < 0.0 { (NONE, FULL) } else { (FREE, HELD) };
+            let (low, high) = self.ramp(i);
             let (rises, sinks) = (p[i] < low && new[i] > high, p[i] > high && new[i] < low);
             let half = 0.5 * (low + high);
             let most = if self.put[i] != 0.0 && rises { most.min(half) } else { most };
@@ -782,16 +853,32 @@ impl Net {
         }
     }
 
+    /// The pressures between which a place comes to take all it wants, or to put in nothing.
+    fn ramp(&self, i: usize) -> (f64, f64) {
+        let top = self.top[i];
+        let less = (top / TOP).min(1.0);
+        if self.put[i] < 0.0 { (NONE * less, FULL * less) } else { (FREE * top, HELD * top) }
+    }
+
     /// How much of its amount a place gets at pressure `p`, and the slope with pressure.
     fn share(&self, i: usize, p: f64) -> (f64, f64) {
         let ramp = |x: f64| (x * x * (3.0 - 2.0 * x), 6.0 * x * (1.0 - x));
+        let (low, high) = self.ramp(i);
         if self.put[i] < 0.0 {
-            let (v, s) = ramp(((p - NONE) / (FULL - NONE)).clamp(0.0, 1.0));
-            (v, s / (FULL - NONE))
+            let (v, s) = ramp(((p - low) / (high - low)).clamp(0.0, 1.0));
+            (v, s / (high - low))
         } else {
-            let (v, s) = ramp(((HELD - p) / (HELD - FREE)).clamp(0.0, 1.0));
-            (v, -s / (HELD - FREE))
+            let (v, s) = ramp(((high - p) / (high - low)).clamp(0.0, 1.0));
+            (v, -s / (high - low))
         }
+    }
+
+    /// What run `i` adds, when a straight line says it adds this much: stations never less than nothing, and a regulator never
+    /// more.
+    fn kept(&self, i: usize, add: f64) -> f64 {
+        let f = &self.fit[i];
+        let (least, most) = (if f.regulates { f64::NEG_INFINITY } else { 0.0 }, if f.regulates && (f.off || !f.lifts()) { 0.0 } else { f64::INFINITY });
+        add.max(least).min(most)
     }
 
     fn wants(&self, i: usize) -> f64 {
@@ -838,9 +925,9 @@ impl Net {
         let mut p = self.pressure.clone();
         let held = self.stored(&p).0;
         for f in self.fit.iter_mut().filter(|f| f.off || f.shut) {
-            f.now = 0.0; // the gas on the two sides of a stopped station meets
+            f.now = f.way * (f.way * f.now).min(0.0); // the gas on the two sides of a stopped station meets, and of a shut regulator doesn't
         }
-        let began: Vec<f64> = self.fit.iter().map(|f| f.now.abs()).collect();
+        let began: Vec<f64> = self.fit.iter().map(|f| f.way * f.now).collect();
         let mut q = self.flow.clone();
         let scale = self.throughput();
         let (mut stride, mut least, mut stalled): (f64, f64, usize) = (1.0, f64::INFINITY, 0);
@@ -900,7 +987,7 @@ impl Net {
             self.land(&p, &mut new, &q, &began);
             for (i, r) in self.runs.iter().enumerate().filter(|(i, _)| !self.fit[*i].shut) {
                 let (f, to) = (&self.fit[i], self.outlet(i));
-                let push = square[r.a] * (1.0 - f.tilt) - square[r.b] * (1.0 + f.tilt) + f.way * (adds[i] + f.part * square[to]).max(0.0);
+                let push = square[r.a] * (1.0 - f.tilt) - square[r.b] * (1.0 + f.tilt) + f.way * self.kept(i, adds[i] + f.part * square[to]);
                 let corners = (self.corner(i, p[to] * p[to], began[i]), self.corner(i, new[to] * new[to], began[i]));
                 q[i] = self.halt(i, q[i], q[i] + stride * (flows[i] - q[i]), push, corners);
             }
@@ -908,7 +995,7 @@ impl Net {
             let mut off: f64 = 0.0; // how far any station is from what these pressures and flows call for
             for i in 0..q.len() {
                 let down = p[self.outlet(i)].powi(2);
-                let now = (adds[i] + self.fit[i].part * down).max(0.0);
+                let now = self.kept(i, adds[i] + self.fit[i].part * down);
                 off = off.max((self.work(i, down, q[i], began[i]).0 - now).abs());
                 self.fit[i].now = self.fit[i].way * now;
             }
@@ -951,7 +1038,7 @@ impl Net {
     pub fn stop(&mut self, place: usize, off: bool) -> usize {
         let mut count = 0;
         for (r, f) in self.runs.iter().zip(&mut self.fit) {
-            if f.boost != 0.0 && (if f.boost > 0.0 { r.b } else { r.a }) == place {
+            if f.lifts() && (if f.boost > 0.0 { r.b } else { r.a }) == place {
                 f.off = off;
                 count += 1;
             }
@@ -982,7 +1069,7 @@ impl Net {
     #[must_use]
     pub fn power(&self, i: usize) -> f64 {
         let f = &self.fit[i];
-        if self.flow[i] * f.now <= 0.0 {
+        if self.flow[i] * f.now <= 0.0 || f.way * f.now <= 0.0 {
             return 0.0;
         }
         let high = self.pressure[if f.way > 0.0 { self.runs[i].b } else { self.runs[i].a }];

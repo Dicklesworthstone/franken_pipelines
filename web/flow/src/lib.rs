@@ -19,12 +19,13 @@ use wave::{Liquid, Piece, Place, Take, Wave};
 
 /// Numbers for each run and each place, in the order the page sends them.
 const RUN: usize = 8;
-const PLACE: usize = 3;
+const PLACE: usize = 4;
 /// A mechanical horsepower, W.
 const HORSE: f64 = 745.699_87;
 
 /// Reads a network: gas (zrt, rho, mu, rough), then a, b, k, volume, bore, pipes, starting flow and drive of every run,
-/// then height, amount put in and one more than the listed horsepower of a station there, or 0 for none, for every place.
+/// then height, amount put in, one more than the listed horsepower of a station there, or 0 for none, and the most that it may
+/// hold in lb/in², for every place.
 pub fn read(places: usize, runs: usize, v: &[f64]) -> Result<Net, Refused> {
     if v.len() != 4 + runs * RUN + places * PLACE {
         return Err(format!("{} numbers don't describe {places} places and {runs} runs", v.len()));
@@ -48,6 +49,10 @@ pub fn read(places: usize, runs: usize, v: &[f64]) -> Result<Net, Refused> {
     }
     net.drive.copy_from_slice(column(7));
     net.listed = place(2).iter().map(|s| (s - 1.0).max(0.0) * HORSE).collect();
+    net.top = place(3).iter().map(|p| p * net::PSI).collect();
+    if net.top.iter().any(|p| !p.is_finite() || *p <= 0.0) {
+        return Err("a place has no most that it may hold".into());
+    }
     net.began.copy_from_slice(&flow);
     net.flow = flow;
     Ok(net)
