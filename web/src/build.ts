@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { chapters, missing, nav, page, search } from "./content";
 import { revision } from "./data";
 import { origin, shell, tagline, type Shell } from "./layout";
+import { MAPPED } from "./national/finer";
 import { about, finer, page as national } from "./national/page";
 import { topo } from "./topo";
 
@@ -55,6 +56,8 @@ for (const file of ["lines.bin.gz", "flow.bin.gz", "months.bin.gz", "facts.json"
 for (const file of ["canada-mexico.geojson.gz", "tanks.bin.gz"]) emit(`data/openstreetmap/${file}`, readFileSync(join(root, "data/openstreetmap", file)));
 const close = readdirSync(join(root, "data/national/finer")).filter((f) => f.endsWith(".bin.gz"));
 for (const file of close) emit(`data/national/finer/${file}`, readFileSync(join(root, "data/national/finer", file)));
+const open = readdirSync(join(root, "data/openstreetmap/close")).filter((f) => /\.(bin\.gz|json)$/.test(f));
+for (const file of open) emit(`data/openstreetmap/close/${file}`, readFileSync(join(root, "data/openstreetmap/close", file)));
 const overhead = readdirSync(join(root, "data/overhead")).filter((f) => f.endsWith(".webp"));
 for (const file of overhead) emit(`data/overhead/${file}`, readFileSync(join(root, "data/overhead", file)));
 
@@ -100,7 +103,7 @@ const bundle = await Bun.build({
     SITES_URL: JSON.stringify(version("/data/national/sites.json.gz")),
     TANKS_URL: JSON.stringify(version("/data/openstreetmap/tanks.bin.gz")),
     OVERHEAD: JSON.stringify(Object.fromEntries(overhead.map((f) => [f.replace(".webp", ""), version(`/data/overhead/${f}`)]))),
-    FINER: JSON.stringify({ side: finer.side, urls: Object.fromEntries(close.map((f) => [f.replace(".bin.gz", ""), version(`/data/national/finer/${f}`)])) }),
+    FINER: JSON.stringify({ side: finer.side, urls: Object.fromEntries([...close.map((f) => [f.replace(".bin.gz", ""), version(`/data/national/finer/${f}`)]), ...open.filter((f) => f.endsWith(".gz")).map((f) => [MAPPED + f.replace(".bin.gz", ""), version(`/data/openstreetmap/close/${f}`)])]) }),
     CANADA_URL: JSON.stringify(version("/data/national/canada.json")),
     ABROAD_URL: JSON.stringify(version("/data/openstreetmap/canada-mexico.geojson.gz")),
     FILINGS: JSON.stringify(Object.fromEntries(filings.map((f) => [f.replace(/\.\w+$/, ""), version(`/filings/${f}`)]))),

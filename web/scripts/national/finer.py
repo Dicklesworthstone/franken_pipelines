@@ -478,8 +478,26 @@ def steady(values, least):
     return values
 
 
-def packed(lines, rows, hidden, unit, path):
-    """Writes lines, [(index of its row, the national map's link or -1, points)], with only the rows they use."""
+def squares(kept, hidden, ours):
+    """Lines, as `packed` takes them, cut to the squares they run through: {(x, y): (lines, the national map's links that give way there)}."""
+    lines = defaultdict(list)
+    for r, link, line in kept:
+        middle = np.floor((line[1:] + line[:-1]) / 2 / SIDE).astype(int)
+        edges = np.flatnonzero(np.any(np.diff(middle, axis=0), axis=1)) + 1
+        for a, b in zip([0, *edges], [*edges, len(middle)]):
+            lines[tuple(middle[a].tolist())].append((r, link, line[a : b + 1]))
+    # The links that give way in each square: those of them that run through it.
+    gone = defaultdict(set)
+    for shapes, links, _ in ours.values():
+        for shape, link in zip(shapes, links):
+            if link in hidden:
+                for square in np.unique(np.floor(sampled([shape], min(1000, miles(shape) * MILE))[0] / SIDE).astype(int), axis=0):
+                    gone[tuple(square.tolist())].add(link)
+    return {at: (some, gone[at]) for at, some in sorted(lines.items())}
+
+
+def packed(lines, rows, hidden, unit, path, more=()):
+    """Writes lines, [(index of its row, the national map's link or -1, points)], with only the rows they use, and `more` in the head."""
     lines = sorted(lines, key=lambda q: (q[0], *q[2][0]))
     used = sorted({q[0] for q in lines})
     place = {r: i for i, r in enumerate(used)}
@@ -491,7 +509,7 @@ def packed(lines, rows, hidden, unit, path):
     p.add("x", "i", steps[:, 0], 1)
     p.add("y", "i", steps[:, 1], 1)
     p.add("hidden", "I", sorted(hidden), 1)
-    return p.write(path, {"unit": unit, "lines": len(lines), "rows": [rows[r] for r in used]})
+    return p.write(path, {"unit": unit, "lines": len(lines), "rows": [rows[r] for r in used], **dict(more)})
 
 
 def national(data):
@@ -563,28 +581,15 @@ def main(sources, data):
                     kept.append((place[row], link, np.array(thin(part, TOLERANCE))))
         about["sources"][folder] = {"left": {k: round(v, 3) for k, v in left.items()}, "products": {p: {k: round(v, 3) for k, v in t.items()} for p, t in tally.items() if t["miles"]}}
         print(folder, json.dumps(about["sources"][folder]), flush=True)
-    squares = defaultdict(list)
-    for r, link, line in kept:
-        middle = np.floor((line[1:] + line[:-1]) / 2 / SIDE).astype(int)
-        edges = np.flatnonzero(np.any(np.diff(middle, axis=0), axis=1)) + 1
-        for a, b in zip([0, *edges], [*edges, len(middle)]):
-            squares[tuple(middle[a].tolist())].append((r, link, line[a : b + 1]))
-    # The links that give way in each square: those of them that run through it.
-    gone = defaultdict(set)
-    for shapes, links, _ in ours.values():
-        for shape, link in zip(shapes, links):
-            if link in hidden:
-                for square in np.unique(np.floor(sampled([shape], min(1000, miles(shape) * MILE))[0] / SIDE).astype(int), axis=0):
-                    gone[tuple(square.tolist())].add(link)
     out = f"{data}/finer"
     os.makedirs(out, exist_ok=True)
     size = 0
-    for (x, y), lines in sorted(squares.items()):
-        size += packed(lines, rows, gone[x, y], UNIT, f"{out}/{x}.{y}.bin.gz")
+    for (x, y), (lines, gone) in squares(kept, hidden, ours).items():
+        size += packed(lines, rows, gone, UNIT, f"{out}/{x}.{y}.bin.gz")
         about["tiles"].append([x, y])
     with open(f"{out}/about.json", "w") as f:
         json.dump(about, f, separators=(",", ":"))
-    print(f"{len(kept)} lines, {sum(len(q[2]) for q in kept)} corners, {sum(miles(q[2]) for q in kept):.0f} miles in {len(squares)} squares, {size:,} bytes; {len(hidden)} of the national map's links give way")
+    print(f"{len(kept)} lines, {sum(len(q[2]) for q in kept)} corners, {sum(miles(q[2]) for q in kept):.0f} miles in {len(about['tiles'])} squares, {size:,} bytes; {len(hidden)} of the national map's links give way")
 
 
 if __name__ == "__main__":

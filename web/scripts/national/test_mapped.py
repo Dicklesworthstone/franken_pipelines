@@ -1,0 +1,164 @@
+"""python3 -B -m unittest test_mapped, in this folder. NATIONAL_TWIN adds the check against the states' own outlines."""
+import glob
+import json
+import os
+import re
+import unittest
+
+import numpy as np
+
+import finer
+import mapped
+from fit import unpack
+from network import albers
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATA = f"{HERE}/../../data"
+TWIN = os.environ.get("NATIONAL_TWIN")
+GAS, CRUDE, FUELS, LIQUIDS = range(4)
+
+
+class Tags(unittest.TestCase):
+    def test_a_line_that_carries_oil_or_gas_is_read(self):
+        said = mapped.reads({"man_made": "pipeline", "substance": "gas", "usage": "transmission", "operator": "Texas Gas Transmission, LLC", "name": "TGT Main Line #2", "diameter": '26"'})
+        self.assertEqual(said, ("Texas Gas Transmission", "TGT Main Line #2", GAS, 0, 26, 26))
+        self.assertEqual(mapped.reads({"substance": "oil", "usage": "gathering"}), ("", "", CRUDE, 1, 0, 0))
+        self.assertEqual(mapped.reads({"substance": "ngl;propane", "operator": "ONEOK"})[2], LIQUIDS)
+        self.assertEqual(finer.PRODUCTS[mapped.reads({"substance": "ammonia"})[2]], "ammonia")
+
+    def test_hydrocarbons_are_fuels_only_where_it_is_known(self):
+        self.assertEqual(mapped.reads({"substance": "hydrocarbons", "operator": "Kinder Morgan"})[2], FUELS)
+        self.assertEqual(mapped.reads({"substance": "hydrocarbons", "operator": "Acme"}), "carries something else")
+
+    def test_the_rest_is_left_out_and_it_says_why(self):
+        for tags, why in (({"substance": "water"}, "carries something else"), ({"substance": "sewage"}, "carries something else"), ({"substance": "xylene"}, "carries something else"),
+                          ({}, "doesn't say what it carries"), ({"operator": "Acme"}, "doesn't say what it carries"), ({"substance": "gas", "disused": "yes"}, "not in use"),
+                          ({"substance": "gas", "abandoned": "yes"}, "not in use"), ({"substance": "oil", "proposed": "yes"}, "not in use"), ({"substance": "gas", "end_date": "2022"}, "not in use"),
+                          ({"substance": "gas", "usage": "facility"}, "inside a plant or a town"), ({"substance": "gas", "usage": "distribution"}, "inside a plant or a town")):
+            self.assertEqual(mapped.reads(tags), why, tags)
+
+    def test_sizes(self):
+        for text, inches in (('12.75"', (12.75, 12.75)), ("30 in", (30, 30)), ("24", (24, 24)), ("610", (24.02, 24.02)), ("914 mm", (35.98, 35.98)), ('20";24"', (20, 24)),
+                             ("", (0, 0)), (None, (0, 0)), ("4'", (0, 0)), ("large", (0, 0)), ('0.5"', (0, 0)), ("100 in", (0, 0))):
+            self.assertEqual(mapped.across(text), inches, text)
+
+    def test_operators_are_mended_and_a_persons_name_is_not_kept(self):
+        for tag, name in (("Embridge", "Enbridge"), ("Operator=Flint Hills Resources Pine Bend", "Flint Hills Resources Pine Bend"), ("Intake to B11 Valve", ""), ("Tennessee Gas Pipeline Company, L.L.C.", "Tennessee Gas Pipeline"),
+                          ("Gulf South Pipeline Company, LLC", "Gulf South Pipeline"), ("ANR PIPELIEN", "ANR Pipeline"), ("We Energiew", "We Energies"), ("NIPSCO", "NIPSCO"), ("BGE", "BGE"), ("ONEOK; Enterprise Products", "ONEOK"), ("", ""), ("DOE, JOHN Q.", ""), ("JOHN Q. DOE", "")):
+            self.assertEqual(mapped.runner(tag), name, tag)
+
+    def test_only_a_pipelines_name_is_a_name(self):
+        for tag, name in (("Colonial Pipeline", "Colonial Pipeline"), ("Rockies Express Pileline", "Rockies Express Pipeline"), ("Tennessee Gas Pipeline - Line 100/2", "Tennessee Gas Pipeline - Line 100/2"),
+                          ("Mainline Loop - Station 16 => 17", ""), ("B20 to B34 Valve", ""), ("Gas Pipeline", ""), ("Pipeline", ""), ("Piney Woods to Ray Braswell", "")):
+            self.assertEqual(mapped.title(tag), name, tag)
+
+
+class Cut(unittest.TestCase):
+    class West:
+        """Stands for the states: everything west of 0."""
+
+        def of(self, points, wet=False):
+            return points[:, 0] < 0
+
+    def test_a_line_is_cut_where_it_leaves_the_states(self):
+        line = np.array([[-10_000.0, 0], [10_000, 0]])
+        (kept,) = mapped.there([line], self.West(), False)
+        self.assertAlmostEqual(kept[0][0], -10_000)
+        self.assertLess(abs(kept[-1][0]), mapped.CELL)
+        self.assertEqual(mapped.there([-line], self.West(), False)[0].shape, (2, 2))
+        self.assertEqual(mapped.there([line + [20_000, 0]], self.West(), False), [])
+        # A line too short to have a sample goes by where it begins.
+        short = np.array([[-50.0, 0], [-20, 0]])
+        self.assertEqual(len(mapped.there([line, short, short + [100, 0]], self.West(), False)), 2)
+
+
+class Shipped(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.files = {os.path.basename(p)[: -len(".bin.gz")]: unpack(p)[:2] for p in glob.glob(f"{DATA}/openstreetmap/close/*.bin.gz")}
+        with open(f"{DATA}/openstreetmap/close/about.json") as f:
+            cls.about = json.load(f)
+
+    def test_every_file_says_whose_data_it_is(self):
+        self.assertEqual(sorted(self.files), sorted(f"{x}.{y}" for x, y in self.about["tiles"]))
+        self.assertGreater(len(self.files), 500)
+        for head in [self.about, *(h for h, _ in self.files.values())]:
+            self.assertIn("OpenStreetMap contributors", head["attribution"])
+            self.assertIn("opendatacommons.org/licenses/odbl", head["license"])
+            self.assertRegex(head["as_of"], r"^20\d\d-\d\d-\d\d$")
+
+    def test_nothing_else_is_made_from_them(self):
+        for path in glob.glob(f"{HERE}/*.py"):
+            name = os.path.basename(path)
+            if name in ("mapped.py", "test_mapped.py"):
+                continue
+            with open(path) as f:
+                said = f.read()
+            self.assertNotIn("openstreetmap/close", said, name)
+            self.assertNotIn("osm-pipelines-us", said, name)
+
+    def test_no_line_gives_way_twice(self):
+        filed = {int(k) for p in glob.glob(f"{DATA}/national/finer/*.bin.gz") for k in unpack(p)[1]["hidden"]}
+        ours = {int(k) for _, a in self.files.values() for k in a["hidden"]}
+        self.assertGreater(len(ours), 9000)
+        self.assertEqual(filed & ours, set())
+
+    def test_a_line_carries_what_the_one_it_stands_for_does(self):
+        layer = unpack(f"{DATA}/national/lines.bin.gz")[1]["layer"]
+        for name, (head, a) in self.files.items():
+            of = np.array([r[2] for r in head["rows"]])[a["row"]]
+            is_ours = a["link"] > 0
+            self.assertTrue((of[is_ours] == layer[a["link"][is_ours].astype(int) - 1]).all(), name)
+
+    def test_what_gives_way_is_still_drawn_wherever_it_ran(self):
+        """Beside every line that gives way runs a mapped one of its product, or the rest of itself, but for stretches under 5 km."""
+        ours, drawn = finer.national(f"{DATA}/national"), finer.defaultdict(list)
+        for head, a in self.files.values():
+            points, ends = np.column_stack([a["x"], a["y"]]) * float(head["unit"]), np.cumsum(a["count"].astype(int))
+            for r, end, n in zip(a["row"], ends, a["count"]):
+                drawn[head["rows"][r][2]].append(points[end - n : end])
+        gone, checked = {int(k) for _, a in self.files.values() for k in a["hidden"]}, 0
+        for p, product in enumerate(finer.network.LAYERS):
+            tree = finer.cKDTree(finer.sampled(drawn[p], 300)[0])
+            for shape, link in zip(*ours[product][:2]):
+                if link not in gone or finer.miles(shape) < 3:
+                    continue
+                bare = tree.query(finer.sampled([shape], 500)[0])[0] > finer.BESIDE + 500
+                edges = np.flatnonzero(np.diff(np.concatenate([[0], bare.astype(int), [0]])))
+                self.assertLess(max((b - a for a, b in zip(edges[::2], edges[1::2])), default=0) * 500, finer.LONE, link)
+                checked += 1
+        self.assertGreater(checked, 2000)
+
+    def test_no_name_is_a_persons_and_nothing_can_be_rung_or_visited(self):
+        said = {str(v) for head, _ in self.files.values() for r in head["rows"] for v in r[:2]}
+        self.assertFalse({v for v in said for wrong in mapped.MENDED if wrong in v})
+        for v in said:
+            self.assertNotRegex(v, r"\d{3}[-. )]+\d{3}[-. ]\d{4}|@|https?:|www\.")
+            self.assertNotRegex(v, r"(?i)\b\d+ (\w+ )?(\w+ )?(street|avenue|road|drive)\b|\bsuite \d|\bp\.? ?o\.? box\b")
+            self.assertFalse(finer.PERSONAL.match(v.upper()) and not finer.BUSINESS.search(v.upper()), v)
+
+    @unittest.skipUnless(TWIN, "needs NATIONAL_TWIN")
+    def test_none_of_them_is_in_texas_or_federal_waters(self):
+        import facts
+        states = facts.States(TWIN)
+        rings = {c: [np.array([albers(*p) for p in ring]) for ring in states.outline(c)] for c in states.codes if c not in ("AK", "HI", "PR")}
+        edge = {c: finer.cKDTree(finer.sampled(some, 250)[0]) for c, some in {"TX": rings["TX"], "rest": [p for c, some in rings.items() if c != "TX" for p in some]}.items()}
+        where = mapped.Where(TWIN)
+        for name, (head, a) in self.files.items():
+            points = np.column_stack([a["x"], a["y"]]) * float(head["unit"])
+            # What is carried over from the national map isn't theirs.
+            points = points[np.repeat(np.array([r[3] for r in head["rows"]])[a["row"]] != 3, a["count"].astype(int))]
+            at = np.floor((points - where.low) / mapped.CELL).astype(int)
+            inside = ((at >= 0) & (at < where.texas.shape[::-1])).all(1)
+            points, at = points[inside], at[inside]
+            texan = where.texas[at[:, 1], at[:, 0]]
+            if texan.any():
+                self.assertLess(edge["TX"].query(points[texan])[0].max(), 1000, name)
+            gulf = (points[:, 1] < albers(-90, 30.5)[1]) & (points[:, 0] < albers(-81, 27)[0])
+            outside = gulf & ~where.near[at[:, 1], at[:, 0]] & ~texan
+            if outside.any():
+                self.assertLess(edge["rest"].query(points[outside])[0].max(), mapped.COAST + 1000, name)
+
+
+if __name__ == "__main__":
+    unittest.main()

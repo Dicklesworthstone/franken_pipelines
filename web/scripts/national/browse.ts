@@ -27,8 +27,9 @@ const KINDS: [name: string, type: BrowserType, launch: Parameters<BrowserType["l
   ["safari", webkit, {}],
   ["firefox", firefox, { firefoxUserPrefs: { "webgl.force-enabled": true } }],
 ];
-/** Where a gathering line is, a gas trunk line that both EIA and the state have, one from far out, one that isn’t open yet, and one that EIA never drew. */
-const GATHERS = "-102.0676,31.8974,15", TRUNK = "-102.0890,31.1505,15", LISTED = "-104.1003,31.4369,300", COMING = "-96.2030,29.7303,15", ADDED = "-98.2743,30.0713";
+/** Where a gathering line is, a gas trunk line that both EIA and the state have, one from far out, one that isn’t open yet, and one that EIA never drew.
+ *  MAPPED and OURS are lines outside Texas that OpenStreetMap has: one that EIA hasn’t, and one that it has. */
+const GATHERS = "-102.0676,31.8974,15", TRUNK = "-102.0890,31.1505,15", LISTED = "-104.1003,31.4369,300", COMING = "-96.2030,29.7303,15", ADDED = "-98.2743,30.0713", MAPPED = "-97.7695,40.9655,15", OURS = "-99.2567,45.8292,15";
 const SIZES: [name: string, width: number, height: number][] = [["desk", 1440, 900], ["phone", 390, 844]];
 
 /** Waits until everything the page asked for has come. Playwright's own "networkidle" is met once a page and stays met. */
@@ -222,6 +223,23 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await near(`${ADDED},15`)();
     const close = await enter();
     need(`close up it reads ${close.slice(0, 400)}`, /Kinder Morgan Texas Pipeline Part of the Permian Highway pipeline, which carries gas\. Gas moving [\d.]+ (m|b)illion ft³ a day Simulated .*Pipe 42 inches across Listed/i.test(close) && !/federal map has it/.test(close));
+    await page.click('[data-slot="side"] [data-do="close"]');
+    // Outside Texas the lines close up are OpenStreetMap's. One that EIA hasn't got says who runs it, what it carries and who mapped it.
+    await near(MAPPED)();
+    const volunteers = await enter();
+    need(`a mapped line reads ${volunteers.slice(0, 300)}`, /Ammonia NuStar Pipeline Operating Partnership Known as NuStar Ammonia Pipeline\. It carries ammonia\. Pipe 6\.62 inches across Mapped Mapped by OpenStreetMap’s volunteers, December 2026\./i.test(volunteers) && !/Railroad Commission|across Texas/.test(volunteers));
+    need("OpenStreetMap is credited by it", /Lines abroad and close up, and tanks © OpenStreetMap contributors/.test((await page.locator(".nat-credit").innerText()).replace(/\s+/g, " ")) && (await page.locator(".nat-credit").isVisible()));
+    await shot("1-mapped");
+    await page.click('[data-slot="side"] [data-do="close"]');
+    // One that EIA has too has the solver's gas in it, and can be shut.
+    await near(OURS)();
+    const both = await enter();
+    need(`a mapped line on both maps reads ${both.slice(0, 400)}`, /Natural gas .*Northern Border Pipeline A main line\. It carries gas\. Gas moving [\d.]+ (m|b)illion ft³ a day Simulated Pressure [\d,]+ psi Simulated Gas speed [\d.]+ mph Simulated Pipe 42 inches across Mapped/i.test(both));
+    await page.click('[data-slot="side"] [data-do="shut"]');
+    need("a mapped line can't be shut", await page.waitForFunction(() => /None: shut/.test(document.querySelector('[data-slot="side"]')!.textContent!), null, { timeout: 40_000 }).then(() => true, () => false));
+    await shot("1-ours");
+    await page.click('[data-slot="side"] [data-do="shut"]');
+    await page.waitForFunction(() => !/None: shut/.test(document.querySelector('[data-slot="side"]')!.textContent!), null, { timeout: 40_000 });
     await page.click('[data-slot="side"] [data-do="close"]');
     // With the terminal in the middle of the screen, a click finds it there, or a finger on a phone, and so does the keyboard.
     await come();

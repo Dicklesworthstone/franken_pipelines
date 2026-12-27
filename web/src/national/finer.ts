@@ -3,6 +3,9 @@
  * has all of the pipe there, on the routes its operators filed, in squares 100 km wide, each fetched when it comes into view (built by
  * scripts/national/finer.py). Where one of its lines is also on the national map, it takes the place of that map's drawing, and the
  * gas that the solver moves through the other runs along it.
+ *
+ * The other states' lines come in squares of their own, from OpenStreetMap (scripts/national/mapped.py). Its license asks that they stay
+ * apart, so each square on the page may have two files: one of filed lines, and one of lines that volunteers have mapped.
  */
 import { fetched, type Layer, LAYERS, type Packed } from "./data";
 import { type Colour, hue, PRODUCT, ramp, sizeShare } from "./look";
@@ -22,6 +25,8 @@ export interface Square extends Shapes {
   link: Int32Array;
   /** The national map's links in this square that these lines stand in for. */
   hidden: number[];
+  /** Whether OpenStreetMap's volunteers mapped them. If not, their operators filed them. */
+  mapped: boolean;
 }
 /** In the order of finer.py's PRODUCTS. */
 export const CARRIED: { name: string; what: string; colour: string; layer?: Layer }[] = [
@@ -30,14 +35,14 @@ export const CARRIED: { name: string; what: string; colour: string; layer?: Laye
 ];
 
 export function square({ head, arrays }: Packed): Square {
-  const { unit, lines, rows } = head as { unit: number; lines: number; rows: Row[] }, { row, link, count, x, y, hidden } = arrays;
+  const { unit, lines, rows, license } = head as { unit: number; lines: number; rows: Row[]; license?: string }, { row, link, count, x, y, hidden } = arrays;
   const starts = new Uint32Array(lines + 1), points = new Float32Array(x!.length * 2);
   for (let i = 0; i < lines; i++) starts[i + 1] = starts[i]! + count![i]!;
   for (let i = 0; i < x!.length; i++) {
     points[i * 2] = x![i]! * unit;
     points[i * 2 + 1] = y![i]! * unit;
   }
-  return { links: lines, starts, points, rows, row: row as Uint16Array, link: Int32Array.from(link!, (v) => v - 1), hidden: [...hidden!] };
+  return { links: lines, starts, points, rows, row: row as Uint16Array, link: Int32Array.from(link!, (v) => v - 1), hidden: [...hidden!], mapped: !!license };
 }
 
 /** Whether a line shows with these products switched on. What none of the buttons names always does. */
@@ -60,7 +65,8 @@ export function tints(rows: Row[], by: Colour, shown: ReadonlySet<Layer>, quiet:
     // The gathering lines step back a little, so that the lines they lead to stand out among them.
     else if (by === "product" && r[3] === 1) c = c.map((v) => v * 0.8);
     else if (coming(r)) c = c.map((v) => v * 0.6 + 12);
-    out.set([...c, Math.max(1, Math.round((0.5 + (Math.min(size, 48) / 42) * 1.6) * 16))], i * 4);
+    // Volunteers know the size of fewer than half their lines. The rest are drawn as wide as a middling one.
+    out.set([...c, Math.max(1, Math.round((0.5 + (Math.min(size || (r[3] === 1 ? 6 : 16), 48) / 42) * 1.6) * 16))], i * 4);
   });
   return out;
 }
@@ -118,6 +124,8 @@ export function pieces(s: Square, tint: Uint8Array, national: Shapes): Uint8Arra
   return out.subarray(0, k * 4);
 }
 
+/** What the name of a square from OpenStreetMap begins with. */
+export const MAPPED = "o";
 /** Metres to a pixel at which the squares come up. */
 export const NEAR = 260;
 /** The squares under a view, by name, the nearest to its middle first. */
@@ -141,7 +149,8 @@ export class Finer {
   /** The squares to draw for a view, of those that are here. The others it needs are sent for, unless the view is only passing over. */
   look(view: View, width: number, height: number, passing = false): string[] {
     if (1 / view.scale > NEAR) return [];
-    const need = under(view, width, height, this.side, (name) => name in this.urls);
+    const both = (name: string) => [name, MAPPED + name].filter((n) => n in this.urls);
+    const need = under(view, width, height, this.side, (name) => both(name).length > 0).flatMap(both);
     if (!passing) for (const name of need) this.send(name);
     const here = need.filter((name) => this.squares.has(name));
     // Those in view go to the end of the list, and the ones at its start are let go.
@@ -174,8 +183,8 @@ export class Finer {
   }
 }
 
-/** What the panel says of a line. */
-export function told([operator, system, carries, kind, least, most, opens]: Row) {
+/** What the panel says of a line. `mapped` is whether volunteers mapped it. */
+export function told([operator, system, carries, kind, least, most, opens]: Row, mapped = false) {
   const { name, what, colour, layer } = CARRIED[carries]!;
   return {
     name,
@@ -187,10 +196,15 @@ export function told([operator, system, carries, kind, least, most, opens]: Row)
       kind === 4 ? `The ${system} pipeline will carry ${what}${opens ? `. It’s due to open in ${opens}` : " once it opens"}.`
       : kind === 2 ? `A line under federal waters. It carries ${what} between platforms, or to shore.`
       : kind === 1 ? `It takes ${what} from the wells to a plant, to tanks or to a larger line.`
+      : mapped ? `${system && system !== operator ? `Known as ${system}` : "A main line"}. It carries ${what}.`
       : system ? `Part of the ${system} pipeline, which carries ${what}.`
       : `It moves ${what} on across Texas.`,
     // The national map's own sizes are estimates.
     size: most && kind !== 3 ? `${least === most ? "" : `${least} to `}${most} inches across` : "",
-    source: kind === 2 ? "Listed by the federal Bureau of Safety and Environmental Enforcement" : "Listed by the Railroad Commission of Texas",
+    /** Whether a pipe that the solver has is as wide as this one, so that its gas goes as fast in it. */
+    fits: (inches: number) => least === most && Math.abs(most - inches) < 0.05 * inches,
+    /** What the size is tagged with. */
+    says: mapped ? "Mapped" : "Listed",
+    source: mapped ? "Mapped by OpenStreetMap’s volunteers" : kind === 2 ? "Listed by the federal Bureau of Safety and Environmental Enforcement" : "Listed by the Railroad Commission of Texas",
   };
 }

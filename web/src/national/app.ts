@@ -82,8 +82,8 @@ async function start() {
   /** What friction takes in each line past the gas ones, Pa a metre, once the solver has said. */
   let loss: Float64Array | undefined;
   const lost = (link: number) => (moves(net.company[link]!, layerOf(link)) && loss?.[link - net.gas]) || undefined;
-  /** Every pipeline in Texas and under federal waters, once the map is near. Its lines take the place of the federal map's drawings of
-   *  the same pipe, `given`, and each square is painted again when what it was painted for, `worn`, has changed. */
+  /** Every pipeline in Texas and under federal waters, and those that volunteers have mapped elsewhere, once the map is near. Its lines
+   *  take the place of the federal map's drawings of the same pipe, `given`, and each square is painted again when what it was painted for, `worn`, has changed. */
   const finer = new Finer(FINER.urls, FINER.side, () => looked(), (name, s) => {
     map.setClose(name, null);
     map.forget(s);
@@ -91,9 +91,9 @@ async function start() {
   });
   const given = new Set<number>(), worn = new Map<string, string>();
   let fineOn: (Fine & { x: number; y: number }) | undefined;
-  const listing = ({ s, line }: Fine) => told(s.rows[s.row[line]!]!);
-  const tracing = ({ s, line }: Fine, out: number[]) => {
-    for (let k = s.starts[line]!; k < s.starts[line + 1]! - 1; k++) out.push(...s.points.subarray(k * 2, k * 2 + 4), 1, 1, 1, 4.5);
+  const listing = ({ s, line }: Fine) => told(s.rows[s.row[line]!]!, s.mapped);
+  const tracing = ({ s, line }: Fine, out: number[], c = [1, 1, 1], width = 4.5) => {
+    for (let k = s.starts[line]!; k < s.starts[line + 1]! - 1; k++) out.push(...s.points.subarray(k * 2, k * 2 + 4), ...c, width);
   };
   const dress = () => {
     const as = [colour, company >= 0, ...LAYERS.filter((l) => shown.has(l))].join();
@@ -224,7 +224,15 @@ async function start() {
   const strokes = () => {
     const out: number[] = [], scale = map.view.scale;
     for (const ring of Object.values(outlines).flat()) for (let i = 0; i + 3 < ring.length; i += 2) out.push(ring[i]! * 100, ring[i + 1]! * 100, ring[i + 2]! * 100, ring[i + 3]! * 100, 0.2, 0.31, 0.31, 0.8);
-    if (shutRuns.size) for (let i = 0; i < net.gas; i++) if (shutRuns.has(flow.run[i]! - 1)) along(i, [1, 0.45, 0.45], 5, out);
+    if (shutRuns.size) {
+      const isShut = (link: number) => link >= 0 && link < net.gas && shutRuns.has(flow.run[link]! - 1), red: [number, number, number] = [1, 0.45, 0.45];
+      for (let i = 0; i < net.gas; i++) if (isShut(i) && !given.has(i)) along(i, red, 5, out);
+      // Close up, on the routes that are drawn there.
+      for (const name of map.near) {
+        const s = finer.squares.get(name)!;
+        for (let line = 0; line < s.links; line++) if (isShut(s.link[line]!)) tracing({ s, line }, out, red, 5);
+      }
+    }
     // The picked line steps back while a wave runs on it.
     if (chosen?.fine && !slammed?.slam) tracing(chosen.fine, out);
     else if (chosen) along(chosen.link, slammed?.slam ? [0.42, 0.48, 0.5] : [1, 1, 1], slammed?.slam ? 3 : 4.5, out);
@@ -510,7 +518,7 @@ async function start() {
       const beside = net.strands[i]!;
       rows.push([onList(net.known[i]!) && beside > 1 ? `Gas moving in ${beside === 2 ? "both" : `all ${beside}`} pipes` : "Gas moving", shut ? "None: shut" : gasFlow(q), tag("modelled", "Simulated")]);
       if (p) rows.push(["Pressure", `${fmt(p / PSI)} psi`, tag("modelled", "Simulated")]);
-      if (p && !shut && (!listed?.size || onList(net.known[i]!))) rows.push(["Gas speed", `${fmt(speed(q, p, net.inches[i]!, net.strands[i]!, flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
+      if (p && !shut && (!listed?.size || onList(net.known[i]!) || listed.fits(net.inches[i]!))) rows.push(["Gas speed", `${fmt(speed(q, p, net.inches[i]!, net.strands[i]!, flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
     } else {
       const m = moves(net.company[i]!, layer), l = lost(i), year = facts.companies[net.company[i]!]!.barrels_year?.[layer];
       if (m) rows.push(["In the company’s average pipe", `${fmt(m.barrels)} barrels a day`, tag("reported", `Reported${year ? ` for ${year}` : ""}`)], ["Average speed", stroll(m.speed), tag("modelled", "Worked out")]);
@@ -522,7 +530,7 @@ async function start() {
         if (slam.half) rows.splice(2, 0, ["Its front is down to half in", `${fmt(slam.half / 1609.344)} miles`, tag("modelled", "Simulated")]);
       }
     }
-    if (listed?.size) rows.push(["Pipe", listed.size, tag("reported", "Listed")]);
+    if (listed?.size) rows.push(["Pipe", listed.size, tag("reported", listed.says)]);
     else rows.push([basis(net.known[i]!), `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag(...sizeTag(net.known[i]!))]);
     const st = works ? undefined : station(i), above = rows.length;
     if (st) rows.push(["Compressor station", `${esc(st.name)}${st.hp ? `, ${fmt(st.hp)} hp` : ""}`, tag("reported", "Listed")]);
@@ -596,7 +604,7 @@ ${listed ? `<h2>${esc(listed.operator)}</h2><p>${esc(listed.words)}${extra || kn
     patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
 <p class="nat-kind" style="--c:${t.colour}"><i></i>${t.name}${t.kind ? ` · ${t.kind}` : ""}</p>
 <h2>${esc(t.operator)}</h2><p>${esc(t.words)}</p>
-${t.size ? `<dl><div><dt>Pipe</dt><dd>${t.size}</dd>${tag("reported", "Listed")}</div></dl>` : ""}
+${t.size ? `<dl><div><dt>Pipe</dt><dd>${t.size}</dd>${tag("reported", t.says)}</div></dl>` : ""}
 <p class="nat-from">${t.source}, December 2026.</p>
 <p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
     side.hidden = false;

@@ -258,8 +258,9 @@ test("oil moves as fast as the companies' own figures say it does", () => {
   // Nor can the system average more than its first main line makes when full: 1.37 million barrels a day in 40-inch pipe.
   // https://www.spglobal.com/commodity-insights/en/news-research/latest-news/refined-products/040425-colonial-pipeline-shippers-face-off-in-gasoline-liquidity-grade-volatility-tariff-feud
   expect(colonial).toBeLessThan(1.37e6 / volume(40, 1, 1) / 24);
-  // The map's own average, which stands in for a company that reports no volume. It moves with the pipe sizes.
-  expect(average(net, of) * 2.236936).toBeCloseTo(3.4, 1);
+  // The map's own average, which stands in for a company that reports no volume. It moves with the pipe sizes:
+  // it was 3.44 mph with every size an estimate, and is 3.34 with those that Texas lists, and with Wink to Webster on the map.
+  expect(average(net, of) * 2.236936).toBeCloseTo(3.34, 1);
 });
 
 test("two pipes side by side carry twice as much, no faster", () => {
@@ -291,10 +292,15 @@ test("a report that no pipe could match is left out, and only those", () => {
   expect(marathon.barrels_a_day?.hgl).toBeUndefined();
   // Every report of Genesis's own lines would need its oil at 13 mph or more.
   expect(facts.companies.find((c) => c.name === "Genesis Energy")!.barrels_a_day).toBeUndefined();
-  expect([reports, left]).toEqual([76, 1]);
+  // Wink to Webster's own report has a pipe to be in since that line was added from Texas's list.
+  const wink = facts.companies.findIndex((c) => /^Wink to Webster/i.test(c.name)) * LAYERS.length + LAYERS.indexOf("crude"), most = (1.5e6 / volume(36, 1, 1) / 24) * 1.01;
+  expect(of.get(wink)!.barrels).toBeGreaterThan(1e6);
+  expect([reports, left]).toEqual([77, 1]);
   // Oil pipelines are said to run at 3 to 8 mph. An average can be lower, but none that is kept is higher.
   // https://s3.documentcloud.org/documents/3891297/Briefing-Paper-Page-9-Pipeline-Safety.pdf
-  for (const [at, { speed }] of of) if (!(speed * 2.236936 > 0.01 && speed * 2.236936 < 8)) throw Error(`${facts.companies[Math.floor(at / LAYERS.length)]!.name}: ${speed * 2.236936} mph`);
+  // Wink to Webster was built for more: 1.5 million barrels a day in one 36-inch pipe, which is 9.9 mph. It is held to that.
+  // https://www.gem.wiki/Wink_to_Webster_Pipeline
+  for (const [at, { speed }] of of) if (!(speed * 2.236936 > 0.01 && speed * 2.236936 < (at === wink ? most : 8))) throw Error(`${facts.companies[Math.floor(at / LAYERS.length)]!.name}: ${speed * 2.236936} mph`);
 });
 
 test("a volume from an earlier report says which year it is for", () => {

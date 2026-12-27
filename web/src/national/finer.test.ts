@@ -1,10 +1,10 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type Layer, LAYERS, lines, type Packed, unpack } from "./data";
-import { CARRIED, DASH, Finer, follows, NEAR, PIECE, pieces, type Row, shows, square, type Square, tints, told, under } from "./finer";
+import { CARRIED, DASH, Finer, follows, MAPPED, NEAR, PIECE, pieces, type Row, shows, square, type Square, tints, told, under } from "./finer";
 import { albers, PRODUCT } from "./look";
-import { finer } from "./page";
+import { finer, mapped } from "./page";
 
 const read = (path: string) => unpack(Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data/national", path))));
 const net = lines(read("lines.bin.gz")), all = new Set<Layer>(LAYERS), none = new Set<Layer>();
@@ -41,9 +41,46 @@ describe("the squares", () => {
     const seen = under({ x, y, scale: 1 / 60 }, 1440, 900, finer.side, (n) => names.has(n));
     expect(seen[0]).toBe(name([-102.08, 31.9]));
     expect(seen.length).toBeLessThanOrEqual(4);
-    // Nothing is listed in Chicago.
+    // Nothing is filed in Chicago.
     const [cx, cy] = albers(-87.6, 41.9);
     expect(under({ x: cx, y: cy, scale: 1 / 60 }, 1440, 900, finer.side, (n) => names.has(n))).toEqual([]);
+  });
+});
+
+describe("the squares from OpenStreetMap", () => {
+  const folder = join(import.meta.dir, "../../data/openstreetmap/close"), open = (at: string) => square(unpack(Bun.gunzipSync(readFileSync(join(folder, `${at}.bin.gz`)))));
+
+  test("there is one for each square the page lists, on the same grid, and none is a long wait", () => {
+    expect(mapped.side).toBe(finer.side);
+    expect(mapped.tiles.length).toBeGreaterThan(500);
+    for (const [x, y] of mapped.tiles) expect(statSync(join(folder, `${x}.${y}.bin.gz`)).size).toBeLessThan(400_000);
+    // Those miles are in the page's words, so they had better be there.
+    expect(Object.values(mapped.products).reduce((n, p) => n + p.miles, 0)).toBeGreaterThan(180_000);
+  });
+
+  test("they know they are mapped, and the filed ones know they are not", () => {
+    const chicago = open(name([-87.9, 41.6]));
+    expect(chicago.mapped).toBe(true);
+    expect(midland.mapped).toBe(false);
+    expect(chicago.links).toBeGreaterThan(50);
+    expect(chicago.hidden.every((l) => l >= 0 && l < net.links)).toBe(true);
+    for (let i = 0; i < chicago.links; i++) if (chicago.link[i]! >= 0) expect(LAYERS[net.layer[chicago.link[i]!]!]).toBe(CARRIED[chicago.rows[chicago.row[i]!]![2]]!.layer!);
+  });
+
+  test("the panel says that volunteers mapped a line, and never that a state lists it", () => {
+    const t = told(row({ 0: "Tennessee Gas Pipeline", 1: "Tennessee Gas Pipeline - Line 100/2", 4: 26, 5: 26 }), true);
+    expect(t).toMatchObject({ words: "Known as Tennessee Gas Pipeline - Line 100/2. It carries gas.", says: "Mapped", source: "Mapped by OpenStreetMap’s volunteers", size: "26 inches across" });
+    expect(told(row(), true).words).toBe("A main line. It carries gas.");
+    expect(told(row({ 0: "Northern Border Pipeline", 1: "Northern Border Pipeline" }), true).words).toBe("A main line. It carries gas.");
+    expect(told(row({ 3: 1 }), true).words).toBe("It takes gas from the wells to a plant, to tanks or to a larger line.");
+    expect(told(row()).says).toBe("Listed");
+  });
+
+  test("a line whose size nobody knows is drawn as wide as a middling one, and grey when the map is coloured by size", () => {
+    const rows = [row({ 4: 0, 5: 0 }), row({ 4: 16, 5: 16 }), row({ 3: 1, 4: 0, 5: 0 })], wide = tints(rows, "product", all, false), by = tints(rows, "size", all, false);
+    expect(wide[3]).toBe(wide[7]!);
+    expect(wide[11]!).toBeLessThan(wide[3]!);
+    expect([...by.subarray(0, 3)]).toEqual([84, 112, 116]);
   });
 });
 
@@ -75,6 +112,7 @@ describe("drawing them", () => {
       row: new Uint16Array([0, 0, 1]),
       link: new Int32Array([0, 1, -1]),
       hidden: [0, 1],
+      mapped: false,
     };
     // The first line leaves toward link 0's far end, and so runs its way.
     const out = pieces(s, tints(s.rows, "product", all, false), national), f = new Float32Array(out.buffer), u = new Uint32Array(out.buffer);
@@ -90,7 +128,7 @@ describe("drawing them", () => {
 test("a line that isn't open yet is dashed from its start to its end, dimmer than one that is, and never lit by the gas", () => {
   const rows = [row({ 1: "Eiger Express", 3: 4, 4: 48, 5: 48, 6: "mid-2028" } as never), row({ 4: 48, 5: 48 })], none = { links: 0, starts: new Uint32Array(1), points: new Float32Array(0) };
   // Two pieces with a corner between them, 7 km in all: dashes at 0 to 1.5, 3 to 4.5 and 6 to 7 km. The corner, at 4 km, cuts the second in two.
-  const s: Square = { links: 1, starts: new Uint32Array([0, 3]), points: new Float32Array([0, 0, 4000, 0, 4000, 3000]), rows, row: new Uint16Array([0]), link: new Int32Array([-1]), hidden: [] };
+  const s: Square = { links: 1, starts: new Uint32Array([0, 3]), points: new Float32Array([0, 0, 4000, 0, 4000, 3000]), rows, row: new Uint16Array([0]), link: new Int32Array([-1]), hidden: [], mapped: false };
   const tint = tints(rows, "product", all, false), out = pieces(s, tint, none), f = new Float32Array(out.buffer, 0, out.length / 4), at = (i: number) => [...f.subarray(i * 7, i * 7 + 4)];
   expect(DASH).toBe(1500);
   expect(out.length).toBe(4 * PIECE);
@@ -129,6 +167,17 @@ describe("fetching them", () => {
     expect(asked).toEqual(["a", "b"]);
   });
 
+  test("where a square has both filed and mapped lines, both are fetched and drawn", async () => {
+    const asked: string[] = [], f = new Finer({ "0.0": "filed", [`${MAPPED}0.0`]: "mapped", [`${MAPPED}1.0`]: "next" }, 100_000, () => {}, () => {}, async (url) => (asked.push(url), file()));
+    f.look(at(50_000), 1000, 800);
+    await settle();
+    expect(asked).toEqual(["filed", "mapped"]);
+    expect(f.look(at(50_000), 1000, 800)).toEqual(["0.0", `${MAPPED}0.0`]);
+    f.look(at(150_000), 1000, 800);
+    await settle();
+    expect(f.look(at(150_000), 1000, 800)).toEqual([`${MAPPED}1.0`]);
+  });
+
   test("squares long out of view are let go, and fetched again when the reader comes back", async () => {
     const asked: string[] = [], went: string[] = [], urls = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`${i}.0`, `${i}`]));
     const f = new Finer(urls, 100_000, () => {}, (n) => went.push(n), async (url) => (asked.push(url), file()));
@@ -160,4 +209,11 @@ test("the panel says who runs a line, what it is for, how wide it is and who lis
   expect(told(row({ 3: 1, 4: 4.5, 5: 4.5 }))).toMatchObject({ kind: "Gathering line", words: "It takes gas from the wells to a plant, to tanks or to a larger line.", size: "4.5 inches across" });
   expect(told(row({ 0: "", 3: 2, 4: 6.63, 5: 10.75 }))).toMatchObject({ operator: "Operator not given", kind: "Offshore line", size: "6.63 to 10.75 inches across", source: "Listed by the federal Bureau of Safety and Environmental Enforcement" });
   expect(told(row({ 4: 0, 5: 0 })).size).toBe("");
+});
+
+test("a listed pipe has the solver's gas speed only if it is as wide as the solver has it", () => {
+  const { fits } = told(row({ 4: 42, 5: 42 }));
+  expect([42, 40.5, 36, 48, 30].map(fits)).toEqual([true, true, false, false, false]);
+  expect(told(row({ 4: 24, 5: 30 })).fits(30)).toBe(false);
+  expect(told(row({ 4: 0, 5: 0 })).fits(30)).toBe(false);
 });
