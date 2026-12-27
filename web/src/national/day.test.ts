@@ -58,17 +58,17 @@ test("when a station on Northern Border stops, the map and the full day solver t
   // They hold the same gas to begin with, so neither has more to live on than the other.
   expect(Math.abs((quick.totals().pack * rho) / day.linepack_kg[0]![1] - 1)).toBeLessThan(0.02);
   quick.stop(stops, true);
-  let apart = 0, fell = 0, rose = 0;
+  let apart = 0, fell = 0, first = 0;
   for (let h = 1; h <= HOURS; h++) {
     for (let t = 0; t < 6; t++) quick.step(600);
     quick.pressures().forEach((p, i) => {
       // The day solver is told what its first place holds. On the map gas goes on arriving there, and packs in a little.
-      if (i === 0) return void (rose = Math.max(rose, p / TOP - 1));
+      if (i === 0) return void (first = Math.max(first, Math.abs(p / TOP - 1)));
       apart = Math.max(apart, Math.abs(p - all.get(`p${i}`)![at(h)]!) / PSI);
       fell = Math.max(fell, (TOP - p) / PSI);
     });
   }
   expect(fell).toBeGreaterThan(250);
   expect(apart).toBeLessThan(25);
-  expect(rose).toBeLessThan(0.05);
+  expect(first).toBeLessThan(0.05);
 }, 60_000);
