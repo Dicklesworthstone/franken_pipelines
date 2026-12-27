@@ -73,10 +73,10 @@ CARRIES = {
 # lease is often called after a person, so none of those is taken.
 SYSTEMS = {
     "AGUA BLANCA PIPELINE": "Agua Blanca", "ARBUCKLE II SYSTEM": "Arbuckle II", "BASIN PIPELINE": "Basin", "BLACKCOMB PIPELINE": "Blackcomb", "CACTUS II PIPELINE": "Cactus II", "CACTUS PIPELINE": "Cactus",
-    "CENTRAL BASIN PIPELINE SYSTEM": "Central Basin", "CHAPARRAL": "Chaparral", "COLONIAL SYSTEM": "Colonial", "EAGLE FORD PIPELINE": "Eagle Ford",
+    "CENTRAL BASIN PIPELINE SYSTEM": "Central Basin", "CHAPARRAL": "Chaparral", "COLONIAL SYSTEM": "Colonial", "COMANCHE TRAIL PIPELINE": "Comanche Trail", "EAGLE FORD PIPELINE": "Eagle Ford",
     "EPIC CRUDE PIPELINE SYSTEM": "EPIC Crude", "EPIC NGL SYSTEM": "EPIC NGL", "FERC ARBUCKLE EXPRESS": "Arbuckle Express", "GCX": "Gulf Coast Express", "GOLDEN PASS PIPELINE": "Golden Pass", "GRAND PRIX": "Grand Prix",
     "GRAY OAK PIPELINE": "Gray Oak", "KEYSTONE PIPELINE SYSTEM": "Keystone", "MATTERHORN EXPRESS PIPELINE": "Matterhorn Express", "MIDLAND TO SEALY SYSTEM": "Midland to Sealy",
-    "PHP": "Permian Highway", "SANDHILLS SYSTEM": "Sand Hills", "SEAWAY": "Seaway", "SEMINOLE": "Seminole", "SHIN OAK": "Shin Oak", "SKELLY-BELVIEU": "Skelly-Belvieu", "SOUTHERN HILLS SYSTEM": "Southern Hills",
+    "PHP": "Permian Highway", "ROADRUNNER": "Roadrunner", "SANDHILLS SYSTEM": "Sand Hills", "SEAWAY": "Seaway", "SEMINOLE": "Seminole", "SHIN OAK": "Shin Oak", "SKELLY-BELVIEU": "Skelly-Belvieu", "SOUTHERN HILLS SYSTEM": "Southern Hills",
     "STERLING LINES PIPELINE SYSTEM": "Sterling", "SUNRISE II PIPELINE": "Sunrise II", "TEXAS EXPRESS PIPELINE SYSTEM": "Texas Express", "WEST TEXAS LPG": "West Texas LPG", "WHISTLER PIPELINE": "Whistler",
     "WINK TO WEBSTER CRUDE SYSTEM": "Wink to Webster",
 }
@@ -322,13 +322,15 @@ def joined(paths):
 
 
 def sampled(lines, step):
-    """Points every `step` metres along lines laid end to end: where, which way the line runs there, which line it is, and how far along
-    that one. A line shorter than a step may get none."""
+    """Points every `step` metres along each line, the first half a step from its start: where, which way the line runs there, which line it
+    is, and how far along it. A line shorter than half a step gets none."""
     points, starts = np.concatenate(lines), np.concatenate([[0], np.cumsum([len(p) for p in lines])])
     lengths = np.hypot(*np.diff(points, axis=0).T)
     lengths[starts[1:-1] - 1] = 0
     along = np.concatenate([[0], np.cumsum(lengths)])
-    at = np.arange(step / 2, along[-1], step)
+    begins = along[starts[:-1]]
+    many = np.maximum(np.ceil((along[starts[1:] - 1] - begins) / step - 0.5), 0).astype(int)
+    at = np.repeat(begins, many) + step * (np.arange(many.sum()) - np.repeat(np.cumsum(many) - many, many) + 0.5)
     k = np.searchsorted(along, at, "right") - 1
     way = (points[k + 1] - points[k]) / lengths[k][:, None]
     line = np.searchsorted(starts, k, "right") - 1
@@ -381,10 +383,10 @@ class Twins:
         points, way, on, along = sampled(shapes, 200)
         theirs, their_way, their_on, their_along = sampled(lines, 200)
         whose, by = company[on], operator[their_on]
-        near, _ = beside(cKDTree(theirs), their_way, points[::4], way[::4])
+        near, _ = beside(cKDTree(theirs), their_way, points, way)
         count = np.zeros((len(runners), len(names)))
-        np.add.at(count, (by[near[near >= 0]], whose[::4][near >= 0]), 1)
-        has = np.bincount(whose[::4], np.asarray(covered)[on[::4]], len(names))
+        np.add.at(count, (by[near[near >= 0]], whose[near >= 0]), 1)
+        has = np.bincount(whose, np.asarray(covered)[on], len(names))
         same = np.array([[alike(name, runner) for name in names] for runner in runners])
         # A stranger has to have far more beside a company's lines than any namesake of the company has.
         self.runs = same | (count >= 0.25 * np.maximum(np.maximum(has, count.sum(0)), 1)) & (count >= 3 * (count * same).max(0))
@@ -501,7 +503,7 @@ def packed(lines, rows, hidden, unit, path, more=()):
     lines = sorted(lines, key=lambda q: (q[0], *q[2][0]))
     used = sorted({q[0] for q in lines})
     place = {r: i for i, r in enumerate(used)}
-    steps = np.concatenate([np.round(p / unit) for *_, p in lines]).astype(np.int64)
+    steps = np.concatenate([np.zeros((0, 2)), *(np.round(p / unit) for *_, p in lines)]).astype(np.int64)
     p = Packer()
     p.add("row", "H", [place[q[0]] for q in lines])
     p.add("link", "I", [q[1] + 1 for q in lines])
@@ -510,6 +512,13 @@ def packed(lines, rows, hidden, unit, path, more=()):
     p.add("y", "i", steps[:, 1], 1)
     p.add("hidden", "I", sorted(hidden), 1)
     return p.write(path, {"unit": unit, "lines": len(lines), "rows": [rows[r] for r in used], **dict(more)})
+
+
+def emptied(folder, tiles, unit, more=()):
+    """Empties the squares that had lines before and have none now. A page that was opened before the change still asks for them."""
+    for path in sorted(glob.glob(f"{folder}/*.bin.gz")):
+        if [int(v) for v in os.path.basename(path)[: -len(".bin.gz")].split(".")] not in tiles:
+            packed([], [], [], unit, path, more)
 
 
 def national(data):

@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 import re
+import tempfile
 import unittest
 from collections import defaultdict
 from functools import cache
@@ -124,6 +125,26 @@ class Joining(unittest.TestCase):
         self.assertEqual(len(finer.joined([a, a[::-1].copy()])), 1)
 
 
+class Sampling(unittest.TestCase):
+    def test_a_line_has_the_same_samples_whatever_lines_come_before_it(self):
+        rng = np.random.default_rng(4)
+        line = np.cumsum(rng.uniform(-300, 700, (12, 2)), axis=0)
+        alone = finer.sampled([line], 200)
+        self.assertTrue(len(alone[0]) > 10)
+        for before in ([], [np.array([[0, 0], [x, 0]], float) for x in rng.uniform(1, 900, 30)]):
+            points, way, on, along = finer.sampled([*before, line], 200)
+            mine = on == len(before)
+            for got, want in ((points, alone[0]), (way, alone[1]), (along, alone[3])):
+                np.testing.assert_allclose(got[mine], want, atol=1e-6)
+
+    def test_samples_are_a_step_apart_from_half_a_step_in(self):
+        lines = [np.array([[0, 0], [x, 0]], float) for x in (99, 101, 299, 301, 1000)]
+        points, _, on, along = finer.sampled(lines, 200)
+        self.assertEqual(np.bincount(on, minlength=5).tolist(), [0, 1, 1, 2, 5])
+        np.testing.assert_allclose(along[on == 4], [100, 300, 500, 700, 900])
+        np.testing.assert_allclose(points[on == 4][:, 0], [100, 300, 500, 700, 900])
+
+
 class OnePipeDrawnTwice(unittest.TestCase):
     """Acme's line on the national map is 40 km long, and what the state lists beside it differs from test to test."""
 
@@ -166,6 +187,17 @@ class OnePipeDrawnTwice(unittest.TestCase):
         self.assertLess(abs(one[-1][0] - 30_000), 600)
         self.assertAlmostEqual(finer.miles(one) + finer.miles(two), finer.miles(np.array(listed, float)))
 
+    def test_a_line_far_away_changes_nothing_about_who_runs_a_listed_one(self):
+        # A stranger's pipe lies beside a quarter of Acme's, give or take a sample. Whatever comes before it in the list, the answer is the same.
+        for metres in (9_600, 9_800, 10_000, 10_200, 10_400):
+            theirs = [np.array([[0, 400], [metres, 400]], float)]
+            said = set()
+            for far in range(0, 1_000, 200):
+                away = np.array([[900_000, 0], [900_100 + far, 0]], float)
+                t = finer.Twins([away, self.ours], [3, 7], ["Other Gas", "Acme Pipeline"], [True, True], theirs, ["Stranger Midstream"])
+                said.add((bool(t.runs[0, list(t.names).index("Acme Pipeline")]), int(t.count.sum())))
+            self.assertEqual(len(said), 1, (metres, said))
+
     def test_a_short_gap_in_the_list_is_no_reason_to_draw_the_sketch(self):
         t = finer.Twins([self.ours], [7], ["Acme Pipeline"], [True], [np.array(q, float) for q in ([[0, 400], [18_000, 400]], [[22_000, 400], [40_000, 400]])], ["Acme Operating"] * 2)
         self.assertEqual((t.hidden, t.rest), ([7], []))
@@ -205,6 +237,18 @@ class OnePipeDrawnTwice(unittest.TestCase):
         listed = [np.array([[0, 400], [8000, 400]], float)]
         for product, hidden in (("gas", [7]), ("crude", [])):
             self.assertEqual(finer.Twins([self.ours], [7], ["El Paso Texas Pipeline Co"], [True], listed, ["Enterprise Products Operating"], product).hidden, hidden, product)
+
+
+class Emptied(unittest.TestCase):
+    def test_a_square_that_has_no_line_any_more_is_left_with_none(self):
+        line, row = np.array([[0.0, 0.0], [400.0, 200.0]]), ("Somebody", "", 0, 0, 12.0, 12.0)
+        with tempfile.TemporaryDirectory() as folder:
+            for at in ("3.4", "-11.30"):
+                finer.packed([(0, 7, line)], [row], [7], 2, f"{folder}/{at}.bin.gz")
+            finer.emptied(folder, [[3, 4]], 2, {"license": "a license"})
+            (kept, full), (gone, empty) = (unpack(f"{folder}/{at}.bin.gz")[:2] for at in ("3.4", "-11.30"))
+        self.assertEqual((kept["lines"], len(full["x"]), full["hidden"].tolist()), (1, 2, [7]))
+        self.assertEqual((gone["lines"], gone["rows"], gone["license"], {len(v) for v in empty.values()}), (0, [], "a license", {0}))
 
 
 class TheFiles(unittest.TestCase):

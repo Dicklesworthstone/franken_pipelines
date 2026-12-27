@@ -185,7 +185,7 @@ class Listed(unittest.TestCase):
         cls.mapped = laid.mapped(TWIN)
 
     def test_it_belongs_to_this_drawing(self):
-        for layer, (_, links, _) in self.mapped.items():
+        for layer, (lines, links, _) in self.mapped.items():
             size, side, over, by = facts.listed(layer, links)
             self.assertEqual(len(size), len(links))
             self.assertTrue((size > 0).any(), layer)
@@ -196,7 +196,11 @@ class Listed(unittest.TestCase):
             near = (over > 0.35) & (over < 1.5)
             self.assertGreater(miles[near & (size > 0)].sum() / miles[size > 0].sum(), 0.99, layer)
             self.assertLess(over.max(), 2)
-            self.assertEqual(set(by[size > 0].tolist()) - {facts.TEXAS, facts.OFFSHORE, facts.SAME}, set())
+            # A line whose permit gives its size has that one from end to end, and no other line has a permit's.
+            permit = np.array([lines[l[0]].inches for l in links])
+            self.assertEqual((by == facts.APPROVED).tolist(), (permit > 0).tolist())
+            self.assertEqual(size[permit > 0].tolist(), permit[permit > 0].tolist())
+            self.assertEqual(set(by[(size > 0) & (permit == 0)].tolist()) - {facts.TEXAS, facts.OFFSHORE, facts.SAME}, set())
             self.assertFalse(by[size == 0].any())
         with self.assertRaises(ValueError):
             facts.listed("gas", self.mapped["gas"][1][1:])
@@ -209,6 +213,10 @@ class Listed(unittest.TestCase):
         for name, inches in (("GULF COAST EXPRESS", 42), ("COMANCHE TRAIL", 42), ("VALLEY CROSSING", 48), ("ROADRUNNER", 30), ("GULFSTREAM", 36)):
             mine = (operator == key(name)) & (size > 0)
             self.assertGreater(miles[mine].sum(), 20, name)
+            self.assertGreater(miles[mine & (size == inches)].sum() / miles[mine].sum(), 0.95, name)
+        # These two run from Waha to the border near El Paso with a third beside them, and only their names tell which is which.
+        for name, inches in (("COMANCHE TRAIL", 42), ("ROADRUNNER", 30)):
+            mine = operator == key(name)
             self.assertGreater(miles[mine & (size == inches)].sum() / miles[mine].sum(), 0.95, name)
         # Gulf Coast Express is 42 inches for its whole length, and EIA's sketch strays from most of it.
         self.assertGreater(miles[(operator == key("GULF COAST EXPRESS")) & (size == 42)].sum(), 400)

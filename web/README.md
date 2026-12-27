@@ -52,7 +52,7 @@ FERC filings are public records. Values are as filed. Each pipeline carries the 
 | `src/national/` | The page: the WebGL2 map, the solver's worker and the 3D view |
 
 ```bash
-python3 -B scripts/national/added.py TWIN SOURCES            # the large lines that EIA never drew, if `LINES` in it or Texas's list changes: data/national/added.json.gz. Then run laid.py
+python3 -B scripts/national/added.py TWIN SOURCES            # the large lines that EIA never drew, if `LINES` or `ELSEWHERE` in it or Texas's list changes: data/national/added.json.gz. Then run laid.py
 python3 -B scripts/national/laid.py TWIN SOURCES             # which lines have a listed size, if EIA's drawing or the lists change: data/national/listed.json.gz. Several minutes
 python3 -B scripts/national/build.py TWIN SOURCES            # rebuild data/national
 python3 -B scripts/national/fit.py                           # then fit its flows to EIA's border reports, about a minute
@@ -74,7 +74,11 @@ bun scripts/national/alliance.ts TWIN/study/Gas.sqlite       # score the solver 
 
 EIA's state-to-state flows never size a pipe or place any gas: `check.py` scores the plain model on them, so keep them out of `gasnet.py`. Only `fit.py` uses them. It gives each run over a state border a drive toward the reported flow, and scores the result on borders whose reports it kept from the fit. The page shows those scores and predictions, never the fitted ones as if they were blind. Links the map doesn't draw are supposed by `ties.py` and never shown as pipe. The page tags flows Simulated, and a pipe's size Listed where Texas or BSEE lists it for that very place and Estimated everywhere else.
 
+EIA's border reports leave gas out in places, and its own state accounts show where. What New Mexico has to spare each year is what Texas is short of, 2,108 billion cubic feet in 2025, and since Mountain Valley opened the same goes for West Virginia and Virginia. `unreported` in `check.py` finds such pairs by one rule for every border, and adds what both accounts agree on to the report. The solver starts from those same accounts, so `facts.json` has the score three ways: with that gas counted in (`error`), with those borders left out altogether (`sound_error`), and against the reports as they stand (`raw_error`), which `check.py` prints too.
+
 EIA's gas map has none of the three big lines that opened out of the Permian Basin from 2021 to 2024. `added.py` takes them from Texas's list, and a crude and a gas liquids line that are missing too. Each is in the model from its first full year. If EIA draws one some day, `added.py` stops and says so, and it comes out of `LINES`.
+
+Mountain Valley is missing from it too. Its route is the one that Roanoke County, Virginia publishes, in `SOURCES/mountain-valley/`; that map server also has parcels and people's addresses, so take only the route from it. `ELSEWHERE` in `added.py` has its size and whom it meets at either end, from its certificate from FERC. `ties.py` ties it to them there, since EIA drew those lines up to 2 km off. A line outside Texas goes in the same way.
 
 `laid.py` reads those sizes off the lines that `finer.py` finds beside EIA's. Some that EIA drew kilometres off are found by name, in `CALLED`. A line drawn as one and listed in one size keeps that size where the sketch strays from the filed route, and is still tagged Estimated there. A company's other lines in the state share out what is left of the pipe it reports. Line ends give and take gas by what their pipes carry, and a plant, store or border crossing is put on the nearest line whose listed pipe can carry its gas.
 

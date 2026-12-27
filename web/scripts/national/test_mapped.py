@@ -80,7 +80,11 @@ class Shipped(unittest.TestCase):
             cls.about = json.load(f)
 
     def test_every_file_says_whose_data_it_is(self):
-        self.assertEqual(sorted(self.files), sorted(f"{x}.{y}" for x, y in self.about["tiles"]))
+        # A square that had a line once and has none now is empty, and the index doesn't have it.
+        self.assertEqual(sorted(at for at, (head, _) in self.files.items() if head["lines"]), sorted(f"{x}.{y}" for x, y in self.about["tiles"]))
+        for at, (head, arrays) in self.files.items():
+            if not head["lines"]:
+                self.assertEqual((head["rows"], sum(len(v) for v in arrays.values())), ([], 0), at)
         self.assertGreater(len(self.files), 500)
         for head in [self.about, *(h for h, _ in self.files.values())]:
             self.assertIn("OpenStreetMap contributors", head["attribution"])

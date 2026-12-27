@@ -23,7 +23,7 @@ test("the map holds the miles the federal files give for each product, and those
   const got: Record<string, number> = {};
   for (let i = 0; i < net.links; i++) got[LAYERS[net.layer[i]!]!] = (got[LAYERS[net.layer[i]!]!] ?? 0) + net.miles[i]! / 1000;
   // Five more come from Texas's list, on 26 December 2026.
-  expect(facts.added.map((a) => [a.layer, a.name])).toEqual([["gas", "Matterhorn Express"], ["gas", "Permian Highway"], ["gas", "Whistler"], ["crude", "Wink to Webster"], ["hgl", "Arbuckle II"]]);
+  expect(facts.added.map((a) => [a.layer, a.name])).toEqual([["gas", "Matterhorn Express"], ["gas", "Mountain Valley"], ["gas", "Permian Highway"], ["gas", "Whistler"], ["crude", "Wink to Webster"], ["hgl", "Arbuckle II"]]);
   for (const l of LAYERS) {
     // To a tenth of a mile, and as much for each line added, so joining can't lose or add a line unseen.
     const more = facts.added.filter((a) => a.layer === l), whole = source[l] + more.reduce((n, a) => n + a.miles, 0), off = 0.1 * (1 + more.length);
@@ -60,11 +60,12 @@ test("the scores follow from the flows the page lists", () => {
   const out = new Map<string, number>(), send = (s: string, v: number) => out.set(s, (out.get(s) ?? 0) + v);
   let miss = 0, hidden = 0, all = 0;
   for (const b of facts.borders) {
-    miss += Math.abs(b.solved - b.reported);
-    hidden += Math.abs(b.hidden - b.reported);
-    all += Math.abs(b.reported);
-    send(b.from, b.solved - b.reported);
-    send(b.to, b.reported - b.solved);
+    const crossed = b.reported + b.unreported;
+    miss += Math.abs(b.solved - crossed);
+    hidden += Math.abs(b.hidden - crossed);
+    all += Math.abs(crossed);
+    send(b.from, b.solved - crossed);
+    send(b.to, crossed - b.solved);
   }
   const { error, physics_error, fitted_error, least_error, simple_rule_error } = facts.checks;
   expect(Math.abs(miss / all - fitted_error)).toBeLessThan(0.005);
@@ -77,10 +78,25 @@ test("the scores follow from the flows the page lists", () => {
   expect(error).toBeLessThan(physics_error - 0.03);
 });
 
+test("gas that the border reports leave out is what both states' own accounts are out by", () => {
+  const left = new Map(Object.entries(facts.accounts).map(([s, a]) => [s, a.production! + a.from_storage! + a.from_states! + a.from_abroad! - a.consumption!]));
+  const used = Object.values(facts.accounts).reduce((n, a) => n + a.consumption!, 0), missed = facts.borders.filter((b) => b.unreported);
+  expect(missed.map((b) => `${b.from}-${b.to}`).sort()).toEqual(["NM-TX", "VA-WV"]);
+  // The solver starts from the same accounts, so the score mustn't owe anything to these borders.
+  expect(Math.abs(facts.checks.sound_error - facts.checks.error)).toBeLessThan(0.01);
+  expect(facts.checks.raw_error).toBeGreaterThan(facts.checks.error);
+  for (const b of missed) {
+    const [from, to] = b.unreported > 0 ? [b.from, b.to] : [b.to, b.from], gas = Math.abs(b.unreported);
+    expect(gas).toBeGreaterThan(used / 100);
+    expect(gas).toBeLessThan(left.get(from)! + 1);
+    expect(gas).toBeLessThan(1 - left.get(to)!);
+  }
+});
+
 test("a size says whether it is listed, its owner’s own or a common one, and the miles of each are the ones the page gives", () => {
   const sized: Record<string, number> = {}, listed: Record<string, number> = {};
   for (let i = 0; i < net.links; i++) {
-    if (![0, 1, 2, 3, 4].includes(net.known[i]!)) throw Error(`link ${i} doesn't say where its size is from`);
+    if (![0, 1, 2, 3, 4, 5].includes(net.known[i]!)) throw Error(`link ${i} doesn't say where its size is from`);
     const l = LAYERS[net.layer[i]!]!;
     sized[l] = (sized[l] ?? 0) + (net.known[i] ? net.miles[i]! : 0) / 1000;
     listed[l] = (listed[l] ?? 0) + (onList(net.known[i]!) ? net.miles[i]! : 0) / 1000;

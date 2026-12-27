@@ -102,7 +102,8 @@ class Shipped:
                 named[g][s] += 1
         self.group_state = np.array([c.most_common(1)[0][0] if c else "" for c in named])
         # Million cubic feet over the year, from the first state of each pair to the second.
-        self.truth = {(b["from"], b["to"]): b["reported"] * 1000 for b in self.facts["borders"]}
+        self.raw = {(b["from"], b["to"]): b["reported"] * 1000 for b in self.facts["borders"]}
+        self.truth = {(b["from"], b["to"]): (b["reported"] + b["unreported"]) * 1000 for b in self.facts["borders"]}
         self.pairs = sorted(self.truth)
         self.crossing = self.crossings()
 
@@ -203,13 +204,18 @@ def main(folder):
     before, after = net.between(alone), net.between(fitted)
     checks = net.facts["checks"]
     checks["error"] = round(float(np.mean([check.error(said[s], net.truth) for s in SHUFFLES])), 4)
+    # The same against the reports as they stand, without the gas that they leave out.
+    checks["raw_error"] = round(float(np.mean([check.error(said[s], net.raw) for s in SHUFFLES])), 4)
+    # And with those borders left out. What the reports lack is worked out from the accounts that the solver starts from, so it could flatter the first.
+    sound = [p for p in net.truth if net.truth[p] == net.raw[p]]
+    checks["sound_error"] = round(float(np.mean([check.error({p: said[s].get(p, 0) for p in sound}, {p: net.truth[p] for p in sound}) for s in SHUFFLES])), 4)
     checks["physics_error"] = round(check.error(before, net.truth), 4)
     checks["fitted_error"] = round(check.error(after, net.truth), 4)
     for b in net.facts["borders"]:
         pair = b["from"], b["to"]
         b["solved"] = round(after[pair] / 1000, 1)
         b["hidden"] = round(float(np.mean([said[s][pair] for s in SHUFFLES])) / 1000, 1)
-    print(json.dumps({"by shuffle": [round(check.error(said[s], net.truth), 4) for s in SHUFFLES], **{k: checks[k] for k in ("error", "physics_error", "fitted_error", "least_error")}}))
+    print(json.dumps({"by shuffle": [round(check.error(said[s], net.truth), 4) for s in SHUFFLES], **{k: checks[k] for k in ("error", "raw_error", "sound_error", "physics_error", "fitted_error", "least_error")}}))
     net.arrays["flow"], net.arrays["drive"], net.stored["drive"] = fitted, drive, ("f", 0)
     print(pack(f"{folder}/flow.bin.gz", net.head, net.arrays, net.stored), "bytes of flow.bin.gz")
     with open(f"{folder}/facts.json", "w") as f:

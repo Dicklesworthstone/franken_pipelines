@@ -25,9 +25,11 @@ from names import key
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STRETCH = 10  # samples of 200 m: a line's size is read for each two kilometres of it
-# Lines that EIA drew kilometres off, so that only the name tells which listed line they are: {(product, operator or label): what `finer.SYSTEMS` calls it}.
+# Lines that EIA drew kilometres off, or among others that run beside them, so that only the name tells which listed line they are: {(product, operator or label): what `finer.SYSTEMS` calls it}.
 CALLED = {
-    ("gas", "Gulf Coast Express"): "Gulf Coast Express", ("crude", "Gray Oak Pipeline"): "Gray Oak", ("crude", "EPIC Crude Pipeline"): "EPIC Crude",
+    ("gas", "Gulf Coast Express"): "Gulf Coast Express", ("gas", "Comanche Trail Pipeline"): "Comanche Trail", ("gas", "Roadrunner"): "Roadrunner",
+    ("gas", "Roadrunner Eastbound"): "Roadrunner",  # which EIA draws once for each way that its gas can go
+    ("crude", "Gray Oak Pipeline"): "Gray Oak", ("crude", "EPIC Crude Pipeline"): "EPIC Crude",
     ("hgl", "Sand Hills"): "Sand Hills", ("hgl", "Shin Oak Pipeline"): "Shin Oak", ("hgl", "Texas Express NGL Pipeline"): "Texas Express", ("hgl", "Southern Hills"): "Southern Hills",
 }
 NOMINAL = {2.38: 2, 2.88: 2.5, 3.5: 3, 4.5: 4, 5.56: 5, 6.63: 6, 8.63: 8, 10.75: 10, 12.75: 12}
@@ -196,6 +198,9 @@ def main(twin, sources, out):
         by = {i: by.get(i, "TX" if states[i] == "TX" else "") for i, q in enumerate(size) if q}
         for i, q in alike(size, found, samples, [lines[l[0]].feature for l in links], states, miles).items():
             size[i], by[i] = q, "same"
+        for i, l in enumerate(links):
+            if inches := lines[l[0]].inches:
+                size[i], by[i] = (inches, 1, 1.0), "FERC"
         said[layer] = {"links": len(links), "mark": facts.mark(links), "called": [[i, name] for i, l in enumerate(links) if (name := called(lines[l[0]]))], "sizes": [[i, d, side, round(over, 3), by[i]] for i, q in enumerate(size) if q for d, side, over in [q]]}
         print(f"{layer}: {len(size) - size.count(None)} of {len(links)} links have a size, {sum(miles[i] for i in by):.0f} of {miles.sum():.0f} miles, and {sum(miles[i] for i, s in by.items() if s == 'same'):.0f} of them from the rest of their line", flush=True)
     with open(out, "wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0, filename="") as z:

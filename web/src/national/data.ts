@@ -141,6 +141,8 @@ export interface Border {
   to: string;
   /** Billion cubic feet over the year, from the first state to the second. */
   reported: number;
+  /** What that report leaves out, where EIA's own accounts of both states show that it does. */
+  unreported: number;
   /** What the map's own flows carry, fitted to every report. */
   solved: number;
   /** What the model says when this report, and a fifth of all the others, are kept from it. */
@@ -162,8 +164,8 @@ export interface Facts {
   districts: Record<string, { year: number; made: Record<string, number> }>;
   /** Gas burned to run the country's gas pipelines, billion cubic feet over the year, as EIA reports it. */
   pipeline_fuel: number;
-  /** The large lines that EIA never drew, on the routes filed with Texas: what each is called, and the company that has it here. */
-  added: { name: string; layer: Layer; company: string; miles: number }[];
+  /** The large lines that EIA never drew: what each is called, the company that has it here, and whose route it follows, as the end of a sentence. */
+  added: { name: string; layer: Layer; company: string; route: string; miles: number }[];
   checks: {
     without_a_line: number;
     /** Features left off because the pipe carries another product now, and is drawn under that. */
@@ -171,6 +173,10 @@ export interface Facts {
     in_one_piece: number;
     /** The miss on hidden borders, over the gas reported. The page's score. */
     error: number;
+    /** The same against the reports as they stand, without the gas that they leave out. */
+    raw_error: number;
+    /** The same with the borders whose reports leave gas out not counted at all. */
+    sound_error: number;
     /** The miss with every report kept from the model, and with none. */
     physics_error: number;
     fitted_error: number;

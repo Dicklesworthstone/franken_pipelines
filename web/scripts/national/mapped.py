@@ -243,6 +243,7 @@ def main(twin, sources, data=os.path.join(HERE, "../../data")):
     for (x, y), (those, gone) in finer.squares(kept, hidden, ours).items():
         size += packed(those, out, gone, UNIT, f"{folder}/{x}.{y}.bin.gz", {**CREDIT, "as_of": as_of[:10]})
         about["tiles"].append([x, y])
+    finer.emptied(folder, about["tiles"], UNIT, {**CREDIT, "as_of": as_of[:10]})
     with open(f"{folder}/about.json", "w") as f:
         json.dump(about, f, separators=(",", ":"), ensure_ascii=False)
     print(json.dumps(about["left"]))

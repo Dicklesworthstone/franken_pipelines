@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { copy, escape, eyebrow, flag, grouped, icon, title } from "../parts";
-import type { Canada, Facts, Layer } from "./data";
+import type { Border, Canada, Facts, Layer } from "./data";
 import { LAYERS, lines, unpack } from "./data";
 import { PRODUCT } from "./look";
 import { average, moving } from "./oil";
@@ -20,6 +20,8 @@ export const closer = grouped(Math.round(Object.values(finer.sources).flatMap((s
 export const mapped: { as_of: string; side: number; tiles: [number, number][]; products: Record<string, { miles: number; ours: number; sized: number }> } = JSON.parse(readFileSync(join(import.meta.dir, "../../data/openstreetmap/close/about.json"), "utf8"));
 /** Their miles, to the nearest thousand. */
 const mappedMiles = grouped(Math.round(Object.values(mapped.products).reduce((n, p) => n + p.miles, 0) / 1000) * 1000);
+/** The lines that EIA never drew, by whose route they follow. */
+const filed = facts.added.filter((a) => a.route === "filed with Texas"), other = facts.added.filter((a) => a.route !== "filed with Texas");
 const net = lines(unpack(Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data/national/lines.bin.gz")))));
 const oil = moving(net, facts);
 /** Miles an hour for the average barrel. */
@@ -28,7 +30,7 @@ const unfit = oil.left ? ` ${oil.left === 1 ? "One is" : `${oil.left} are`} left
 const older = facts.companies.reduce((n, c) => n + Object.keys(c.barrels_year ?? {}).length, 0);
 const total = (key: "miles" | "features" | "listed") => LAYERS.reduce((sum, l) => sum + facts.totals[l][key], 0);
 export const miles = grouped(Math.round(total("miles")));
-export const about = `${miles} miles of oil and gas pipeline from federal and Texas maps, with the country’s gas moving through it. Shut a gas line and watch the pressure fall, slam a valve on an oil line and watch the jump run, or stand beside it in 3D.`;
+export const about = `${miles} miles of oil and gas pipeline from government maps, with the country’s gas moving through it. Shut a gas line and watch the pressure fall, slam a valve on an oil line and watch the jump run, or stand beside it in 3D.`;
 const COUNT = ["none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
 const bcf = (v: number) => grouped(Math.round(Math.abs(v)));
@@ -48,14 +50,18 @@ const colours = [["product", "Product"], ["flow", "Flow"], ["pressure", "Pressur
   .join("");
 
 /** The largest borders by reported flow. Direction follows what was reported. */
-const borders = [...facts.borders].sort((a, b) => Math.abs(b.reported) - Math.abs(a.reported)).slice(0, 24);
-const most = Math.max(...borders.map((b) => Math.max(Math.abs(b.reported), Math.abs(b.hidden))));
+const crossed = (b: Border) => b.reported + b.unreported;
+const borders = [...facts.borders].sort((a, b) => Math.abs(crossed(b)) - Math.abs(crossed(a))).slice(0, 24);
+const most = Math.max(...borders.map((b) => Math.max(Math.abs(crossed(b)), Math.abs(b.hidden))));
+/** The borders whose reports leave gas out, the most first, each from the state it left. */
+const missed = facts.borders.filter((b) => b.unreported).sort((a, b) => Math.abs(b.unreported) - Math.abs(a.unreported));
+const between = (b: Border) => (b.unreported > 0 ? [b.from, b.to] : [b.to, b.from]).map((s) => facts.states[s]!).join(" to ");
 const table = borders
   .map((b) => {
-    const [from, to] = b.reported >= 0 ? [b.from, b.to] : [b.to, b.from];
-    const solved = b.hidden * Math.sign(b.reported || 1);
+    const [from, to] = crossed(b) >= 0 ? [b.from, b.to] : [b.to, b.from];
+    const solved = b.hidden * Math.sign(crossed(b) || 1);
     const bar = (v: number, kind: string) => `<span class="${kind}" style="--w:${((Math.max(0, v) / most) * 100).toFixed(1)}%">${solved < 0 && kind === "solved" ? `${bcf(v)} the other way` : bcf(v)}</span>`;
-    return `<tr><th scope="row">${escape(facts.states[from]!)} <i aria-hidden="true">→</i><span class="sr"> to </span> ${escape(facts.states[to]!)}</th><td>${bar(Math.abs(b.reported), "reported")}</td><td>${bar(solved, "solved")}</td></tr>`;
+    return `<tr><th scope="row">${escape(facts.states[from]!)} <i aria-hidden="true">→</i><span class="sr"> to </span> ${escape(facts.states[to]!)}${b.unreported ? " *" : ""}</th><td>${bar(Math.abs(crossed(b)), "reported")}</td><td>${bar(solved, "solved")}</td></tr>`;
   })
   .join("");
 
@@ -88,6 +94,7 @@ const SOURCES: [name: string, what: string, url: string][] = [
   ["National Hydrography Dataset", "Lakes, rivers and shores in the 3D view, by the USGS", "https://www.usgs.gov/national-hydrography/national-hydrography-dataset"],
   ["OpenStreetMap", "The routes close up in every state but Texas, lines in Canada and Mexico, and where each storage tank stands and how wide it is, as far as volunteers have drawn them. Open Database License", "https://www.openstreetmap.org/copyright"],
   ["Canada Energy Regulator", `Flow past ${canada.points.length} points on Canada’s pipelines, ${canada.year}. Contains information licensed under the Open Government Licence – Canada`, canada.source],
+  ["Roanoke County, Virginia", "The route of the Mountain Valley Pipeline, from FERC, the company and the state’s Department of Environmental Quality", "https://arcgis.roanokecountyva.gov/arcgisweb/rest/services/MVP/MVP_March_2021/MapServer"],
   ["US Census Bureau", "State outlines, and the middle of each town and ZIP code", "https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html"],
 ];
 
@@ -98,7 +105,7 @@ export const page = () => `<section class="nat" data-national aria-label="Nation
 <div class="nat-top">
   <div class="nat-card nat-head">
     <h1>${title("The country’s pipelines, *running*.")}</h1>
-    <p>${miles} miles from federal and Texas maps, their gas solved on your device. <button type="button" class="txt" data-do="texas" title="Every working pipeline the state has on file">Go close in Texas</button></p>
+    <p>${miles} miles from government maps, their gas solved on your device. <button type="button" class="txt" data-do="texas" title="Every working pipeline the state has on file">Go close in Texas</button></p>
     <label class="nat-find">${icon("search")}<span class="sr">Find a company, plant or state</span><input type="search" placeholder="Find a company, plant or state" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="nat-found" aria-autocomplete="list"></label>
     <ul id="nat-found" role="listbox" aria-label="Matches" hidden></ul>
   </div>
@@ -123,13 +130,14 @@ ${eyebrow("Held to the record")}
 <p class="kicker">The solver gets each state’s production and use, every power plant’s burn, what crosses the country’s edge, and EIA’s reports of gas crossing state borders. To test it, we hide a fifth of those reports, have it work them out from everything else, and go round until every border has had its turn. Here is what it said of the ${borders.length} busiest, next to what EIA reported.</p>
 <div class="nat-score"><div><b>${pct(facts.checks.error)}</b><span>average miss on a hidden border, weighted by volume, over ${facts.borders.length} state borders</span></div><div><b>${pct(facts.checks.physics_error)}</b><span>with every border hidden at once, from the pipes and the accounts alone</span></div><div><b>${pct(facts.checks.simple_rule_error)}</b><span>for the usual shortcut, sharing gas out by pipeline capacity</span></div><div><b>${pct(facts.checks.least_error)}</b><span>the least any flow could miss by, because EIA’s state accounts and border flows don’t agree with each other</span></div></div>
 <div class="nat-table"><table><caption class="sr">Gas carried between states in ${facts.year}, billion cubic feet</caption><thead><tr><th scope="col">Billion ft³ in ${facts.year}</th><th scope="col">${flag("reported", "Reported")}</th><th scope="col">${flag("modelled", "Simulated")}</th></tr></thead><tbody>${table}</tbody></table></div>
+<p class="nat-open">* EIA’s border report leaves gas out here, and its own accounts of the two states show how much: ${missed.map((b) => `${bcf(b.unreported)} billion cubic feet from ${between(b)}`).join(", and ")}. That is counted in. With ${missed.length === 1 ? "this border" : `these ${["no", "one", "two", "three", "four"][missed.length] ?? missed.length} borders`} left out altogether the average miss is ${pct(facts.checks.sound_error)}, and against EIA’s report as it stands it is ${pct(facts.checks.raw_error)}.</p>
 </section>
 <section class="wrap nat-more" id="how">
 ${eyebrow("How it works")}
 <h2>${title("Real routes, real accounts, *real physics*.")}</h2>
 <div class="nat-how">
-<div><h3>The network</h3><p>${copy(`EIA draws ${grouped(total("features") + facts.checks.without_a_line + facts.checks.converted)} separate lines, and all but ${facts.checks.without_a_line} come with a route to draw. The map leaves off ${facts.checks.converted} that show Pony Express as the gas line it was until 2014. It carries crude oil now, and it’s drawn as that. EIA has never drawn ${COUNT[facts.added.length] ?? facts.added.length} of the biggest new lines, ${new Intl.ListFormat("en").format(facts.added.filter((a) => a.layer === "gas").map((a) => a.name))} among them, so their ${grouped(Math.round(facts.added.reduce((n, a) => n + a.miles, 0)))} miles follow the routes filed with Texas. The build joins the ends that meet, then lets gas pass where lines cross or one company’s drawing breaks off, which ties ${(facts.checks.in_one_piece * 100).toFixed(1)}% of gas mileage into one system. Those ${grouped(Object.values(facts.checks.supposed).reduce((a, b) => a + b, 0))} links are the model’s own.`)}</p></div>
-<div><h3>The pipes</h3><p>${copy(`Texas and the bureau that watches the sea floor, BSEE, list the size of every pipe they oversee. So ${grouped(Math.round(total("listed") / 100) * 100)} miles of trunk line have their real size here, marked **Listed**. Everywhere else, every operator reports its miles of pipe of each diameter, state by state. In each state its largest pipe goes to its trunk lines, the ones that move the most gas or that EIA lists with the most capacity over a state border, and its smaller pipe to the rest. A line that needs more room to carry its listed capacity takes the next size its owner has there, and so does one too small for its busiest month. The line to a gas store can look idle over a year and run full in January. A line sold since the map was drawn takes its sizes from the last report of the owner it names. Those sizes are marked **Estimated**, and say whether they come from the company’s own pipe or, for a company that reports none, from the sizes common all over the country.`)}</p></div>
+<div><h3>The network</h3><p>${copy(`EIA draws ${grouped(total("features") + facts.checks.without_a_line + facts.checks.converted)} separate lines, and all but ${facts.checks.without_a_line} come with a route to draw. The map leaves off ${facts.checks.converted} that show Pony Express as the gas line it was until 2014. It carries crude oil now, and it’s drawn as that. EIA has never drawn ${COUNT[facts.added.length] ?? facts.added.length} of the biggest new lines, ${new Intl.ListFormat("en").format(facts.added.filter((a) => a.layer === "gas").map((a) => a.name))} among them, so ${grouped(Math.round(filed.reduce((n, a) => n + a.miles, 0)))} miles follow the routes filed with Texas, and ${other.map((a) => `${a.name}’s ${grouped(Math.round(a.miles))} the one ${a.route}`).join(", and ")}. The build joins the ends that meet, then lets gas pass where lines cross or one company’s drawing breaks off, which ties ${(facts.checks.in_one_piece * 100).toFixed(1)}% of gas mileage into one system. Those ${grouped(Object.values(facts.checks.supposed).reduce((a, b) => a + b, 0))} links are the model’s own.`)}</p></div>
+<div><h3>The pipes</h3><p>${copy(`Texas and the bureau that watches the sea floor, BSEE, list the size of every pipe they oversee. So ${grouped(Math.round(total("listed") / 100) * 100)} miles of trunk line have their real size here, marked **Listed**, Mountain Valley’s from the permit that FERC gave it. Everywhere else, every operator reports its miles of pipe of each diameter, state by state. In each state its largest pipe goes to its trunk lines, the ones that move the most gas or that EIA lists with the most capacity over a state border, and its smaller pipe to the rest. A line that needs more room to carry its listed capacity takes the next size its owner has there, and so does one too small for its busiest month. The line to a gas store can look idle over a year and run full in January. A line sold since the map was drawn takes its sizes from the last report of the owner it names. Those sizes are marked **Estimated**, and say whether they come from the company’s own pipe or, for a company that reports none, from the sizes common all over the country.`)}</p></div>
 <div><h3>The physics</h3><p>${copy("Gas pressure falls with friction and height, stations raise it again, and the pipes store gas as pressure. The solver is Rust, with [FrankenSim](https://frankensim.org)’s sparse factorization inside, and it runs in your browser. Stop a station and the next ones work harder, up to the horsepower each is listed with. Pressures assume stations restore 1,000 psi, a typical figure for long lines, or as much of it as their horsepower can, and the model adds a station of its own wherever a line would fall under 500, or arrive too low to join a bigger one.")}</p></div>
 <div><h3>The seasons</h3><p>${copy("Pick a month and the whole country changes. January burns far more gas than May, and much of the difference comes back out of the ground, from old gas fields, water-bearing rock and salt caverns filled over the summer. Each month’s production, use, storage and border trade are EIA’s own figures, state by state, and your browser balances the network again for every one. A store’s part in its state’s month is the part it played in the year.")}</p></div>
 <div><h3>The reports</h3><p>${copy(`Gas goes where contracts send it, and not only where it flows most easily. So each line over a state border gets a push toward the flow EIA reports there, weighed against friction, and the solver balances the whole country again with those pushes in. Fitted to every report at once, the map’s flows miss them by ${pct(facts.checks.fitted_error)}.`)}</p></div>
