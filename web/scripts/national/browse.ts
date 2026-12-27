@@ -27,8 +27,8 @@ const KINDS: [name: string, type: BrowserType, launch: Parameters<BrowserType["l
   ["safari", webkit, {}],
   ["firefox", firefox, { firefoxUserPrefs: { "webgl.force-enabled": true } }],
 ];
-/** Where a gathering line is, a gas trunk line that both EIA and the state have, one from far out, and one that isn’t open yet. */
-const GATHERS = "-102.0676,31.8974,15", TRUNK = "-102.0890,31.1505,15", LISTED = "-104.1003,31.4369,300", COMING = "-96.2030,29.7303,15";
+/** Where a gathering line is, a gas trunk line that both EIA and the state have, one from far out, one that isn’t open yet, and one that EIA never drew. */
+const GATHERS = "-102.0676,31.8974,15", TRUNK = "-102.0890,31.1505,15", LISTED = "-104.1003,31.4369,300", COMING = "-96.2030,29.7303,15", ADDED = "-98.2743,30.0713";
 const SIZES: [name: string, width: number, height: number][] = [["desk", 1440, 900], ["phone", 390, 844]];
 
 /** Waits until everything the page asked for has come. Playwright's own "networkidle" is met once a page and stays met. */
@@ -211,6 +211,17 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await shot("1-listed");
     await page.keyboard.press("Escape");
     await page.waitForSelector(".nat-stand", { state: "detached" });
+    await page.click('[data-slot="side"] [data-do="close"]');
+    // Permian Highway isn't on EIA's map. It is there from far out all the same, with its gas, and close up it is drawn once.
+    await page.goto(`${server.url.href}map/#at=${ADDED},300`);
+    await page.waitForTimeout(600);
+    const extra = await enter(), whose = /EIA hasn’t drawn it, so this is the route filed with Texas/;
+    need(`a line that EIA never drew reads ${extra.slice(0, 400)}`, /Permian Highway Pipeline [\d,.]+ miles drawn here in Texas/.test(extra) && whose.test(extra) && /Gas moving [\d.]+ (m|b)illion ft³ a day Simulated .*Pipe, as listed by Texas 42 inches Listed/i.test(extra));
+    await shot("1-added");
+    await page.click('[data-slot="side"] [data-do="close"]');
+    await near(`${ADDED},15`)();
+    const close = await enter();
+    need(`close up it reads ${close.slice(0, 400)}`, /Kinder Morgan Texas Pipeline Part of the Permian Highway pipeline, which carries gas\. Gas moving [\d.]+ (m|b)illion ft³ a day Simulated .*Pipe 42 inches across Listed/i.test(close) && !/federal map has it/.test(close));
     await page.click('[data-slot="side"] [data-do="close"]');
     // With the terminal in the middle of the screen, a click finds it there, or a finger on a phone, and so does the keyboard.
     await come();
@@ -478,14 +489,14 @@ async function corners(browser: Browser, name: string) {
       await page.keyboard.press("Enter");
       await page.click('[data-do="stand"]', { timeout: 5000 });
     };
-    // Clark County on Northern Border gives all it is listed with. With it stopped, the next station on the same line works harder until it does too, and the panel says which it is.
-    await page.goto(`${server.url.href}map/#at=-97.798,45.068,120`);
+    // Scottsville on Transco gives all it is listed with. With it stopped, the next station on the same line works harder until it does too, and the panel says which it is.
+    await page.goto(`${server.url.href}map/#at=-78.4234,37.8383,120`);
     await page.waitForSelector(settled, { timeout: 90_000 });
     await page.locator(".nat-map").focus();
     await page.keyboard.press("Enter");
     const panel = '[data-slot="side"]:not([hidden])', number = (s: string | undefined) => Number((s ?? "0").replace(/,/g, ""));
     const station = (await page.locator(panel).innerText()).replace(/\s+/g, " ");
-    if (!/Compressor station #10 - Clark County .* In South Dakota, run by .* Can give [\d,]+ hp from \d+ compressors? .* HIFLD compressor stations, 2022\./i.test(station)) failed.push(`Clark County reads ${station.slice(0, 300)}`);
+    if (!/Compressor station No\. 175 Scottsville .* In Virginia, run by .* Can give [\d,]+ hp from \d+ compressors? .* HIFLD compressor stations, 2022\./i.test(station)) failed.push(`Scottsville reads ${station.slice(0, 300)}`);
     const low = await page.locator(`${panel} [data-do="stop"]`).boundingBox(), box = await page.locator(panel).boundingBox();
     if (!low || !box || low.y + low.height > box.y + box.height) failed.push("a station's own stop button is out of sight on a desk's screen");
     const works = number(/Power it takes now\s+([\d,]+) hp, all it has/.exec(await page.locator(panel).innerText())?.[1]);
@@ -493,7 +504,7 @@ async function corners(browser: Browser, name: string) {
     await page.click(`${panel} [data-do="stop"]`);
     const load = await page.waitForFunction((where) => /Taking up its load\s+(.+), ([\d,]+) hp more, all it has/.exec(document.querySelector<HTMLElement>(where)?.innerText ?? ""), panel, { timeout: 60_000 })
       .then((found) => found.jsonValue(), () => null);
-    if (!/Deuel County/.test(load?.[1] ?? "") || number(load?.[2]) < 5000 || number(load?.[2]) > works) failed.push(`with Clark County stopped, ${load?.[0] ?? "no station takes up its load with all it has"}`);
+    if (!/Chatham/.test(load?.[1] ?? "") || number(load?.[2]) < 5000 || number(load?.[2]) > works) failed.push(`with Scottsville stopped, ${load?.[0] ?? "no station takes up its load with all it has"}`);
     // Far out in the Gulf no trench is dug. Under the harbour at Memphis the dig moves along the line to the bank.
     const wet = async (at: string, picture: string) => {
       await stand(at);
