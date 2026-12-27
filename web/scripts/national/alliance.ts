@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Facts, flowFile, type FlowFile, lines, unpack } from "../../src/national/data";
 import { FlowNet } from "../../src/national/flow";
-import { bore } from "../../src/national/look";
+import { bore, PSI } from "../../src/national/look";
 
 const data = (name: string) => readFileSync(join(import.meta.dir, "../../data/national", name));
 const net = lines(unpack(Bun.gunzipSync(data("lines.bin.gz"))));
@@ -42,13 +42,8 @@ const zAt = (p: number, warm = WARM, g = (RHO * 0.0236449) / 0.0289647) => {
 // The chart reads 0.78 where the pressure is three times the critical one and the temperature one and a half times.
 if (Math.abs(zAt(3 * 677 * 6894.757, 1.5 * 195.7, 0.6) - 0.78) > 0.01) throw Error("Z isn't what the chart gives");
 const INCHES = 36;
-/**
- * Alliance may run at 1,935 psig, 13.44 MPa (its federal pressure waiver, 71 FR 39145), and the solver holds every line to
- * 1,000 psi. Friction takes the square of the pressure down by K q², and a compressor's work goes by the ratio of its
- * pressures alone, so a line with K scaled by the square of the two tops has the same ratios everywhere, burns the same
- * fuel, and is the same problem.
- */
-const HELD = 13.44e6, TOP = 1000 * 6894.757, SCALE = (TOP / HELD) ** 2;
+/** Alliance may run at 1,935 psig, which is 13.44 MPa with the air's own pressure (its federal waiver, 71 FR 39145). */
+const HELD = 13.44e6;
 
 /* ---------- The line: the border, its seven stations in order, and the far end ---------- */
 const company = facts.companies.findIndex((c) => c.name.startsWith("Alliance Pipeline"));
@@ -62,7 +57,7 @@ for (let i = 0; i < net.gas; i++) {
     if (p[0]! > end[0]!) end = p;
   }
 }
-const stations = facts.stations.filter((s) => s.company === "Alliance Pipeline").sort((a, b) => a.x - b.x);
+const stations = facts.stations.filter((s) => s.company.startsWith("Alliance Pipeline")).sort((a, b) => a.x - b.x);
 if (stations.length !== 7) throw Error(`${stations.length} Alliance stations, not 7`);
 const stops = [border, ...stations.map((s) => [s.x * 10, s.y * 10]), end];
 const far = (a: number[], b: number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!);
@@ -84,14 +79,15 @@ const lengths = stops.slice(1).map((p, i) => far(stops[i]!, p) * wander), n = st
 const line = (q: number, zrt: number): FlowFile => {
   const f32 = (v: number[]) => Float32Array.from(v), a = Uint32Array.from(lengths, (_, i) => i), b = Uint32Array.from(lengths, (_, i) => i + 1);
   const arrays = {
-    k: f32(lengths.map((l) => (SCALE * 16 * f * zrt * RHO * RHO * l) / (Math.PI ** 2 * d ** 5))),
+    k: f32(lengths.map((l) => (16 * f * zrt * RHO * RHO * l) / (Math.PI ** 2 * d ** 5))),
     volume: f32(lengths.map((l) => (Math.PI / 4) * d * d * l)),
     bore: f32(lengths.map(() => d)),
     pipes: f32(lengths.map(() => 1)),
     flow: f32(lengths.map(() => q)),
     height: f32(stops.map(height)),
     put: f32(stops.map((_, i) => (i === 0 ? q : i === n - 1 ? -q : 0))),
-    pumping: Uint32Array.from(stops, (_, i) => (i && i < n - 1 ? 31207 : 0)),
+    pumping: Uint32Array.from(stops, (_, i) => (i && i < n - 1 ? stations[i - 1]!.hp! + 1 : 0)),
+    top: f32(stops.map(() => HELD / PSI)),
   };
   return { ...flow, places: n, runs: n - 1, a, b, flow: arrays.flow, pumping: arrays.pumping, arrays, head: { ...flow.head, rho: RHO, zrt } };
 };
@@ -112,7 +108,7 @@ for (const [i, m] of months.entries()) {
   const q = (m.border_dth * DTH) / HEAT / (m.days * 86400);
   /** The month solved with a given Z, and the Z that belongs to the pressures this gives. */
   const at = async (z: number) => {
-    const one = await FlowNet.open(wasm, line(q, z * RT)), power = one.working(), after = [...one.pressures()].map((p) => (p * HELD) / TOP);
+    const one = await FlowNet.open(wasm, line(q, z * RT)), power = one.working(), after = [...one.pressures()];
     // The pressure that a station's work raises the gas from, by the solver's own law for it (pipe.rs).
     const before = after.map((p, k) => p * (1 + (power[k]! * 0.8 * 0.231) / (q * RHO * z * RT)) ** (-1 / 0.231));
     // The mean pressure along a pipe is two thirds of (a³ − b³) / (a² − b²), for a at one end and b at the other.

@@ -58,6 +58,8 @@ export interface Lines {
   strands: Uint8Array;
   /** 1 when the size comes from the company's own report of its miles by size. */
   known: Uint8Array;
+  /** Which of `Facts.limits` says the most pressure a gas line may hold, counted from 1. 0 where nothing published does. */
+  limit: Uint16Array;
   /** Each link's shape in metres on the map, x then y, from starts[i] to starts[i + 1] points. */
   starts: Uint32Array;
   points: Float32Array;
@@ -80,8 +82,14 @@ export function lines({ head, arrays }: Packed): Lines {
     for (let j = istart[i]!; j < istart[i + 1]!; j++) put(inner, j);
     put(nodes, b[i]!);
   }
-  const { company, layer, kind, state, miles, inches, strands, known } = arrays;
-  return { links, gas: head.gas, unit, states: head.states, lower48: head.lower48, a, b, company, layer, kind, state, miles, inches, strands, known, starts, points } as Lines;
+  const { company, layer, kind, state, miles, inches, strands, known, limit } = arrays;
+  return { links, gas: head.gas, unit, states: head.states, lower48: head.lower48, a, b, company, layer, kind, state, miles, inches, strands, known, limit, starts, points } as Lines;
+}
+
+/** The most pressure a gas line may hold, lb/in², and how that is known: a kind of tag and its words. */
+export function ceiling(net: Lines, facts: Facts, link: number): { psi: number; kind: string; says: string } {
+  const paper = facts.limits[net.limit[link]! - 1];
+  return paper ? { psi: paper.psi, kind: "reported", says: `${paper.by || "Told to PHMSA"}, ${paper.year}` } : { psi: 1000, kind: "assumed", says: "Supposed" };
 }
 
 /** Lines in Canada and Mexico, from OpenStreetMap: kept as the open GeoJSON file they are published in. */
@@ -172,7 +180,10 @@ export interface Filing {
 export interface Facts {
   built: string;
   year: number;
-  totals: Record<Layer, { features: number; miles: number; sized: number; listed: number }>;
+  totals: Record<Layer, { features: number; miles: number; sized: number; listed: number }> & { gas: { limited: number } };
+  /** The published papers that say the most pressure a line may hold. `by` is empty for a company's own report of an incident
+   *  to PHMSA, and otherwise whose order or notice it is. */
+  limits: { psi: number; by: string; number: string; year: number }[];
   companies: Company[];
   stations: Station[];
   states: Record<string, string>;

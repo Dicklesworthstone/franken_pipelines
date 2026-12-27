@@ -46,6 +46,17 @@ const HELD: f64 = 1.12;
 const CLOSE: f64 = 0.01;
 /// How much harder gas finds it to pass a station backwards: the station's check valve.
 const CHECK: f64 = 1e6;
+/// The least that a check valve resists between two levels of pressure, Pa²·s²/m⁶. The metering run it stands on is only yards
+/// long, and a million times next to nothing would let gas through.
+const TIGHT: f64 = 1e18;
+/// How much less a station or a regulator between two levels of pressure holds at full flow than at none, as a share of the
+/// squared pressure. Real regulators sag by 2 to 5% of their pressure when a pilot works them, and this is 2.5%. Two that stand
+/// side by side share their load by it: without it no split between them would be likelier than another.
+const SAG: f64 = 0.05;
+/// How fast gas moves at full flow through a metering run, m/s.
+const BRISK: f64 = 10.0;
+/// Pipe that carries less than this share of all the gas moving carries none: the balance is no surer of a flow than this.
+const STILL: f64 = 1e-8;
 /// Rounds a step may take to settle. An ordinary one takes about ten, and the first after a great change up to forty.
 const ROUNDS: usize = 40;
 /// How many times over a step that circles may be halved.
@@ -92,6 +103,12 @@ struct Fit {
     lift: f64,
     /// Whether a regulator stands at the end of the run too, for the place it leads to may hold less than the one it comes from.
     regulates: bool,
+    /// How much less squared pressure it holds for each m³/s beyond its usual flow, where it stands between two levels of pressure.
+    sag: f64,
+    /// The flow it carries in the base state, m³/s, whichever way.
+    usual: f64,
+    /// Its check valve's resistance, as a multiple of the pipe's own, where that is more than [`CHECK`].
+    tight: f64,
     /// The most shaft power the station may give this run, W. Zero where none is listed: it then never adds more than `boost`.
     watts: f64,
     /// How fast `now` rises with the squared delivery pressure in the round at hand.
@@ -550,7 +567,7 @@ impl Net {
     /// Sets the pressures that go with the balanced flow, and the stations and valves that make them.
     pub fn pressurise(&mut self) -> Result<(), Refused> {
         let n = self.height.len();
-        let tiny = 1e-9 * self.throughput();
+        let (tiny, still) = (1e-9 * self.throughput(), STILL * self.throughput());
         let mut into: Vec<Vec<usize>> = vec![Vec::new(); n];
         for (i, r) in self.runs.iter().enumerate() {
             if self.flow[i].abs() > tiny && !self.fit[i].shut {
@@ -611,7 +628,12 @@ impl Net {
             if regulates {
                 (fit.way, fit.count) = (along, 1.0);
             }
-            if self.flow[i].abs() <= tiny {
+            if self.top[to] != self.top[from] {
+                let area = std::f64::consts::PI / 4.0 * r.bore * r.bore * r.pipes;
+                let full = BRISK * area * self.top[to].min(self.top[from]) / (self.gas.zrt * self.gas.rho);
+                (fit.sag, fit.usual, fit.tight) = (SAG * self.top[to].powi(2) / full, self.flow[i].abs(), TIGHT / r.k);
+            }
+            if self.flow[i].abs() <= still {
                 fit.valve = 1e15; // nothing moves here: a closed valve between two pressures
             } else if rest > 1e-9 * TOP * TOP {
                 let s = spans(up, down, fall, fit.lift).ok_or_else(|| format!("no number of stations takes run {i}'s gas along it"))?;
@@ -705,7 +727,7 @@ impl Net {
     fn law(&self, i: usize, q: f64) -> (f64, f64) {
         let f = &self.fit[i];
         let (h, s) = self.runs[i].head(&self.gas, q);
-        let m = (1.0 + f.valve) * if f.way * q < 0.0 { CHECK } else { 1.0 };
+        let m = (1.0 + f.valve) * if f.way * q < 0.0 { CHECK.max(f.tight) } else { 1.0 };
         (h * m, s * m)
     }
 
@@ -714,16 +736,19 @@ impl Net {
     /// delivery pressure, up to their listed horsepower and to the highest ratio they work across. With none listed they
     /// never add more than in the base state, nor work across a higher ratio, so they can't draw on nothing. A regulator
     /// adds less than nothing: it takes off whatever would bring its place over the most that may hold. While the run is shut
-    /// it goes on holding back the gas that stands before it.
+    /// it goes on holding back the gas that stands before it. Between two levels of pressure both sag a little as their flow
+    /// grows.
     fn work(&self, i: usize, down: f64, q: f64, began: f64) -> (f64, f64, f64) {
         let f = &self.fit[i];
+        let top = self.top[self.outlet(i)].powi(2);
+        let sagged = f.sag * (f.way * q - f.usual);
         if f.regulates {
             if f.shut {
                 return (began.min(0.0), 0.0, 0.0);
             }
-            let hold = began + GAIN * (self.top[self.outlet(i)].powi(2) - down);
+            let hold = began - sagged + GAIN * (top - down);
             if hold < 0.0 {
-                return (hold, -GAIN, 0.0);
+                return (hold, -GAIN, f.sag);
             }
         }
         if !f.lifts() || f.off || f.shut {
@@ -740,12 +765,29 @@ impl Net {
         } else {
             (f.keep * down, f.keep, 0.0)
         };
-        if hold.min(limit) <= 0.0 {
+        if f.sag > 0.0 && f.watts == 0.0 {
+            // What it holds and the most it can do sag alike, so the delivery pressure alone says which of them rules. But it never
+            // works across more than its highest ratio, or it could pump on from an empty pipe.
+            let (add, slope) = if hold < limit { (hold, -GAIN) } else { (limit, part) };
+            let (each, most) = (f.sag / top * down, f.keep.max(1.0 - f.lift.powi(-2)));
+            let add = add - sagged / top * down;
+            return if add <= 0.0 {
+                (0.0, 0.0, 0.0)
+            } else if add > most * down {
+                (most * down, most, 0.0)
+            } else {
+                (add, slope - sagged / top, each)
+            };
+        }
+        // With less than its usual flow it holds a little more, but never beyond its horsepower.
+        let (less, more) = (sagged.max(0.0), (-sagged).max(0.0));
+        let hold = hold + more;
+        if hold.min(limit) - less <= 0.0 {
             (0.0, 0.0, 0.0)
         } else if hold < limit {
-            (hold, -GAIN, 0.0)
+            (hold - less, -GAIN, f.sag)
         } else {
-            (limit, part, falls)
+            (limit - less, part, if less > 0.0 { falls + f.sag } else { falls })
         }
     }
 
@@ -760,13 +802,15 @@ impl Net {
     fn band(&self, i: usize, q: f64, began: f64) -> (f64, f64) {
         let f = &self.fit[i];
         let to = self.outlet(i);
+        let sags = began - f.sag * (f.way * q - f.usual);
         if f.regulates && (f.off || !f.lifts()) {
-            return ((self.top[to].powi(2) + began / GAIN).max(0.0), f64::INFINITY);
+            return ((self.top[to].powi(2) + sags / GAIN).max(0.0), f64::INFINITY);
         }
         let aim = self.aim[to];
-        let flat = aim + (began - f.boost.abs()) / GAIN; // where one with no figure listed does its work in the base state
-        let low = if f.watts == 0.0 && f.keep * flat >= f.boost.abs() { flat } else { (began + GAIN * aim) / (GAIN + self.most(i, q)) };
-        (low, aim + began / GAIN)
+        let from = if f.watts > 0.0 { sags.max(began) } else { began };
+        let flat = aim + (from - f.boost.abs()) / GAIN; // where one with no figure listed does its work in the base state
+        let low = if f.watts == 0.0 && f.keep * flat >= f.boost.abs() { flat } else { (from + GAIN * aim) / (GAIN + self.most(i, q)) };
+        (low, aim + sags / GAIN)
     }
 
     /// The flow at which a listed station's horsepower gives just what it would hold at this squared delivery pressure, or the
@@ -811,7 +855,7 @@ impl Net {
         let (f, k) = (&self.fit[i], self.runs[i].k * (1.0 + self.fit[i].valve).max(1e-3));
         let mut new = new;
         // No more runs back through a check valve than the pressures on it push through.
-        let leak = 2.0 * ((-f.way * push).max(0.0) / (CHECK * k)).sqrt();
+        let leak = 2.0 * ((-f.way * push).max(0.0) / (CHECK.max(f.tight) * k)).sqrt();
         if f.way * new < -leak {
             new = -f.way * leak;
         }
@@ -988,7 +1032,8 @@ impl Net {
             for (i, r) in self.runs.iter().enumerate().filter(|(i, _)| !self.fit[*i].shut) {
                 let (f, to) = (&self.fit[i], self.outlet(i));
                 let push = square[r.a] * (1.0 - f.tilt) - square[r.b] * (1.0 + f.tilt) + f.way * self.kept(i, adds[i] + f.part * square[to]);
-                let corners = (self.corner(i, p[to] * p[to], began[i]), self.corner(i, new[to] * new[to], began[i]));
+                let holds = began[i] + (f.sag * (f.usual - f.way * q[i])).max(0.0);
+                let corners = (self.corner(i, p[to] * p[to], holds), self.corner(i, new[to] * new[to], holds));
                 q[i] = self.halt(i, q[i], q[i] + stride * (flows[i] - q[i]), push, corners);
             }
             p = new;

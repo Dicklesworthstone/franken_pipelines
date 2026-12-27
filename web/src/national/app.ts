@@ -1,11 +1,11 @@
 /** The national map as a reader uses it: look, find, pick a line, shut it, and watch what the gas does. */
 import { $, $$, esc, fmt, reduced } from "../client/lib";
 import { type Calendar, calendar, columns, drawn, full, MONTHS, rock } from "./calendar";
-import { type Abroad, abroad, type Canada, type Facts, fetched, filingAt, flowFile, type Layer, LAYERS, lines, type Station, unzipped } from "./data";
+import { type Abroad, abroad, type Canada, ceiling, type Facts, fetched, filingAt, flowFile, type Layer, LAYERS, lines, type Station, unzipped } from "./data";
 import { coming, Finer, follows, pieces, shows, type Square, tints, told } from "./finer";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
-import { albers, basis, bore, type Colour, drag, gasFlow, HP, LEGEND, lonlat, long, MMCFD, nearestOn, pace, past, onList, PRODUCT, PSI, RAMP, sizeTag, speed, stroll, style, wide, within } from "./look";
+import { albers, basis, bore, type Colour, drag, gasFlow, HP, LEGEND, lonlat, long, MMCFD, MOST, nearestOn, pace, past, onList, PRODUCT, PSI, RAMP, sizeTag, speed, stroll, style, wide, within } from "./look";
 import { liquids, moving } from "./oil";
 import { patch } from "./patch";
 import type { Visit } from "./stand";
@@ -519,6 +519,8 @@ async function start() {
       const beside = net.strands[i]!;
       rows.push([onList(net.known[i]!) && beside > 1 ? `Gas moving in ${beside === 2 ? "both" : `all ${beside}`} pipes` : "Gas moving", shut ? "None: shut" : gasFlow(q), tag("modelled", "Simulated")]);
       if (p) rows.push(["Pressure", `${fmt(p / PSI)} psi`, tag("modelled", "Simulated")]);
+      const most = ceiling(net, facts, i);
+      rows.push([MOST, `${fmt(most.psi)} psi`, tag(most.kind, most.says)]);
       if (p && !shut && (!listed?.size || onList(net.known[i]!) || listed.fits(net.inches[i]!))) rows.push(["Gas speed", `${fmt(speed(q, p, net.inches[i]!, net.strands[i]!, flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
     } else {
       const m = moves(net.company[i]!, layer), l = lost(i), year = facts.companies[net.company[i]!]!.barrels_year?.[layer];
@@ -1178,6 +1180,7 @@ ${sourced(s)}${s.known < 2 ? `
         bore: bore(net.inches[link]!),
         flow: link < net.gas ? now.flow[link]! : 0,
         pressure: link < net.gas ? (now.pressure[link] ?? 0) : 0,
+        most: link < net.gas ? ceiling(net, facts, link) : undefined,
         oil: moves(net.company[link]!, layerOf(link)),
         loss: lost(link),
         running: !stopped.has(pumped(link)),

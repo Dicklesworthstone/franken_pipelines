@@ -350,10 +350,14 @@ def placed(put, places, cut):
     return out
 
 
-def lifted(n, places, runs, run, cut, g, operator):
-    """The level of a cut place that a compressor station pushes gas into: the highest that its own company's pipe is on."""
-    ends = [end for i in np.flatnonzero((run >= 0) & ((n.a == g) | (n.b == g)) & (n.operator == operator)) for end in runs[run[i]][:2] if places[end] == g]
-    return max(ends or cut, key=cut.index)
+def lifted(n, places, runs, run, cut, g, link):
+    """The level of a cut place that a compressor station pushes gas into, which is the highest that its own company's pipe is on, and
+    the link it belongs to there: the one it stands by, or if that is on a lower level, one of the company's that isn't."""
+    ours = np.flatnonzero((run >= 0) & ((n.a == g) | (n.b == g)) & (n.operator == n.operator[link]))
+    ends = [(end, int(i)) for i in ours for end in runs[run[i]][:2] if places[end] == g]
+    level = max([end for end, _ in ends] or cut, key=cut.index)
+    on = [i for end, i in ends if end == level]
+    return level, link if link in on or not on else on[0]
 
 
 def calendar(n, places, cut, path):
@@ -533,7 +537,10 @@ def main(twin, sources, out):
     power = {}
     for i, g in at.items():
         steps = cut.get(number[g])
-        listed[i]["place"] = k = lifted(n, places, runs, run, steps, g, n.operator[spots[i][1]]) if steps else number[g]
+        k = number[g]
+        if steps:
+            k, listed[i]["link"] = lifted(n, places, runs, run, steps, g, listed[i]["link"])
+        listed[i]["place"] = k
         power[k] = power.get(k, 0) + (standing[i]["hp"] or 0)
     first = np.zeros(n.count, int)
     first[n.group[::-1]] = np.arange(len(n.nodes))[::-1]

@@ -246,7 +246,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     // One that EIA has too has the solver's gas in it, and can be shut.
     await near(OURS)();
     const both = await enter();
-    need(`a mapped line on both maps reads ${both.slice(0, 400)}`, /Natural gas .*Northern Border Pipeline A main line\. It carries gas\. Gas moving [\d.]+ (m|b)illion ft³ a day Simulated Pressure [\d,]+ psi Simulated Gas speed [\d.]+ mph Simulated Pipe 42 inches across Mapped/i.test(both));
+    need(`a mapped line on both maps reads ${both.slice(0, 400)}`, /Natural gas .*Northern Border Pipeline A main line\. It carries gas\. Gas moving [\d.]+ (m|b)illion ft³ a day Simulated Pressure [\d,]+ psi Simulated The most it may hold 1,4\d\d psi (Told to )?PHMSA, \d{4} Gas speed [\d.]+ mph Simulated Pipe 42 inches across Mapped/i.test(both));
     await page.click('[data-slot="side"] [data-do="shut"]');
     need("a mapped line can't be shut", await page.waitForFunction(() => /None: shut/.test(document.querySelector('[data-slot="side"]')!.textContent!), null, { timeout: 40_000 }).then(() => true, () => false));
     await shot("1-ours");
@@ -316,7 +316,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.keyboard.press("Enter");
     await page.waitForSelector('[data-slot="side"]:not([hidden]) [data-do="shut"]', { timeout: 5000 });
     const picked = await text("side");
-    need("the picked line shows a pressure", /psi/.test(picked));
+    need("the picked line shows a pressure, and the most it may hold by whose word", /Pressure\s+[\d,]+ psi\s+Simulated\s+The most it may hold\s+1,4\d\d psi\s+(Told to )?PHMSA, \d{4}/i.test(picked));
     need("the picked line shows its product, company and length", /Natural gas/i.test(picked) && /Northern Border/.test(picked) && /miles? drawn here in Montana/.test(picked));
     need("the picked line shows its size and where that is from", /from the company’s own sizes\s+\d+ inches\s+Estimated/i.test(picked));
     // Rows whose words run into each other or out of their panel.
@@ -378,6 +378,10 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
         await shot(`4-shut-${w}`);
       }
       await page.setViewportSize({ width, height });
+      await page.click('[data-colour="pressure"]');
+      const key = (await text("legend")).replace(/\s+/g, " ");
+      need(`the key to the pressures reads ${key}`, /400 psi 1,000 2,200/.test(key));
+      await shot("4-pressure");
       await page.click('[data-colour="product"]');
     }
     await page.click('[data-do="reset"]');
@@ -434,7 +438,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     const readings = (where: string) =>
       page.evaluate((w) => Object.fromEntries([...document.querySelectorAll(`${w} dl > div`)].map((d) => [d.querySelector("dt")!.textContent!.split(",")[0]!, d.querySelector("dd")!.textContent!])), where);
     const [map, view] = [await readings('[data-slot="side"]'), await readings(".nat-stand")];
-    for (const k of ["Gas moving", "Pressure", "Gas speed", "Pipe"]) need(`${k} reads ${view[k]} in the 3D view and ${map[k]} on the map`, !!map[k] && map[k] === view[k]);
+    for (const k of ["Gas moving", "Pressure", "The most it may hold", "Gas speed", "Pipe"]) need(`${k} reads ${view[k]} in the 3D view and ${map[k]} on the map`, !!map[k] && map[k] === view[k]);
     const cramped = await crowded(".nat-stand-foot");
     need(`words in the 3D view run into each other: ${cramped}`, !cramped);
     need("every reading in the 3D view says what it is", await page.locator(".nat-stand-foot dl > div").evaluateAll((rows) => rows.length > 3 && rows.every((row) => !!row.querySelector(".flag")?.getBoundingClientRect().width)));

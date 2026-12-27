@@ -581,6 +581,36 @@ fn one_station_lifts_gas_from_a_low_line_into_a_high_one() {
 }
 
 #[test]
+fn two_stations_side_by_side_into_a_high_line_share_its_load_and_settle() {
+    // As at Coden, Alabama, where Gulfstream begins: two metering runs lift gas from one low line into two places of a high line,
+    // less than half a mile apart. The low line's far end is shut, and then opened.
+    let pipes = [(0, 1, 40.0, 0.9), (1, 2, 0.02, 0.9), (3, 4, 0.02, 0.9), (1, 3, 5.0, 0.9), (2, 4, 0.44, 0.9), (4, 5, 100.0, 0.9), (3, 6, 60.0, 0.6)];
+    let put = [420.0, 0.0, 0.0, 0.0, 0.0, -330.0, -90.0];
+    let mut n = limited(&pipes, &put, &[1_000.0, 1_000.0, 2_180.0, 1_000.0, 2_180.0, 2_180.0, 1_000.0], &[0.0; 7]);
+    assert!(n.power(1) > 0.0 && n.power(2) > 0.0, "{} and {} W", n.power(1), n.power(2));
+    for shut in [true, false] {
+        n.shut(6, shut);
+        let most = goes_on(&mut n, 600.0, 24, "one of the low line's ends");
+        assert!(most <= 12, "{most} rounds with it shut {shut}");
+        // Neither pushes gas back through the other.
+        assert!(n.flow[1] > 0.0 && n.flow[2] > 0.0, "{:?}", n.flow);
+    }
+}
+
+#[test]
+fn no_gas_seeps_from_a_high_line_into_a_low_one_past_a_station() {
+    // The station lifts from 500 lb/in² to 1,440 over a metering run of a hundred feet. Nothing comes in at the low end any more.
+    let mut n = limited(&[(0, 1, 30.0, 0.6), (1, 2, 0.02, 0.6), (2, 3, 60.0, 0.6)], &[60.0, 0.0, 0.0, -60.0], &[500.0, 500.0, 1_440.0, 1_440.0], &[0.0; 4]);
+    n.put = vec![0.0, 0.0, 60.0, -60.0];
+    n.shut(2, true);
+    for _ in 0..48 {
+        goes_on(&mut n, 1_800.0, 1, "the high line shut");
+        assert!(n.flow[1] > -0.02, "{} m³/s seeps back", n.flow[1]);
+    }
+    assert!(n.pressure[2] > 1_440.0 * PSI && n.pressure[1] < 500.0 * PSI, "{:?}", n.pressure);
+}
+
+#[test]
 fn a_station_that_lifts_from_a_low_line_leaves_nearby_gas_of_its_own_line_alone() {
     // A large stream along the high line, and a small one lifted into it at the station.
     let meet = |miles: f64| {
@@ -718,13 +748,58 @@ fn whatever_is_shut_stopped_or_asked_for_every_step_settles() {
 
 #[test]
 fn so_does_every_step_where_each_place_has_a_limit_of_its_own() {
-    // Neighbours as unlike as these meet nowhere on the map, and a step or two among them is taken in halves or quarters.
     let most = drawn(&[500.0, 750.0, 1_000.0, 1_000.0, 1_200.0, 1_440.0, 2_180.0]);
-    assert!(most <= 160, "{most} rounds");
+    assert!(most <= 90, "{most} rounds"); // a step or two among them is taken in halves
+}
+
+/// Cuts every place where pipes of unlike limits meet into one for each limit, as the map's build does: a metering run goes from
+/// each down to the next, gas enters at the highest and is taken from the lowest, and a station works for the highest.
+struct Cut {
+    runs: Vec<Run>,
+    height: Vec<f64>,
+    put: Vec<f64>,
+    listed: Vec<f64>,
+    top: Vec<f64>,
+}
+impl Cut {
+    fn new(pipes: &[(usize, usize, f64, f64)], limit: &[f64], height: &[f64], put: &[f64], listed: &[f64]) -> Cut {
+        let runs = pipes.iter().map(|&(a, b, miles, bore)| Run::pipe(&GAS, a, b, miles * MILE, bore, 1.0)).collect();
+        let mut c = Cut { runs, height: height.to_vec(), put: put.to_vec(), listed: listed.to_vec(), top: vec![0.0; put.len()] };
+        for g in 0..put.len() {
+            let mine: Vec<usize> = (0..pipes.len()).filter(|&i| pipes[i].0 == g || pipes[i].1 == g).collect();
+            let mut meet: Vec<f64> = mine.iter().map(|&i| limit[i]).collect();
+            meet.sort_by(f64::total_cmp);
+            meet.dedup();
+            c.top[g] = meet[0];
+            let mut last = g;
+            for k in 1..meet.len() {
+                let at = c.top.len();
+                c.top.push(meet[k]);
+                c.height.push(height[g]);
+                c.put.push(0.0);
+                c.listed.push(0.0);
+                for &i in mine.iter().filter(|&&i| limit[i] == meet[k]) {
+                    let r = &mut c.runs[i];
+                    *(if pipes[i].0 == g { &mut r.a } else { &mut r.b }) = at;
+                }
+                let under = || mine.iter().filter(|&&i| limit[i] <= meet[k - 1]).map(|&i| pipes[i].3);
+                let bore = under().fold(0.0, f64::max);
+                c.runs.push(Run::pipe(&GAS, at, last, 25.0 * bore, bore, under().map(|b| (b / bore).powf(2.5)).sum()));
+                last = at;
+            }
+            if last != g {
+                if put[g] > 0.0 {
+                    (c.put[last], c.put[g]) = (put[g], 0.0);
+                }
+                (c.listed[last], c.listed[g]) = (listed[g], 0.0);
+            }
+        }
+        c
+    }
 }
 
 /// Networks drawn at random, with loops, hills and stations of every size, and random things done to them and undone. Each
-/// place's limit is one of `limits`, lb/in². Returns the most rounds that a step took.
+/// pipe's limit is one of `limits`, lb/in². Returns the most rounds that a step took.
 fn drawn(limits: &[f64]) -> usize {
     let mut state: u64 = 20_261_225;
     let mut draw = |below: usize| {
@@ -756,8 +831,8 @@ fn drawn(limits: &[f64]) -> usize {
         let height: Vec<f64> = (0..places).map(|_| draw(600) as f64).collect();
         // Half the places have a station, of a hundred to fifty thousand horsepower.
         let listed: Vec<f64> = (0..places).map(|_| if draw(2) == 0 { 745.7 * 10f64.powf(2.0 + 0.27 * draw(11) as f64) } else { 0.0 }).collect();
-        let top: Vec<f64> = (0..places).map(|_| limits[if limits.len() > 1 { draw(limits.len()) } else { 0 }] * PSI).collect();
-        let runs: Vec<Run> = pipes.iter().map(|&(a, b, miles, bore)| Run::pipe(&GAS, a, b, miles * MILE, bore, 1.0)).collect();
+        let limit: Vec<f64> = pipes.iter().map(|_| limits[if limits.len() > 1 { draw(limits.len()) } else { 0 }] * PSI).collect();
+        let Cut { runs, height, put, listed, top } = Cut::new(&pipes, &limit, &height, &put, &listed);
         let mut n = Net::new(GAS, runs, height.clone(), put.clone(), listed.iter().map(|w| *w > 0.0).collect()).unwrap();
         n.listed.copy_from_slice(&listed);
         n.top.copy_from_slice(&top);
@@ -772,7 +847,7 @@ fn drawn(limits: &[f64]) -> usize {
             assert!(*p <= t * (1.0 + 1e-9), "{pipes:?} {height:?} {put:?} {listed:?} {top:?} starts over a limit: {:?}", n.pressure);
         }
         tried += 1;
-        let (run, place, dt) = (draw(pipes.len()), draw(places), [900.0, 1_800.0, 3_600.0][draw(3)]);
+        let (run, place, dt) = (draw(n.runs.len()), draw(n.put.len()), [900.0, 1_800.0, 3_600.0][draw(3)]);
         let (cut, off, need) = (draw(5) < 2, draw(5) < 2, [0.4, 0.6, 0.7, 1.0, 1.0, 1.25, 1.5][draw(7)]);
         let what =
             format!("network {tried}: {pipes:?} {height:?} {put:?} {listed:?} {top:?}, run {run} shut {cut}, place {place} stopped {off}, need {need}, {dt} s");

@@ -192,9 +192,15 @@ class Levels(unittest.TestCase):
         places, runs, _, cut = build.levels(n, places, runs, run)
         # Places are numbered 10 and up in the whole network, so its lines are too.
         n.a, n.b = n.a + 10, n.b + 10
-        self.assertEqual([build.lifted(n, places, runs, run, cut[0], 10, o) for o in "ABC"], [5, 0, 4])
+        self.assertEqual([build.lifted(n, places, runs, run, cut[0], 10, link) for link in range(3)], [(5, 0), (0, 1), (4, 2)])
+        # One by its company's lower line belongs to the higher one, which it works for, and one by the higher stays there.
+        n.operator = np.array(["A", "A", "C"])
+        self.assertEqual([build.lifted(n, places, runs, run, cut[0], 10, link) for link in range(3)], [(5, 0), (5, 0), (4, 2)])
         # One whose company has no line there works for the highest of all.
-        self.assertEqual(build.lifted(n, places, runs, run, cut[0], 10, "NOBODY"), 5)
+        n.operator = np.array(["A", "B", "C"])
+        run = run.copy()
+        run[1] = -1
+        self.assertEqual(build.lifted(n, places, runs, run, cut[0], 10, 1), (5, 1))
 
     def test_a_place_between_two_limits_is_kept_when_plain_joints_go(self):
         def places(limits):

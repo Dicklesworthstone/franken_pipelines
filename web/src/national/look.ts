@@ -27,14 +27,15 @@ export const PSI = 6894.757;
 export const MMCFD = 28316.846592 / 86400;
 /** 0 to 1 over the flows a line can carry, 10 million to 3 billion cubic feet a day, by equal ratios. */
 export const flowShare = (q: number) => Math.log(Math.max(Math.abs(q) / MMCFD, 1e-6) / 10) / Math.log(300);
-export const pressureShare = (p: number) => (p / PSI - 400) / 600;
+/** The same over the pressures that gas lines run at, 400 to 2,200 lb/in², again by equal ratios. */
+export const pressureShare = (p: number) => Math.log(Math.max(p / PSI, 1) / 400) / Math.log(5.5);
 export const sizeShare = (inches: number) => (inches - 4) / 38;
 /** The same scale for a liquids company's average, 10,000 to 2 million barrels a day. */
 export const barrelShare = (b: number) => Math.log(Math.max(b, 1) / 1e4) / Math.log(200);
 
 export const LEGEND: Record<Exclude<Colour, "product" | "company">, { name: string; marks: [share: number, text: string][] }> = {
   flow: { name: "Gas flow a day", marks: [[0, "10 million ft³"], [flowShare(170 * MMCFD), "170 million"], [1, "3 billion"]] },
-  pressure: { name: "Gas pressure", marks: [[0, "400 psi"], [0.5, "700"], [1, "1,000"]] },
+  pressure: { name: "Gas pressure", marks: [[0, "400 psi"], [pressureShare(1000 * PSI), "1,000"], [1, "2,200"]] },
   size: { name: "Pipe size", marks: [[0, "4 in"], [sizeShare(24), "24 in"], [1, "42 in"]] },
 };
 
@@ -84,6 +85,8 @@ export const basis = (known: number) => ["Pipe, from common sizes", "Pipe, from 
 /** Whether a size is the pipe's own, off a public list or from its permit, and the tag it wears. One from the rest of the line is only as good as
  *  the line is even. */
 export const onList = (known: number) => known === 2 || known === 3 || known === 5;
+/** What a panel calls the most pressure that a line may hold. */
+export const MOST = "The most it may hold";
 export const sizeTag = (known: number): [kind: string, name: string] => (onList(known) ? ["reported", "Listed"] : ["assumed", "Estimated"]);
 /** Gas speed in m/s from flow, pressure, size and the number of pipes side by side. */
 export const speed = (q: number, p: number, inches: number, strands: number, gas: { rho: number; zrt: number }) => (Math.abs(q) * gas.rho * gas.zrt) / (p * (Math.PI / 4) * bore(inches) ** 2 * strands);

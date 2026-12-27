@@ -11,7 +11,7 @@ import { PSI } from "./look";
 const read = (path: string) => new Uint8Array(readFileSync(join(import.meta.dir, "../..", path)));
 const file = flowFile(unpack(Bun.gunzipSync(read("data/national/flow.bin.gz")))), net = lines(unpack(Bun.gunzipSync(read("data/national/lines.bin.gz"))));
 const facts: Facts = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/facts.json"), "utf8"));
-const wasm = read("flow/dist/flow.wasm"), HP = 745.7, TOP = 1000 * PSI, { zrt, rho } = file.gas, rough = file.head.rough as number;
+const wasm = read("flow/dist/flow.wasm"), HP = 745.7, { zrt, rho } = file.gas, rough = file.head.rough as number;
 const { k, volume, bore, pipes, height } = file.arrays as Record<string, Float32Array>;
 
 /** A stretch of one company's trunk line: the busiest run and what follows and leads to it, to `count` listed stations. */
@@ -29,13 +29,16 @@ async function stretch(company: RegExp, count: number) {
 
 test("when a station on Northern Border stops, the map and the full day solver tell the same story", async () => {
   const { runs, places, flow, hp } = await stretch(/^Northern Border/, 3), end = places.length - 1, HOURS = 12, only = (v: Float32Array) => Float32Array.from(runs, (r) => v[r]!);
+  // At the line’s own pressure. At the 1,000 psi that the map supposes where nobody says, its gas wouldn’t get through.
+  const most = Math.max(...places.map((p) => file.arrays.top![p]!)), TOP = most * PSI;
+  expect(most).toBe(1435);
   const stations = places.flatMap((_, i) => (i && hp[i] ? [i] : [])), stops = stations[1]!;
   expect(stations.length).toBe(3);
 
   const put = Float32Array.from(places, (_, i) => (i === 0 ? flow : i === end ? -flow : 0));
   const quick = await FlowNet.open(wasm, {
     ...file, places: places.length, runs: runs.length, a: Uint32Array.from(runs, (_, i) => i), b: Uint32Array.from(runs, (_, i) => i + 1),
-    arrays: { k: only(k!), volume: only(volume!), bore: only(bore!), pipes: only(pipes!), flow: Float32Array.from(runs, () => flow), height: Float32Array.from(places, (p) => height![p]!), put, pumping: Uint32Array.from(hp, (h) => (h ? h + 1 : 0)) },
+    arrays: { k: only(k!), volume: only(volume!), bore: only(bore!), pipes: only(pipes!), flow: Float32Array.from(runs, () => flow), height: Float32Array.from(places, (p) => height![p]!), put, pumping: Uint32Array.from(hp, (h) => (h ? h + 1 : 0)), top: Float32Array.from(places, () => most) },
   } as unknown as typeof file);
 
   // The same pipes in the day solver's own words. `efficiency` carries the map's fitted resistance over.
@@ -55,14 +58,17 @@ test("when a station on Northern Border stops, the map and the full day solver t
   // They hold the same gas to begin with, so neither has more to live on than the other.
   expect(Math.abs((quick.totals().pack * rho) / day.linepack_kg[0]![1] - 1)).toBeLessThan(0.02);
   quick.stop(stops, true);
-  let apart = 0, fell = 0;
+  let apart = 0, fell = 0, rose = 0;
   for (let h = 1; h <= HOURS; h++) {
     for (let t = 0; t < 6; t++) quick.step(600);
     quick.pressures().forEach((p, i) => {
+      // The day solver is told what its first place holds. On the map gas goes on arriving there, and packs in a little.
+      if (i === 0) return void (rose = Math.max(rose, p / TOP - 1));
       apart = Math.max(apart, Math.abs(p - all.get(`p${i}`)![at(h)]!) / PSI);
       fell = Math.max(fell, (TOP - p) / PSI);
     });
   }
   expect(fell).toBeGreaterThan(250);
-  expect(apart).toBeLessThan(50); // 5% of what the line runs at
+  expect(apart).toBeLessThan(25);
+  expect(rose).toBeLessThan(0.05);
 }, 60_000);

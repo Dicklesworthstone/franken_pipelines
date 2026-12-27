@@ -68,8 +68,35 @@ test("what comes into each place goes out of it", () => {
   expect(Math.max(...left.map(Math.abs))).toBeLessThan(most * 1e-4);
 });
 
+/** Every place holds no more than its lines may, and at least half of that. */
+function within(pressures: ArrayLike<number>, when: string) {
+  const top = file.arrays.top!;
+  for (let i = 0; i < file.places; i++) {
+    const share = pressures[i]! / PSI / top[i]!;
+    if (!(share >= 0.4999 && share <= 1.0001)) throw Error(`${pressures[i]! / PSI} psi at place ${i}, which may hold ${top[i]}, in ${when}`);
+  }
+}
+
+test("each line runs at its own pressure: Gulfstream far above the rest, and none above its own limit", () => {
+  const top = file.arrays.top!, map = lines(unpack(Bun.gunzipSync(read("data/national/lines.bin.gz"))));
+  expect(Math.max(...top)).toBe(2180);
+  // Every place has the limit of a published paper, or the 1,000 psi that the map supposes.
+  const papers = new Set([1000, ...facts.limits.map((l) => l.psi)]);
+  for (const t of top) if (!papers.has(t)) throw Error(`${t} psi is nobody's figure`);
+  // A line's gas is never denser than its own paper allows, whatever joins it.
+  let held = 0;
+  for (let i = 0; i < map.gas; i++) {
+    const r = file.run[i]! - 1;
+    if (r < 0 || !map.limit[i]) continue;
+    const most = facts.limits[map.limit[i]! - 1]!.psi, mean = (start.pressures[file.a[r]!]! + start.pressures[file.b[r]!]!) / 2 / PSI;
+    if (mean > most * 1.0001) throw Error(`link ${i} runs at ${mean} psi and may hold ${most}`);
+    held += map.miles[i]! / 1000;
+  }
+  expect(Math.abs(held / facts.totals.gas.limited - 1)).toBeLessThan(0.05);
+});
+
 test("pressures stay between the lowest and highest it is told to hold", () => {
-  for (const p of start.pressures) if (!(p >= 499.9 * PSI && p <= 1000.1 * PSI)) throw Error(`${p / PSI} psi`);
+  within(start.pressures, "the year");
   expect(start.delivered).toBeCloseTo(1, 9);
   expect(start.power).toBeGreaterThan(0);
 });
@@ -109,7 +136,9 @@ test("whatever is shut, every cubic foot is accounted for", () => {
   const busy = [...start.flows.keys()].sort((a, b) => Math.abs(start.flows[b]!) - Math.abs(start.flows[a]!));
   for (const r of busy.slice(0, 20)) net.shut(r, true);
   expect(made(12)).toBeLessThan(1e-4);
-  for (const p of net.pressures()) if (!(p > 0 && p < 1130 * PSI)) throw Error(`${p / PSI} psi`);
+  net.pressures().forEach((p, i) => {
+    if (!(p > 0 && p < 1.13 * file.arrays.top![i]! * PSI)) throw Error(`${p / PSI} psi at place ${i}`);
+  });
   net.reset();
   net.need(1.5);
   expect(made(6, 1.5)).toBeLessThan(1e-4);
@@ -168,7 +197,7 @@ test("every month balances, and with its busiest line shut runs on with no gas m
       if (Math.abs(flows[r]!) > Math.abs(flows[run]!)) run = r;
     }
     expect(Math.max(...left.map(Math.abs))).toBeLessThan(Math.abs(flows[run]!) * 1e-4);
-    for (const p of net.pressures()) if (!(p >= 499.9 * PSI && p <= 1000.1 * PSI)) throw Error(`${p / PSI} psi in month ${m + 1}`);
+    within(net.pressures(), `month ${m + 1}`);
     net.shut(run, true);
     expect(made(4, 1, HOUR / 2, put)).toBeLessThan(1e-4);
   }

@@ -21,7 +21,7 @@ import { earthworks, type Heap, heap, rounded } from "./earthwork";
 import { CLEAR, farm, foot, footprints, settle } from "./farm";
 import { grass } from "./grass";
 import { type Cut, flat, type Ground, ground, laid, shores } from "./ground";
-import { albers, basis, drag, gasFlow, lonlat, PRODUCT, PSI, sizeTag, speed, stroll } from "./look";
+import { albers, basis, drag, gasFlow, lonlat, MOST, PRODUCT, PSI, sizeTag, speed, stroll } from "./look";
 import type { Moving } from "./oil";
 import type { Tank } from "./tanks";
 import { ashore } from "./water";
@@ -44,6 +44,8 @@ export interface Spot {
   /** Gas flow along the way the line is drawn, standard m³/s, and pressure, Pa. */
   flow: number;
   pressure: number;
+  /** The most pressure a gas line may hold, lb/in², and how that is known. */
+  most?: { psi: number; kind: string; says: string };
   /** What the company moves on average in a liquids line, and what friction takes there, Pa a metre. */
   oil?: Moving;
   loss?: number;
@@ -252,6 +254,7 @@ export async function open(spot: Spot): Promise<void> {
   let rows: [string, string, string, string][] = [];
   if (gas && spot.flow) rows.push(["Gas moving", gasFlow(spot.flow), "modelled", "Simulated"]);
   if (gas && spot.pressure) rows.push(["Pressure", `${fmt(spot.pressure / PSI)} psi`, "modelled", "Simulated"]);
+  if (spot.most) rows.push([MOST, `${fmt(spot.most.psi)} psi`, spot.most.kind, spot.most.says]);
   if (gas && pace) rows.push(["Gas speed", `${fmt(Math.abs(pace) * 2.23694, 1)} mph`, "modelled", "Simulated"]);
   if (spot.oil) rows.push(["In the company’s average pipe", `${fmt(spot.oil.barrels)} barrels a day`, "reported", "Reported"], ["Average speed", stroll(spot.oil.speed), "modelled", "Worked out"]);
   if (spot.loss) rows.push(["Lost to friction", drag(spot.loss), "modelled", "Simulated"]);
