@@ -36,9 +36,16 @@ from names import key
 # and 1e7 by 38, 34, 32, 36, 41 and 51%, over the shuffles seeded 0 and 1. The scores that are published use others. Two years
 # that had no part in the choice agree. They were run while Pony Express was still on the gas map: 2023 went from 43% with no
 # fit to 31%, and 2024 from 42% to 31%. A limit on how hard one report can pull was tried then too, and gained nothing.
-WEIGHT = 1e5
-# The same for what a company filed.
-OWN = 10 * WEIGHT
+#
+# That was with the totals alone. What a company filed says more, since it is about its own line, so it weighs ten times as much. Hidden
+# borders were then missed by 18.6% with 2e5 on a total and 2e6 on a filing, 18.7% with 3e5 and 3e6 and 18.9% with 5e5 and 5e6, over the
+# shuffles seeded 0, 1 and 6 to 11. The first two are level within the noise, and with the second the flows are nearer to what was filed.
+# That was before `model.JOINT`, and it hasn't been chosen again since.
+WEIGHT = 3e5
+OWN = 3e6
+# At a border where EIA's reports leave gas out, no filing says whose line took it, so there each weighs as much as a total. At its full
+# weight, all that gas went through the lines of those that filed nothing: 4.7 billion cubic feet a day down one 36-inch line out of New
+# Mexico. Hidden borders were missed by 19.2% that way, with 2e5 and 2e6.
 SHUFFLES = (2, 3, 4, 5)
 FOLDS = 5
 WIDTH = {"I": "<u4", "i": "<i4", "H": "<u2", "h": "<i2", "B": "u1", "f": "<f4"}
@@ -88,10 +95,11 @@ class Net:
     first, last            the place at each end of a link, among those that group_put and group_state are for
     owner                  the company of each link"""
 
-    def known(self, truth, filed, because):
+    def take(self, truth, filed, because, lost):
         """Takes what was reported, in million cubic feet over the year from the first state of each pair to the second: `truth` for each
-        border, and `filed` and `because` as `filings.carried` gives them."""
+        border, `filed` and `because` as `filings.carried` gives them, and `lost`, the part of `truth` that EIA's report leaves out."""
         self.truth, self.filed, self.because = truth, filed, because
+        self.raw, self.short = {p: v - lost.get(p, 0) for p, v in truth.items()}, {p for p, v in lost.items() if v}
         self.pairs, self.own_pairs = sorted(truth), sorted(filed)
         self.over = filings.over(self.first, self.last, self.first_state, self.last_state, self.group_state, self.moving)
         self.crossing = self.rows([(None, *p) for p in self.pairs])
@@ -117,7 +125,8 @@ class Net:
             hidden = set(hidden)
             every, own = [i for i, p in enumerate(self.pairs) if p not in hidden], [i for i, p in enumerate(self.own_pairs) if not self.because[p] & hidden]
             y = np.array([self.truth[self.pairs[i]] for i in every] + [self.filed[self.own_pairs[i]] for i in own])
-            told = vstack([self.crossing[every], self.own[own]], "csr"), y, np.repeat([WEIGHT, OWN], [len(every), len(own)])
+            weight = [WEIGHT] * len(every) + [WEIGHT if self.because[self.own_pairs[i]] & self.short else OWN for i in own]
+            told = vstack([self.crossing[every], self.own[own]], "csr"), y, np.array(weight)
         q, _, info = model.flows(self.places, self.a, self.b, self.k, self.put, start, reports=told)
         if not info["change"] < 1e-6:
             raise ValueError(f"the flows hadn't settled after {info['rounds']} rounds")
@@ -134,6 +143,20 @@ class Net:
     def home(self, own):
         """The border whose turn it is to be hidden when a company's filing is scored. Gas that came under the sea has none of its own."""
         return own[1:] if own[1:] in self.truth else min((p for p in self.because[own] if p in self.truth), default=None)
+
+
+class Built(Net):
+    """The gas network of any year, as `gasnet.build` gives it."""
+
+    def __init__(self, n, truth, filed, lost):
+        self.moving = np.flatnonzero(n.a != n.b)
+        self.places, self.a, self.b, self.k, self.put = n.count, n.a[self.moving], n.b[self.moving], n.k[self.moving], n.put
+        self.run, self.sign = np.full(len(n.a), -1), np.ones(len(n.a), int)
+        self.run[self.moving] = np.arange(len(self.moving))
+        self.first, self.last, self.first_state, self.last_state = n.a, n.b, n.a_state, n.b_state
+        self.group_put, self.group_state, self.owner = n.put, n.group_state, n.operator
+        gas, because, _ = filings.carried(filed, filings.passed(n))
+        self.take(truth, gas, because, lost)
 
 
 class Shipped(Net):
@@ -163,13 +186,13 @@ class Shipped(Net):
                 named[g][s] += 1
         self.group_state = np.array([c.most_common(1)[0][0] if c else "" for c in named])
         # Million cubic feet over the year, from the first state of each pair to the second.
-        self.raw = {(b["from"], b["to"]): b["reported"] * 1000 for b in self.facts["borders"]}
         named = [key(c["name"]) for c in self.facts["companies"]]
         self.owner = [named[c] for c in l["company"][:gas]]
-        self.known(
+        self.take(
             {(b["from"], b["to"]): (b["reported"] + b["unreported"]) * 1000 for b in self.facts["borders"]},
             {(f["who"], f["from"], f["to"]): f["filed"] * 1000 for f in self.facts["filed"]},
             {(f["who"], f["from"], f["to"]): {tuple(p) for p in f["because"]} for f in self.facts["filed"]},
+            {(b["from"], b["to"]): b["unreported"] * 1000 for b in self.facts["borders"]},
         )
 
     def states(self, lines, l, first, last):
@@ -245,6 +268,19 @@ def missed(said, filed):
     return sum(abs(v - filed[o]) for o, v in said.items()) / sum(abs(filed[o]) for o in said)
 
 
+def scores(net):
+    """How far the flows are off, with no fit and at borders hidden from it: against the totals, against EIA's own totals with nothing
+    added, and against what each company filed."""
+    alone, _ = net.solve(reports=False)
+    said, own = guessed(net, alone)
+    return {
+        "physics_error": round(check.error(net.between(alone), net.truth), 4),
+        "error": round(float(np.mean([check.error(s, net.truth) for s in said])), 4),
+        "raw_error": round(float(np.mean([check.error(s, net.raw) for s in said])), 4),
+        "filed": {"physics_error": round(missed(net.by_company(alone), net.filed), 4), "error": round(float(np.mean([missed(s, net.filed) for s in own])), 4)},
+    }
+
+
 def main(folder):
     net = Shipped(folder)
     alone, _ = net.solve(reports=False)
@@ -260,7 +296,7 @@ def main(folder):
     # The same against the reports as they stand, without the gas that they leave out.
     checks["raw_error"] = mean(lambda s: check.error(s, net.raw))
     # And with those borders left out. What the reports lack is worked out from the accounts that the solver starts from, so it could flatter the first.
-    sound = {p: v for p, v in net.truth.items() if v == net.raw[p]}
+    sound = {p: v for p, v in net.truth.items() if p not in net.short}
     checks["sound_error"] = mean(lambda s: check.error({p: s.get(p, 0) for p in sound}, sound))
     checks["physics_error"] = round(check.error(before, net.truth), 4)
     checks["fitted_error"] = round(check.error(after, net.truth), 4)

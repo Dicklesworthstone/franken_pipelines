@@ -117,7 +117,8 @@ test("whatever is shut, every cubic foot is accounted for", () => {
 }, 900_000); // some 15 seconds of work, and far longer on a busy machine
 
 test("left alone it doesn't drift, and a shut trunk line empties what lies beyond it", () => {
-  net.step(HOUR);
+  // Past forty rounds it is going round in a circle, and halves the step. With nothing touched there is nothing to go round for.
+  expect(net.step(HOUR)).toBeLessThanOrEqual(40);
   expect(Math.abs(net.totals().pack / start.pack - 1)).toBeLessThan(1e-7);
   net.reset();
 

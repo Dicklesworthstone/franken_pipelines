@@ -1,7 +1,7 @@
 /** The national map as a reader uses it: look, find, pick a line, shut it, and watch what the gas does. */
 import { $, $$, esc, fmt, reduced } from "../client/lib";
 import { type Calendar, calendar, columns, drawn, full, MONTHS, rock } from "./calendar";
-import { type Abroad, abroad, type Canada, type Facts, fetched, flowFile, type Layer, LAYERS, lines, type Station, unzipped } from "./data";
+import { type Abroad, abroad, type Canada, type Facts, fetched, filingAt, flowFile, type Layer, LAYERS, lines, type Station, unzipped } from "./data";
 import { coming, Finer, follows, pieces, shows, type Square, tints, told } from "./finer";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
@@ -533,6 +533,14 @@ async function start() {
     }
     if (listed?.size) rows.push(["Pipe", listed.size, tag("reported", listed.says)]);
     else rows.push([basis(net.known[i]!), `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag(...sizeTag(net.known[i]!))]);
+    const file = i < net.gas && !works ? filingAt(facts.filed, net, i, chosen.x, chosen.y) : undefined;
+    if (file) {
+      // Named the way the company's gas went. On the map it can go the other way.
+      const back = file.filed < 0, [s, t] = (back ? [file.to, file.from] : [file.from, file.to]).map((c) => esc(facts.states[c]!)), little = (v: number) => Math.abs(v) < 0.5;
+      const said = (v: number) => (little(v) ? "Next to nothing" : gasFlow((v / 0.365) * MMCFD));
+      rows.push([`Sent from ${s} to ${t}, ${facts.year}`, said(file.filed), tag("reported", "Reported")]);
+      rows.push(["On this map, fitted to that", `${said(file.solved)}${file.filed * file.solved < 0 && !little(file.solved) && !little(file.filed) ? ", the other way" : ""}`, tag("modelled", "Simulated")]);
+    }
     const st = works ? undefined : station(i), above = rows.length;
     if (st) rows.push(["Compressor station", `${esc(st.name)}${st.hp ? `, ${fmt(st.hp)} hp` : ""}`, tag("reported", "Listed")]);
     if (place >= 0 && ready) {

@@ -12,6 +12,7 @@ from functools import cache
 import numpy as np
 
 import finer
+import laid
 from fit import unpack
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -61,7 +62,12 @@ class OneRecord(unittest.TestCase):
     def test_a_line_keeps_what_the_federal_list_says_of_it(self):
         self.assertEqual(finer.offshore(sea()), ("High Island Offshore System", "", finer.PRODUCTS.index("gas"), finer.KINDS.index("offshore"), 12.75, 12.75))
         self.assertEqual(finer.offshore(sea(PPL_SIZE_CODE="06-010"))[4:], (6.63, 10.75))
-        self.assertEqual([finer.across(c) for c in ("06", "010", "08 5/8", "24", "4.5")], [6.63, 10.75, 8.62, 24, 4.5])
+        self.assertEqual([finer.across(c) for c in ("06", "010", "24", "4.5", "13")], [6.63, 10.75, 24, 4.5, 13])
+        # One pipe has one size, whichever way BSEE writes it.
+        for code, full in (("01", 1.32), ("02", "02 3/8"), ("03", "03 1/2"), ("04", "04 1/2"), ("05", 5.56), ("06", "06 5/8"), ("07", "07 5/8"), ("08", "08 5/8"),
+                           ("09", "09 5/8"), ("10", "10 3/4"), ("11", "11 3/4"), ("12", "12 3/4")):
+            self.assertEqual(finer.across(code), finer.across(full) if isinstance(full, str) else full, code)
+            self.assertEqual(laid.nominal(finer.across(code)), int(code), code)
 
     def test_a_line_that_isnt_open_yet_says_when_it_will_be(self):
         eiger = texas(OPERATOR="WWM OPERATING, LLC", SYSTEM_NAME="EIGER EXPRESS PIPELINE", COMMODITY="NATURAL GAS", SYSTEM_TYPE="Gas Transmission", DIAMETER=48, T4PERMIT="10730")

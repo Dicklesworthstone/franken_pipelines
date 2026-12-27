@@ -71,6 +71,7 @@ def build(twin, sources):
         if group_state[group[n]] == "":
             group_state[group[n]] = state[n]
     degree = np.bincount(np.concatenate([a, b]), minlength=count)
+    joints = (degree[a] > 2).astype(int) + (degree[b] > 2)
     year = facts.GasYear(twin)
     account = {s: year.account(s) for s in year.states if s not in ("AK", "HI")}
     stations = facts.stations(sources)
@@ -119,7 +120,7 @@ def build(twin, sources):
     moving = a != b
     inches, strands, factor, last = np.where(sized, real, 24.0), side.copy(), over.copy(), None
     for r in range(ROUNDS):
-        k = model.resistance(miles, inches, strands) / factor**2
+        k = model.resistance(miles, inches, strands, joints) / factor**2
         last, potential, solved = model.flows(count, a[moving], b[moving], k[moving], put, last)
         q = np.zeros(len(links))
         q[moving] = last
@@ -138,6 +139,6 @@ def build(twin, sources):
     # and a wider pipe would only draw it off the way it goes over the year.
     one = (alone > 0) & guess
     inches[one], strands[one], factor[one] = model.fitted(alone[one], inches[one], strands[one], factor[one], miles[one], owner[one], stocked)
-    k = model.resistance(miles, inches, strands) / factor**2
+    k = model.resistance(miles, inches, strands, joints) / factor**2
     q[moving], potential, solved = model.flows(count, a[moving], b[moving], k[moving], put, last)
     return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, met=met, ended=ended, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, months=months, year=year, stores=stores, stations=stations, made=made, known=np.where(sized, by, owner != ""), inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())

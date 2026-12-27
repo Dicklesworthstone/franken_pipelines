@@ -154,6 +154,21 @@ export interface Border {
   /** Million cubic feet a day. */
   capacity: number;
 }
+/** What one company's own lines carried over a state border in the year, by its filings with EIA and on this map. */
+export interface Filing {
+  who: string;
+  /** "" is the sea. */
+  from: string;
+  to: string;
+  /** Billion cubic feet over the year, from the first state to the second. */
+  filed: number;
+  /** What the map's own flows carry there, fitted to every report. */
+  solved: number;
+  /** What the model says when everything reported at this border, and at a fifth of all the others, is kept from it. */
+  hidden?: number;
+  /** The company's gas lines that pass over the border. */
+  links: number[];
+}
 export interface Facts {
   built: string;
   year: number;
@@ -162,6 +177,7 @@ export interface Facts {
   stations: Station[];
   states: Record<string, string>;
   borders: Border[];
+  filed: Filing[];
   /** Each state's gas over the year in billion cubic feet: production, use, storage and trade (EIA). */
   accounts: Record<string, Record<string, number>>;
   /** For each state whose gas EIA gives by district: the part each district made, and the year that is for. */
@@ -187,6 +203,11 @@ export interface Facts {
     /** The smallest error any flow could have, since EIA's state accounts and border flows don't agree with each other. */
     least_error: number;
     simple_rule_error: number;
+    /** Of the gas that companies filed over the state borders, the part that some line on the map could have carried there, and how far
+     * the flows are from what each filed: with its border hidden, with every border hidden, and fitted to them all. */
+    filed: { carried: number; error: number; physics_error: number; fitted_error: number };
+    /** The same scores for years that had no part in how the model or the fit is set. */
+    years: Record<string, { error: number; raw_error: number; physics_error: number; filed: { error: number; physics_error: number } }>;
     stations_on_lines: number;
     supposed: Record<string, number>;
     joined: Record<string, number>;
@@ -194,6 +215,23 @@ export interface Facts {
     /** For each distance in metres an end may be joined at: joins found from the last one out to it, and how many by chance. */
     bands: Record<Layer, [number, number, number][]>;
   };
+}
+
+/** What a gas line's company filed at a state border: one that this very line passes over, or else the nearest one, to the place picked,
+ * where its lines leave the state that this one is in. */
+export function filingAt(filed: Filing[], net: Lines, link: number, x: number, y: number): Filing | undefined {
+  const state = net.states[net.state[link]!]!, own = filed.filter((f) => f.from && f.links.some((l) => net.company[l] === net.company[link]));
+  const most = (all: Filing[]) => all.reduce<Filing | undefined>((best, f) => (best && Math.abs(best.filed) >= Math.abs(f.filed) ? best : f), undefined);
+  const here = most(own.filter((f) => f.links.includes(link)));
+  if (here || !state) return here;
+  const off = (l: number) => Math.min(...[net.starts[l]!, net.starts[l + 1]! - 1].map((k) => Math.hypot(net.points[2 * k]! - x, net.points[2 * k + 1]! - y)));
+  let near: Filing | undefined, least = Infinity;
+  for (const f of own) {
+    if (f.from !== state && f.to !== state) continue;
+    const d = Math.min(...f.links.map(off));
+    if (d < least) [near, least] = [f, d];
+  }
+  return near;
 }
 
 /** The gas network as the solver takes it. Places are where gas enters, leaves, branches or is compressed; runs join them. */

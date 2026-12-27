@@ -7,8 +7,8 @@ model takes six kinds, and the page draws none of them as pipe:
              Measured on the gas map: 1,049 such gaps, against 211 when each piece is moved 30 to 60 miles at random
   border     EIA's capacity table has a pipeline crossing a state line where the map breaks it, up to LOST apart
   crossing   two lines cross with no join there
-  ending     a line stops within HAND of another line it isn't joined to. 1,201 ends stop that near another company's line and 1,173 near
-             one of their own, against 626 and 230 when each is moved 30 to 60 miles at random
+  ending     a line stops within HAND of another company's line, or of one of its own company's that none of its lines join it to. There
+             are 1,201 and 860 such ends, against 626 and 129 when each is moved 30 to 60 miles at random
   meeting    a line that EIA never drew, or stops short, is known to meet another company's, which EIA drew some way off
   reach      a piece of network still cut off from the rest is tied to the nearest line of another piece, up to FAR away
 
@@ -108,8 +108,16 @@ def endings(nodes, links, owner):
     for i, (_, a, b, _) in enumerate(links):
         on[a].append(i)
         on[b].append(i)
-    # The links a line's end belongs with already: its own, and those that one joins at its other end.
+    # The links a line's end belongs with already: its own, those that one joins at its other end, and all that its company's lines lead to.
     kin = {n: {j for m in links[i][1:3] for j in on[m]} for n, (i, *more) in on.items() if not more and owner[i]}
+    piece = Union()
+    for _ in links:
+        piece.add()
+    for several in on.values():
+        first = {}
+        for i in several:
+            piece.join(i, first.setdefault(owner[i], i))
+    joined = lambda n, i: i in kin[n] or piece.find(i) == piece.find(on[n][0])
     ends = list(kin)
     segments = [(i, k, albers(*p), albers(*q)) for i, (*_, points) in enumerate(links) if owner[i] for k, (p, q) in enumerate(zip(points, points[1:]))]
     if not ends or not segments:
@@ -123,7 +131,7 @@ def endings(nodes, links, owner):
     where = [albers(*nodes[n][:2]) for n in ends]
     at, tied = defaultdict(list), []
     for n, p, close in zip(ends, where, cKDTree(np.array(spots)).query_ball_point(np.array(where), 1.5 * HAND)):
-        found = [(*nearest(p, *segments[s][2:]), *segments[s][:2]) for s in sorted({of[c] for c in close}) if segments[s][0] not in kin[n]]
+        found = [(*nearest(p, *segments[s][2:]), *segments[s][:2]) for s in sorted({of[c] for c in close}) if not joined(n, segments[s][0])]
         if found and (best := min(found))[0] <= HAND:
             at[best[2]].append((best[3], best[1], n))
             tied.append(n)
@@ -228,14 +236,11 @@ def gaps(nodes, links, owner, state, crossed):
                 k = int(np.argmin(d))
                 if d[k] <= LOST:
                     far.append((float(d[k]), left[k], right[int(j[k])]))
-        tied = set()
         for kind, found in (("gap", near), ("border", sorted(far))):
             for d, i, j in found:
-                # A line that breaks off and starts again has a gap even if its two halves meet somewhere else, a thousand miles on.
-                if find(ends[i]) != find(ends[j]) or (kind == "gap" and not {i, j} & tied):
+                if find(ends[i]) != find(ends[j]):
                     union[find(ends[i])] = find(ends[j])
                     made.append((ends[i], ends[j], d, kind))
-                    tied |= {i, j}
     return made
 
 

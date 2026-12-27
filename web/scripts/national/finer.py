@@ -19,6 +19,7 @@ import concurrent.futures
 import glob
 import gzip
 import json
+import math
 import os
 import re
 import sys
@@ -101,8 +102,9 @@ PRODUCED = {
     "GAS": "gas", "GASH": "gas", "BLKG": "gas", "BLGH": "gas", "G/C": "gas", "G/CH": "gas", "LIFT": "gas", "SPLY": "gas", "FLG": "gas", "NGER": "gas", "INJ": "gas",
     "OIL": "crude", "OILH": "crude", "BLKO": "crude", "BLOH": "crude", "O/W": "crude", "COND": "crude", "G/O": "crude", "G/OH": "crude", "NGL": "hgl",
 }
-# BSEE's sizes are nominal below 14 inches, where the pipe itself is wider. Its own list of codes gives these.
-ACROSS = {2: 2.88, 3: 3.5, 6: 6.63, 8: 8.63, 10: 10.75, 12: 12.75}
+# A size that BSEE gives as a whole number is nominal: below 14 inches the pipe itself is wider. These are the outside diameters of ASME
+# B36.10, 7, 9 and 11 inches from its older editions. It has no 13 inches, which stays as it is.
+ACROSS = {1: 1.32, 2: 2.38, 3: 3.5, 4: 4.5, 5: 5.56, 6: 6.63, 7: 7.63, 8: 8.63, 9: 9.63, 10: 10.75, 11: 11.75, 12: 12.75}
 BUSINESS = re.compile(r"\b(L\.?\s?L\.?C|L\.?\s?C|L\.?\s?P|INC|INCORPORATED|CO|CORP\w*|COMPANY|LTD|LLP|GP|TRUSTS?|PARTNERS\w*|PIPE\w*|GAS|OIL|ENERGY|PETROLEUM|RESOURCES|OPERAT\w*|OPER|CITY|TOWN|DIV|DIVISION|DISTRICT|UTILIT\w*|MIDSTREAM|SERVICES?|PRODUCTION|EXPLORATION|TERMINAL|FACILITIES|OFFSHORE)\b")
 # A company named after a person, as a list of surnames has it: "HUGHES, DAN A. COMPANY, L.P."
 NAMESAKE = re.compile(r"^([A-Z]+), ?([A-Z][A-Z. ]*?) +((?:COMPANY|OPERATING|OPER|OIL|NATURAL|EXPLORATIONS?|PRODUCTIONS?|INC|CO|CORP)\b.*)$")
@@ -217,7 +219,7 @@ def texan(a):
         return "carries no oil or gas"
     kind = "gathering" if "Gathering" in a["SYSTEM_TYPE"] else "transmission"
     system = SYSTEMS.get(" ".join((a["SYSTEM_NAME"] or "").split()), "") if kind == "transmission" else ""
-    size = round(float(a["DIAMETER"] or 0), 2)
+    size = hundredths(float(a["DIAMETER"] or 0))
     if later := OPENS.get((a.get("T4PERMIT") or "").strip()):
         return called(a["OPERATOR"]), later[0], PRODUCTS.index(product), KINDS.index("coming"), size, size, later[1]
     return called(a["OPERATOR"]), system, PRODUCTS.index(product), KINDS.index(kind), size, size
@@ -227,12 +229,17 @@ def is_open(row):
     return KINDS[row[3]] != "coming"
 
 
+def hundredths(inches):
+    """To two places, halves up: `round` makes 8 5/8 inches 8.62, and the lists that give two places say 8.63."""
+    return math.floor(inches * 100 + 0.5) / 100
+
+
 def across(code):
     """The inches across a pipe that BSEE calls "06", "010" or "08 5/8"."""
     whole, _, part = code.strip().partition(" ")
     if part:
         over, under = part.split("/")
-        return round(float(whole) + int(over) / int(under), 2)
+        return hundredths(float(whole) + int(over) / int(under))
     return ACROSS.get(float(whole), float(whole))
 
 

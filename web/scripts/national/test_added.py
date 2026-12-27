@@ -219,12 +219,12 @@ class AgainstTheDrawing(unittest.TestCase):
             at[a].add(line)
             at[b].add(line)
         mine = {i for i, l in enumerate(lines) if l.system == "Mountain Valley"}
-        who = defaultdict(int)
+        who = defaultdict(set)
         for a, b in met:
-            self.assertTrue(at[a] <= mine, at[a])
-            for line in at[b]:
-                who[lines[line].operator] += 1
-        self.assertEqual(set(who), {"Equitrans Inc", "Transcontinental Gas PL"})
+            whose = "Mountain Valley" if at[a] <= mine else " and ".join(sorted({lines[line].operator for line in at[a]}))
+            who[whose] |= {lines[line].operator for line in at[b]}
+        # The other that has a known meeting is Midcontinent Express, which EIA stops short of Transco's Station 85.
+        self.assertEqual(who, {"Mountain Valley": {"Equitrans Inc", "Transcontinental Gas PL"}, "Midcontinent Express Pipeline": {"Transcontinental Gas PL"}})
         # Of the lines that it crosses, one is Columbia's, where FERC has them join. No other end of a line touches it.
         over = {lines[line].operator for t in crossed for a, b in (t, t[::-1]) if at[a] <= mine for line in at[b]}
         self.assertIn("Columbia Gas Trans Co", over)

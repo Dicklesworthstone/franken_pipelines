@@ -31,7 +31,7 @@ from PIL import Image, ImageDraw
 import facts
 import finer
 from build import thin
-from finer import KINDS, PRODUCTS, SIDE, TOLERANCE, UNIT, Twins, albers, called, cut, joined, miles, national, packed, sampled
+from finer import KINDS, PRODUCTS, SIDE, TOLERANCE, UNIT, Twins, albers, called, cut, hundredths, joined, miles, national, packed, sampled
 from fit import unpack
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -76,7 +76,7 @@ def across(text):
         v = float(m[1])
         sizes.append(v / 25.4 if m[2] == "mm" or not m[2] and v > 60 else v)
     # No line on land here is over 56 inches.
-    return (round(min(sizes), 2), round(max(sizes), 2)) if sizes and 1 <= min(sizes) and max(sizes) <= 56 else (0, 0)
+    return (hundredths(min(sizes)), hundredths(max(sizes))) if sizes and 1 <= min(sizes) and max(sizes) <= 56 else (0, 0)
 
 
 def mended(text):

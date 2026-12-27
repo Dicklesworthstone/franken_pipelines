@@ -180,9 +180,9 @@ class Shipped(unittest.TestCase):
         self.assertEqual(names("Permian Highway Pipeline", "EPA"), ["285", "Big Lake", "Coyanosa", "Junction", "Lockhart", "Praha"])
         self.assertEqual(names("Rover Pipeline", "EPA"), ["Mainline Station 1", "Mainline Station 2", "Mainline Station 3"])
         self.assertGreaterEqual(len(self.on("Whistler Pipeline")), 6)
-        # In order from the north, by the horsepower of the permit.
+        # In order from the north, by the horsepower of the permit, which gives the three 171,600 in all.
         permit = sorted((-s["y"], s["name"], s["hp"], s["from"]) for s in self.on("Mountain Valley Pipeline"))
-        self.assertEqual([row[1:] for row in permit], [("Bradshaw", 89600, "FERC"), ("Harris", 78500, "FERC"), ("Stallworth", 41000, "FERC")][:: 1 if permit[0][1] == "Bradshaw" else -1])
+        self.assertEqual([row[1:] for row in permit], [("Bradshaw", 89600, "FERC"), ("Harris", 41000, "FERC"), ("Stallworth", 41000, "FERC")][:: 1 if permit[0][1] == "Bradshaw" else -1])
 
     def test_each_station_on_a_line_has_its_place_in_the_solver_with_its_power(self):
         head, a = finer.unpack(f"{DATA}/flow.bin.gz")[:2]

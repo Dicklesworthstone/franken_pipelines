@@ -239,7 +239,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     // Outside Texas the lines close up are OpenStreetMap's. One that EIA hasn't got says who runs it, what it carries and who mapped it.
     await near(MAPPED)();
     const volunteers = await enter();
-    need(`a mapped line reads ${volunteers.slice(0, 300)}`, /Ammonia NuStar Pipeline Operating Partnership Known as NuStar Ammonia Pipeline\. It carries ammonia\. Pipe 6\.62 inches across Mapped Mapped by OpenStreetMap’s volunteers, December 2026\./i.test(volunteers) && !/Railroad Commission|across Texas/.test(volunteers));
+    need(`a mapped line reads ${volunteers.slice(0, 300)}`, /Ammonia NuStar Pipeline Operating Partnership Known as NuStar Ammonia Pipeline\. It carries ammonia\. Pipe 6\.63 inches across Mapped Mapped by OpenStreetMap’s volunteers, December 2026\./i.test(volunteers) && !/Railroad Commission|across Texas/.test(volunteers));
     need("OpenStreetMap is credited by it", /Lines abroad and close up, and tanks © OpenStreetMap contributors/.test((await page.locator(".nat-credit").innerText()).replace(/\s+/g, " ")) && (await page.locator(".nat-credit").isVisible()));
     await shot("1-mapped");
     await page.click('[data-slot="side"] [data-do="close"]');
@@ -547,6 +547,14 @@ async function corners(browser: Browser, name: string) {
       const reads = (await page.locator(panel).innerText()).replace(/\s+/g, " ");
       if (!says.test(reads) || !/Power it takes now [\d,]+ hp/.test(reads)) failed.push(`a new station reads ${reads.slice(0, 400)}`);
     }
+    // Rockies Express in Indiana: the gas it told EIA that it took over the border with Ohio, beside what the map sends there.
+    await fresh(page, "-85.3,39.47525,300");
+    await page.waitForSelector(settled, { timeout: 90_000 });
+    await page.locator(".nat-map").focus();
+    await page.keyboard.press("Enter");
+    const line = (await page.locator(panel).innerText()).replace(/\s+/g, " ");
+    const sent = /Rockies Express Pipeline .* Sent from Ohio to Indiana, 2025 ([\d.]+) billion ft³ a day Reported On this map, fitted to that ([\d.]+) billion ft³ a day Simulated/i.exec(line);
+    if (Number(sent?.[1]) !== 1.93 || Math.abs(Number(sent?.[2]) - 1.93) > 0.193) failed.push(`Rockies Express near Ohio reads ${line.slice(0, 500)}`);
     // Far out in the Gulf no trench is dug. Under the harbour at Memphis the dig moves along the line to the bank.
     const wet = async (at: string, picture: string) => {
       await stand(at);

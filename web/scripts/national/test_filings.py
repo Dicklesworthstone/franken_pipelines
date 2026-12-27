@@ -3,14 +3,16 @@ import json
 import os
 import unittest
 from collections import Counter
+from types import SimpleNamespace
 
 import numpy as np
 
-import check
+import facts
 import filings
 import fit
 import model
 
+TWIN, SOURCES = os.environ.get("NATIONAL_TWIN"), os.environ.get("NATIONAL_SOURCES")
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../data/national")
 
 
@@ -24,21 +26,26 @@ def got(s, t, of, mcf):
 
 class Filings(unittest.TestCase):
     def test_a_sender_is_called_what_those_who_took_its_gas_call_it(self):
-        out = filings.transfers(
-            [sent("1OH", "OH", "IN", "rockies express pipeline limited liability company", 2_000_000), sent("1OH", "OH", "MI", "consumers energy company", 500_000)],
-            [got("OH", "IN", "rockies express pipeline limited liability company", 2_000_000.0), got("OH", "MI", "somebody else", 499_999)],
-        )
-        # The other state's filing has the volume as a number written another way.
-        self.assertEqual(out, [("", "ROCKIES EXPRESS", "OH", "IN", 2000.0), ("", "CONSUMERS ENERGY", "OH", "MI", 500.0)])
-        out = filings.transfers(
-            [sent("1OH", "OH", "IN", "rockies express pipeline limited liability company", 2_000_000.0), sent("1OH", "OH", "MI", "consumers energy company", 500_000.0)],
-            [got("OH", "IN", "rockies express pipeline limited liability company", 2_000_000.0)],
-        )
-        self.assertEqual([row[0] for row in out], ["ROCKIES EXPRESS"] * 2)
+        filed = [sent("1OH", "OH", "IN", "rockies express pipeline limited liability company", 2_000_000), sent("1OH", "OH", "MI", "consumers energy company", 500_000)]
+        # Indiana's filing of the same gas has the volume written another way. Michigan's is of another volume, so it says nothing of the sender.
+        out = filings.transfers(filed, [got("OH", "IN", "rockies express pipeline limited liability company", "2000000.0"), got("OH", "MI", "somebody else", 499_999)])
+        self.assertEqual(out, [("ROCKIES EXPRESS", "ROCKIES EXPRESS", "OH", "IN", 2000.0), ("ROCKIES EXPRESS", "CONSUMERS ENERGY", "OH", "MI", 500.0)])
+        self.assertEqual([row[0] for row in filings.transfers(filed, [got("OH", "MI", "somebody else", 499_999), got("IN", "OH", "rockies express", 2_000_000)])], ["", ""])
 
     def test_only_gas_piped_between_the_lower_48_counts(self):
-        rows = [sent("1", "OH", "IN", "a", 9e6), sent("1", "OH", "IN", "a", 9e6, by="truck"), sent("1", "MT", "CN", "a", 9e6, kind="national_or_other"), sent("1", "LA", "FX", "a", 9e6), sent("1", "AK", "WA", "a", 9e6), sent("1", "OH", "IN", "a", "")]
-        self.assertEqual(filings.transfers(rows, []), [("", "A", "OH", "IN", 9000.0)][:1])
+        rows = [
+            sent("1", "OH", "IN", "acme", 9e6),
+            sent("1", "IN", "OH", "acme", 8e6, by=""),  # not said how
+            sent("1", "OH", "IN", "acme", 7e6, by="truck"),
+            sent("1", "OH", "IN", "acme", 6e6, by="vessel"),  # as Alliance Pipeline has it in 2022
+            sent("1", "WA", "CN", "acme", 5e6, kind="national_or_other"),
+            sent("1", "WA", "MX", "acme", 5e6),  # a country that the table takes for a state
+            sent("1", "LA", "FX", "acme", 4e6),
+            sent("1", "AK", "WA", "acme", 3e6),
+            sent("1", "OH", "OH", "acme", 2e6),
+            sent("1", "OH", "IN", "acme", ""),
+        ]
+        self.assertEqual(filings.transfers(rows, []), [("", "ACME", "OH", "IN", 9000.0), ("", "ACME", "IN", "OH", 8000.0), ("", "ACME", "OH", "IN", 6000.0)])
 
     def test_names_as_the_form_has_them_find_the_company_on_the_map(self):
         for filed, on_map in (
@@ -86,15 +93,15 @@ class Carried(unittest.TestCase):
 class Small(fit.Net):
     """Two companies' lines from A to B side by side, and one of them on from B to C. 10 goes in at A; B uses 4 and C uses 6."""
 
-    def __init__(self, truth, filed, because=None):
+    def __init__(self, truth, filed, because=None, lost=None, k=1.0):
         self.places, self.a, self.b = 3, np.array([0, 0, 1]), np.array([1, 1, 2])
-        self.k, self.put = np.array([1.0, 1.0, 1.0]), np.array([10.0, -4.0, -6.0])
+        self.k, self.put = np.array([k, k, k]), np.array([10.0, -4.0, -6.0])
         self.moving, self.run, self.sign = np.arange(3), np.arange(3), np.ones(3, int)
         self.first, self.last, self.owner = self.a, self.b, ["X", "Y", "X"]
         self.group_put, self.group_state = self.put, np.array(["AA", "BB", "CC"])
         self.first_state, self.last_state = self.group_state[self.a], self.group_state[self.b]
         year = lambda v: v / model.M3S
-        self.known({p: year(v) for p, v in truth.items()}, {o: year(v) for o, v in filed.items()}, because or {o: {o[1:]} for o in filed})
+        self.take({p: year(v) for p, v in truth.items()}, {o: year(v) for o, v in filed.items()}, because or {o: {o[1:]} for o in filed}, {p: year(v) for p, v in (lost or {}).items()})
 
 
 class Fit(unittest.TestCase):
@@ -122,6 +129,34 @@ class Fit(unittest.TestCase):
         net = Small(self.truth, self.filed, {o: {o[1:], ("BB", "CC")} for o in self.filed})
         q, _ = net.solve([("BB", "CC")])
         np.testing.assert_allclose(q[:2], [5, 5], atol=1e-3)
+
+    def test_what_is_said_of_a_hidden_border_owes_nothing_to_its_report(self):
+        true = fit.hide(Small(self.truth, self.filed), None, [("AA", "BB")])
+        false = fit.hide(Small({**self.truth, ("AA", "BB"): -90.0}, {**self.filed, ("X", "AA", "BB"): -50.0, ("Y", "AA", "BB"): -40.0}), None, [("AA", "BB")])
+        self.assertEqual(true, false)
+
+    def test_a_filing_pulls_no_harder_than_a_total_where_the_reports_leave_gas_out(self):
+        """X filed 2 of the 10 that crossed, and nobody the rest. Y's line needn't be made to take all of that."""
+        k = 2e10  # friction that counts beside the weights
+        whole = Small({("AA", "BB"): 10.0}, {("X", "AA", "BB"): 2.0}, k=k)
+        short = Small({("AA", "BB"): 10.0}, {("X", "AA", "BB"): 2.0}, lost={("AA", "BB"): 8.0}, k=k)
+        self.assertEqual((whole.short, short.short), (set(), {("AA", "BB")}))
+        self.assertAlmostEqual(short.raw["AA", "BB"] * model.M3S, 2, 9)
+        strict, eased = whole.solve()[0], short.solve()[0]
+        self.assertLess(strict[0], 2.5)
+        self.assertGreater(eased[0], strict[0] + 1)
+        # A filing for another border keeps its weight.
+        other = Small({("AA", "BB"): 10.0}, {("X", "AA", "BB"): 2.0}, lost={("BB", "CC"): 8.0}, k=k)
+        np.testing.assert_allclose(other.solve()[0], strict, rtol=1e-9)
+
+    def test_a_network_fresh_from_the_build_is_fitted_like_the_one_on_the_page(self):
+        """`years.py` scores other years with it. The second link joins a place to itself, and carries nothing."""
+        small = Small(self.truth, self.filed)
+        a, b = np.array([0, 0, 0, 1]), np.array([1, 0, 1, 2])
+        n = SimpleNamespace(a=a, b=b, k=np.ones(4), put=small.put, count=3, group_state=small.group_state, a_state=small.group_state[a], b_state=small.group_state[b], operator=np.array(["X", "X", "Y", "X"]))
+        built = fit.Built(n, small.truth, [("X", "X", "AA", "BB", 8 / model.M3S), ("Y", "Y", "AA", "BB", 2 / model.M3S), ("X", "X", "BB", "CC", 6 / model.M3S)], {})
+        self.assertEqual((built.filed, built.pairs), (small.filed, small.pairs))
+        np.testing.assert_allclose(built.solve()[0], small.solve()[0], rtol=1e-9)
 
     def test_the_misses_are_added_up_over_what_was_filed(self):
         self.assertAlmostEqual(fit.missed({"a": 5.0, "b": -1.0}, {"a": 4.0, "b": -4.0, "c": 100.0}), 4 / 8)
@@ -162,21 +197,29 @@ class Shipped(unittest.TestCase):
                 self.assertAlmostEqual(said, filed, delta=1)
                 self.assertAlmostEqual(solved, filed, delta=0.1 * abs(filed) + 40)
 
+    @unittest.skipUnless(TWIN and SOURCES, "NATIONAL_TWIN and NATIONAL_SOURCES don't say where the sources are")
     def test_the_filings_add_up_to_the_totals_that_eia_publishes(self):
-        """Where every filing for a border is on a line of its own there, with none only passing through."""
-        own, through = Counter(), set()
-        for (who, s, t), f in self.filed.items():
-            own[s, t] += f["filed"]
-            if len(f["because"]) > 1 or [s, t] not in f["because"]:
-                through.add((s, t))
-        same = [abs(own[b["from"], b["to"]] - b["reported"]) <= 0.01 * abs(b["reported"]) + 5 for b in self.facts["borders"] if (b["from"], b["to"]) in own and (b["from"], b["to"]) not in through]
-        self.assertGreater(len(same), 60)
-        self.assertGreater(sum(same) / len(same), 0.6)
+        """In all four years, within a hundredth or 5 million cubic feet, at all but a few borders where a truck took what little there was."""
+        code, now = {n: c for c, n in facts.States(TWIN).names.items()}, facts.YEAR
+        self.addCleanup(setattr, facts, "YEAR", now)
+        for facts.YEAR in (2022, 2023, 2024, 2025):
+            with self.subTest(facts.YEAR):
+                eia, piped = Counter(), Counter()
+                for (x, y), (v, _) in facts.state_flows(TWIN).items():
+                    if x in code and y in code and x != y and "AK" not in (code[x], code[y]):
+                        s, t = code[x], code[y]
+                        eia[min(s, t), max(s, t)] += (v or 0) * (1 if s < t else -1)
+                for *_, s, t, v in filings.read(SOURCES, facts.YEAR):
+                    piped[min(s, t), max(s, t)] += v if s < t else -v
+                self.assertEqual(set(piped) - set(eia), set())
+                off = {p: v for p, v in eia.items() if abs(piped[p] - v) > 0.01 * abs(v) + 5}
+                self.assertLessEqual(len(off), 9)
+                self.assertLess(max(map(abs, off.values())), 4000)  # million cubic feet a year
 
     def test_nothing_else_reads_the_filings(self):
         """They never size a pipe or place gas: the modules that do can't even see them."""
         home = os.path.dirname(os.path.abspath(__file__))
-        for name in ("gasnet", "model", "facts", "ties", "check"):
+        for name in ("gasnet", "model", "facts", "ties", "check", "network"):
             with open(f"{home}/{name}.py") as f:
                 self.assertNotIn("filings", f.read(), name)
 

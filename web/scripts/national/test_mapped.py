@@ -38,7 +38,7 @@ class Tags(unittest.TestCase):
             self.assertEqual(mapped.reads(tags), why, tags)
 
     def test_sizes(self):
-        for text, inches in (('12.75"', (12.75, 12.75)), ("30 in", (30, 30)), ("24", (24, 24)), ("610", (24.02, 24.02)), ("914 mm", (35.98, 35.98)), ('20";24"', (20, 24)),
+        for text, inches in (('12.75"', (12.75, 12.75)), ("8.625 in", (8.63, 8.63)), ("30 in", (30, 30)), ("24", (24, 24)), ("610", (24.02, 24.02)), ("914 mm", (35.98, 35.98)), ('20";24"', (20, 24)),
                              ("", (0, 0)), (None, (0, 0)), ("4'", (0, 0)), ("large", (0, 0)), ('0.5"', (0, 0)), ("100 in", (0, 0))):
             self.assertEqual(mapped.across(text), inches, text)
 

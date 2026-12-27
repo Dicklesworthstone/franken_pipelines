@@ -91,7 +91,7 @@ AT_LARGE = {"KINDER MORGAN": "KINDER MORGAN", "TC": "TRANSCANADA", "TALLGRASS IN
 ALSO = {"COLUMBIA GULF": "GULF XPRESS", "GULF SOUTH": "GULF CROSSING", "MOUNTAINWEST": "OVERTHRUST"}
 
 # From FERC's certificate for the Mountain Valley Pipeline (CP16-10, 13 October 2017): name, miles from its north end, horsepower.
-PERMITTED = {"MOUNTAIN VALLEY": [("Bradshaw", 2.8, 89600), ("Harris", 77.4, 78500), ("Stallworth", 154.5, 41000)]}
+PERMITTED = {"MOUNTAIN VALLEY": [("Bradshaw", 2.7, 89600), ("Harris", 77.4, 41000), ("Stallworth", 154.5, 41000)]}
 
 STATES = "AL AR AZ CA CO CT DE FL GA IA ID IL IN KS KY LA MA MD ME MI MN MO MS MT NC ND NE NH NJ NM NV NY OH OK OR PA RI SC SD TN TX UT VA VT WA WI WV WY".split()
 # Words in a station's name that don't tell it from another.

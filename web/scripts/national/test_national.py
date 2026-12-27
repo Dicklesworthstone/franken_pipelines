@@ -185,6 +185,76 @@ class Joining(unittest.TestCase):
             self.assertAlmostEqual(math.dist(lonlat(*albers(*p)), p), 0, places=9)
 
 
+class Breaks(unittest.TestCase):
+    """Where a drawing stops short of a line that it goes on to, or breaks off and starts again."""
+
+    main = line("TRUNK", (-90.0, 40.0), (-89.0, 40.0))
+
+    def branch(self, operator, gap, long=9000):
+        """A line north from `gap` metres above the middle of the main one."""
+        x, y = albers(-90.0, 40.0)
+        u, v = albers(-89.0, 40.0)
+        x, y = (x + u) / 2, (y + v) / 2
+        return line(operator, lonlat(x, y + gap), lonlat(x, y + gap + long))
+
+    def endings(self, *lines):
+        nodes, links, _ = network.join(list(lines))
+        whole = sum(length(p) for *_, p in links)
+        made = ties.endings(nodes, links, [names.key(lines[l[0]].operator) for l in links])
+        self.assertAlmostEqual(sum(length(p) for *_, p in links), whole, delta=whole * 1e-4)
+        return nodes, links, made
+
+    def test_a_line_that_stops_just_short_of_another_ends_there(self):
+        for operator, gap, tied in (("OTHER", 20, 1), ("OTHER", 240, 1), ("OTHER", 260, 0), ("TRUNK", 240, 1), ("TRUNK", 260, 0)):
+            with self.subTest(operator=operator, gap=gap):
+                nodes, links, made = self.endings(self.main, self.branch(operator, gap))
+                self.assertEqual((len(made), len(links)), (tied, 2 + tied))
+                for m, n in made:
+                    self.assertAlmostEqual(math.dist(albers(*nodes[m][:2]), albers(*nodes[n][:2])), gap, delta=1)
+                    # The place it is tied to is in the middle of the main line, which is cut there.
+                    self.assertEqual(sum(n in l[1:3] for l in links), 2)
+
+    def test_a_line_is_not_tied_to_what_it_is_already_part_of(self):
+        # A pipe 200 m long into the main line: its free end is near the line, and joined to it already.
+        nodes, links, made = self.endings(self.main, self.branch("TRUNK", 0, long=200))
+        self.assertEqual((len(links), made), (3, []))
+
+    def test_an_end_goes_to_the_nearest_line(self):
+        x, y = albers(-89.5, 40.0)
+        far, near = (line(name, lonlat(x - 5000, y + d), lonlat(x + 5000, y + d)) for name, d in (("FAR", 200), ("NEAR", -120)))
+        nodes, links, made = self.endings(far, near, line("END", lonlat(x, y), lonlat(x + 2000, y + 30)))
+        (_, n), = [t for t in made if math.dist(albers(*nodes[t[0]][:2]), (x, y)) < 1]
+        self.assertAlmostEqual(albers(*nodes[n][:2])[1], y - 120, delta=1)
+
+    def test_a_line_known_to_end_at_another_is_tied_to_it_from_miles_off(self):
+        lines = [self.main, self.branch("STOPS SHORT", 5000)]
+        nodes, links, _ = network.join(lines)
+        end, owner = lonlat(*(np.mean([albers(-90.0, 40.0), albers(-89.0, 40.0)], 0) + [0, 5000])), [names.key(lines[l[0]].operator) for l in links]
+        places = ties.ends(nodes, links, owner, [(end, "STOPS SHORT", "TRUNK", 6000)])
+        (m, n), = ties.meetings(nodes, links, lines, places)
+        # A line due north on this map isn't quite square to the main one, so the nearest point of it is a little less far.
+        self.assertAlmostEqual(math.dist(albers(*nodes[m][:2]), albers(*nodes[n][:2])), 5000, delta=20)
+        with self.assertRaises(ValueError):  # no line of that company ends within a mile of there
+            ties.ends(nodes, links, owner, [((-89.5, 41.0), "STOPS SHORT", "TRUNK", 6000)])
+
+    def test_a_line_is_not_tied_to_one_that_its_company_leads_to_already(self):
+        """A pipe out of the main line and back to 200 m short of it, by a bend that another pipe goes on from. Joined some way round, its end is
+        no nearer to the line than the ends of any short pipe are to each other. Another company's end in the same place would be tied."""
+        x, y = albers(-89.5, 40.0)
+        out, bend = line("TRUNK", lonlat(x, y), lonlat(x, y + 900)), [lonlat(x, y + 900), lonlat(x + 700, y + 900), lonlat(x + 700, y + 200)]
+        main = line("TRUNK", lonlat(x - 40_000, y), lonlat(x, y), lonlat(x + 40_000, y))
+        self.assertEqual(self.endings(main, out, line("TRUNK", *bend))[2], [])
+        self.assertEqual(len(self.endings(main, out, line("OTHER", *bend))[2]), 1)
+
+    def test_only_what_is_apart_is_tied_across_a_gap(self):
+        """The two ends of one short pipe are near each other too, and tying them would leave it out."""
+        x, y = albers(-90.0, 40.0)
+        lines = [line("L", lonlat(x - 90_000, y), lonlat(x, y)), line("L", lonlat(x + 900, y), lonlat(x + 2100, y))]
+        nodes, links, _ = network.join(lines)
+        gaps = ties.gaps(nodes, links, ["L"] * len(links), np.full(len(nodes), "IA"), [])
+        self.assertEqual([(round(d, -2), kind) for *_, d, kind in gaps], [(900, "gap")])
+
+
 class Names(unittest.TestCase):
     def test_spellings_of_one_company_agree(self):
         for a, b in (("Transcontinental Gas Pipe Line Company, LLC", "TRANSCONTINENTAL GAS PIPE LINE CO"), ("GAS  TRANSMISSION NORTHWEST LLC", "Gas Transmission Northwest")):
@@ -216,6 +286,17 @@ class Names(unittest.TestCase):
 
 
 class Flows(unittest.TestCase):
+    def test_a_line_that_meets_others_loses_what_its_fittings_take(self):
+        """A tee, a valve and a bend at an end cost what 98 bores more of the same pipe would, however long the line."""
+        for inches in (8.0, 24.0, 42.0):
+            more = 98 * float(model.bore(inches)) / network.MILE
+            for miles in (0.05, 1.0, 60.0):
+                for joints in (0, 1, 2):
+                    self.assertAlmostEqual(float(model.resistance(miles, inches, 2, joints) / model.resistance(miles + joints * more, inches, 2)), 1, 9)
+        # On sixty miles of trunk line it is next to nothing, and on a hundred yards at a hub it is most of what there is.
+        self.assertLess(model.resistance(60, 36, 1, 2) / model.resistance(60, 36, 1), 1.003)
+        self.assertGreater(model.resistance(0.06, 36, 1, 2) / model.resistance(0.06, 36, 1), 2)
+
     def test_parallel_lines_share_by_resistance(self):
         """Head loss is k q², so a line of four times the resistance carries half as much."""
         import numpy as np
@@ -330,21 +411,6 @@ class Fitting(unittest.TestCase):
             self.assertEqual(len(parts), fit.FOLDS)
             self.assertEqual(sorted(i for p in parts for i in p), list(range(102)))
         self.assertNotEqual(fit.folds(102, 2), fit.folds(102, 3))
-
-    def test_what_is_said_of_a_hidden_border_owes_nothing_to_its_report(self):
-        class Net:
-            pairs, used = ["AB", "BC", "CD"], []
-
-            def solve(self, use, start):
-                self.used.append(use)
-                return np.zeros(1), None
-
-            def between(self, q):
-                return dict.fromkeys(self.pairs, 0.0)
-
-        net = Net()
-        self.assertEqual(fit.hide(net, None, [1]), {1: 0.0})
-        self.assertEqual(net.used, [[0, 2]])
 
     def test_a_point_is_within_a_ring_or_not(self):
         ring = np.array([[0, 0], [10, 0], [10, 10], [5, 3], [0, 10]], float)

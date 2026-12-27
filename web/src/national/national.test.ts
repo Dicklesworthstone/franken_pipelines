@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { calendar, columns, drawn, full, rock } from "./calendar";
-import { abroad, type Canada, type Facts, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
+import { abroad, type Canada, type Facts, filingAt, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
 import { downstream, painted } from "./flow";
 import { clear, crowns, flat, laid, mercator, surface, unmercator } from "./ground";
 import { albers, drag, flowShare, gasFlow, lonlat, MMCFD, nearestOn, onList, pace, past, RAMP, ramp, speed, stroll, style, wide, within } from "./look";
@@ -653,4 +653,38 @@ test("a spot is named by the state it is in, whatever line runs through it", () 
   expect(at(-87.6, 46.3)).toEqual(["MI"]); // the Upper Peninsula, a ring of its own
   expect(at(-105.5, 51)).toEqual([]); // Saskatchewan
   expect(at(-90, 27.5)).toEqual([]); // the Gulf
+});
+
+test("a line's panel has what its company filed at the border it passes over, or else at the nearest of its state", () => {
+  const middle = (l: number) => [0, 1].map((k) => (net.points[2 * net.starts[l]! + k]! + net.points[2 * net.starts[l + 1]! - 2 + k]!) / 2) as [number, number];
+  const named = (name: string) => facts.companies.findIndex((c) => c.name === name), at = (l: number) => filingAt(facts.filed, net, l, ...middle(l));
+  let checked = 0;
+  for (const f of facts.filed)
+    for (const l of f.from ? f.links : []) {
+      const got = at(l)!;
+      expect(got.links).toContain(l);
+      // Where a line passes over two borders at once, it is the one with the most gas.
+      expect(Math.abs(got.filed)).toBeGreaterThanOrEqual(Math.abs(f.filed));
+      checked++;
+    }
+  expect(checked).toBeGreaterThan(400);
+  // Rockies Express takes gas west out of Ohio. Its lines in Indiana have that border or the one with Illinois, whichever is nearer.
+  const rex = named("Rockies Express Pipeline"), pair = (f?: { from: string; to: string }) => f && `${f.from}-${f.to}`;
+  const inside = [...Array(net.gas).keys()].filter((l) => net.company[l] === rex && net.states[net.state[l]!] === "IN");
+  expect(new Set(inside.map((l) => pair(at(l))))).toEqual(new Set(["IL-IN", "IN-OH"]));
+  // A company that sends nothing over a border has nothing to say.
+  const gulf = net.company.findIndex((c, l) => l < net.gas && c === named("Gulf Coast Express"));
+  expect(gulf).toBeGreaterThanOrEqual(0);
+  expect(at(gulf)).toBeUndefined();
+});
+
+test("the flows drawn are fitted to what the companies filed, and the scores say how far off they are", () => {
+  const sum = (of: (f: (typeof facts.filed)[number]) => number) => facts.filed.reduce((n, f) => n + Math.abs(of(f)), 0);
+  const { filed, years } = facts.checks;
+  expect(sum((f) => f.solved - f.filed) / sum((f) => f.filed)).toBeCloseTo(filed.fitted_error, 3);
+  expect(filed.fitted_error).toBeLessThan(0.1);
+  expect(filed.error).toBeLessThan(filed.physics_error);
+  expect(filed.carried).toBeGreaterThan(0.95);
+  expect(Object.keys(years).sort()).toEqual(["2022", "2023", "2024"]);
+  for (const y of Object.values(years)) expect(y.error).toBeLessThan(y.physics_error);
 });

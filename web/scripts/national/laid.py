@@ -32,7 +32,7 @@ CALLED = {
     ("crude", "Gray Oak Pipeline"): "Gray Oak", ("crude", "EPIC Crude Pipeline"): "EPIC Crude",
     ("hgl", "Sand Hills"): "Sand Hills", ("hgl", "Shin Oak Pipeline"): "Shin Oak", ("hgl", "Texas Express NGL Pipeline"): "Texas Express", ("hgl", "Southern Hills"): "Southern Hills",
 }
-NOMINAL = {2.38: 2, 2.88: 2.5, 3.5: 3, 4.5: 4, 5.56: 5, 6.63: 6, 8.63: 8, 10.75: 10, 12.75: 12}
+NOMINAL = {1.32: 1, 2.38: 2, 2.88: 2.5, 3.5: 3, 4.5: 4, 5.56: 5, 6.63: 6, 7.63: 7, 8.63: 8, 9.63: 9, 10.75: 10, 11.75: 11, 12.75: 12}
 
 
 def nominal(across):

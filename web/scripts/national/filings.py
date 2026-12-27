@@ -2,14 +2,18 @@
 carried it.
 
 A company files the gas it sends out of a state, and to whom in which other state. Whoever takes it files the same gas from the other
-side. EIA's totals from state to state are the sums of these. PUDL (Catalyst Cooperative) publishes the filings as tables; web/README.md
-says how to fetch them.
+side. EIA's totals from state to state are the sums of these. PUDL (Catalyst Cooperative) publishes the filings as tables, and
+
+    python3 -B web/scripts/national/filings.py SOURCES
+
+makes plain text of the two used here. Only that needs pyarrow. web/README.md says where the tables are from.
 
 Nothing here sizes a pipe or places gas. `fit.py` fits the flows to the filings and is scored on those it was not shown.
 """
 import csv
 import os
 import re
+import sys
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -26,8 +30,25 @@ CALLED = {
     "MISSIPPI RIVER": "ENABLE MISSISSIPPI RIVER",
     "TRANSCANADA NW": "GAS TRANSMISSION NORTHWEST",
 }
+LOWER = set("AL AR AZ CA CO CT DC DE FL GA IA ID IL IN KS KY LA MA MD ME MI MN MO MS MT NC ND NE NH NJ NM NV NY OH OK OR PA RI SC SD TN TX UT VA VT WA WI WV WY".split())
 # PUDL spells the legal forms out, and the form cuts long names off in the middle of them.
 LEGAL = re.compile(r"\blimited (liab\w*( \w+)?|partnership|part\w*)\s*$", re.I)
+
+
+TABLES = ("gas_exports", "gas_imports")
+
+
+def plain(folder):
+    """Writes each table as tab-separated text, row by row as PUDL has it."""
+    import pyarrow.parquet
+
+    os.makedirs(f"{folder}/tsv", exist_ok=True)
+    for name in TABLES:
+        rows = pyarrow.parquet.read_table(f"{folder}/core_eia176__yearly_{name}.parquet").to_pylist()
+        with open(f"{folder}/tsv/{name}.tsv", "w", newline="") as f:
+            w = csv.DictWriter(f, rows[0], delimiter="\t", lineterminator="\n")
+            w.writeheader()
+            w.writerows(rows)
 
 
 def who(name):
@@ -40,23 +61,27 @@ def table(sources, name, year):
         return [r for r in csv.DictReader(f, delimiter="\t") if int(r["report_year"]) == year]
 
 
+def volume(row):
+    return float(row["volume_mcf"] or 0)
+
+
 def transfers(sent, got):
     """Every filing of gas sent by pipeline from one of the lower 48 states to another: [(sender, receiver, from, to, million cubic feet)].
+    All of it counts but what went by truck. From 2015 on just two filings between states say anything else: one leaves it blank, and in
+    2022 Alliance Pipeline has 504 billion cubic feet going from Iowa to Illinois by vessel, which EIA's totals count.
 
     The form has numbers for the companies that file and names only for those they deal with. So a sender is called what the
     companies that took its gas call it: the same gas, from one state to the other, in both their filings."""
     taken, called = defaultdict(list), defaultdict(Counter)
     for r in got:
-        taken[r["supplier_location"], r["operating_state"], r["volume_mcf"]].append(r)
+        taken[r["supplier_location"], r["operating_state"], volume(r)].append(r)
     for r in sent:
-        gas = float(r["volume_mcf"] or 0)
-        for t in taken[r["operating_state"], r["recipient_location"], r["volume_mcf"]] if gas else ():
-            called[r["operator_id_eia"]][who(t["supplier_name"])] += gas
+        for t in taken[r["operating_state"], r["recipient_location"], volume(r)] if volume(r) else ():
+            called[r["operator_id_eia"]][who(t["supplier_name"])] += volume(r)
     out = []
     for r in sent:
-        gas = float(r["volume_mcf"] or 0)
-        s, t = r["operating_state"], r["recipient_location"]
-        if gas and r["recipient_location_type"] == "subnational" and r["mode_of_transportation"] == "pipeline" and not {s, t} & {"FX", "AK", "HI"}:
+        gas, s, t = volume(r), r["operating_state"], r["recipient_location"]
+        if gas and s != t and {s, t} <= LOWER and r["mode_of_transportation"] != "truck":
             names = called.get(r["operator_id_eia"])
             out.append((names.most_common(1)[0][0] if names else "", who(r["recipient_name"]), s, t, gas / 1000))
     return out
@@ -123,3 +148,7 @@ def path(beside, s, t, sea=False):
     while came[way[-1]] is not None:
         way.append(came[way[-1]])
     return way[::-1]
+
+
+if __name__ == "__main__":
+    plain(os.path.join(sys.argv[1], "eia-176"))

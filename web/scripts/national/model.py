@@ -44,13 +44,19 @@ def bore(inches):
 
 # Miles. A drawn link of no length still has to have some resistance and hold some gas.
 SHORTEST = 0.01
+# What gas loses at the end of a line that meets others, as lengths of its own bore: a tee taken by its branch, an open gate valve and a
+# bend, by the usual tables of fittings. Without it the shortest pieces at a hub have almost no resistance: any difference in pressure
+# drives gas round them, and the browser's solver goes round with it (246 rounds for a step at rest at Waha, and not 2).
+JOINT = 60 + 8 + 30
 
 
-def resistance(miles_long, inches, strands):
-    """K in p1² - p2² = K q|q|, with pressure in pascals and q in standard cubic metres a second."""
+def resistance(miles_long, inches, strands, joints=0):
+    """K in p1² - p2² = K q|q|, with pressure in pascals and q in standard cubic metres a second. `joints` is how many of the line's two
+    ends meet other lines."""
     d = bore(inches)
+    long = np.maximum(miles_long, SHORTEST) * MILE + JOINT * d * joints
     f = (-1.8 * np.log10((ROUGH / d / 3.7) ** 1.11)) ** -2
-    return 16 * f * ZRT * RHO**2 * np.maximum(miles_long, SHORTEST) * MILE / (np.pi**2 * d**5) / np.asarray(strands, float) ** 2
+    return 16 * f * ZRT * RHO**2 * long / (np.pi**2 * d**5) / np.asarray(strands, float) ** 2
 
 
 def merged(count, ties):
