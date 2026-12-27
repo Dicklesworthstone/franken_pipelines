@@ -27,8 +27,8 @@ const KINDS: [name: string, type: BrowserType, launch: Parameters<BrowserType["l
   ["safari", webkit, {}],
   ["firefox", firefox, { firefoxUserPrefs: { "webgl.force-enabled": true } }],
 ];
-/** Where a gathering line is, and a gas trunk line that both EIA and the state have. */
-const GATHERS = "-102.0676,31.8974,15", TRUNK = "-102.0890,31.1505,15";
+/** Where a gathering line is, a gas trunk line that both EIA and the state have, one from far out, and one that isn’t open yet. */
+const GATHERS = "-102.0676,31.8974,15", TRUNK = "-102.0890,31.1505,15", LISTED = "-104.1003,31.4369,300", COMING = "-96.2030,29.7303,15";
 const SIZES: [name: string, width: number, height: number][] = [["desk", 1440, 900], ["phone", 390, 844]];
 
 /** Waits until everything the page asked for has come. Playwright's own "networkidle" is met once a page and stays met. */
@@ -153,6 +153,10 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     squares.length = 0;
     const near = (at: string) => async () => {
       await page.goto(`${server.url.href}map/#at=${at}`);
+      // The open map goes there too, and Safari takes a download that a reload cuts off for an error. Only what comes after it is counted.
+      await page.waitForTimeout(300);
+      await come();
+      squares.length = 0;
       await page.reload();
       await page.waitForSelector("[data-national][data-solved][data-near]", { timeout: 60_000 });
       await come();
@@ -182,9 +186,30 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     // A trunk line that EIA has too: who runs it today and its real size, with the solver's gas and the way in beside it.
     await near(TRUNK)();
     const trunk = await enter();
-    need(`a trunk line on both maps reads ${trunk.slice(0, 400)}`, /Natural gas .+ Gas moving [\d.,]+ (m|b)illion ft³ a day Simulated .*Pipe [\d.]+ inches across Listed .*Listed by the Railroad Commission of Texas, December 2026\./i.test(trunk) && !/Gas speed|Estimated/.test(trunk));
+    need(`a trunk line on both maps reads ${trunk.slice(0, 400)}`, /Natural gas .+ Gas moving (in both pipes )?[\d.,]+ (m|b)illion ft³ a day Simulated .*Pipe [\d.]+ inches across Listed .*Listed by the Railroad Commission of Texas, December 2026\./i.test(trunk) && !/Estimated/.test(trunk));
     need("a trunk line on both maps has no way to stand beside it", (await page.locator('[data-slot="side"] [data-do="stand"]').count()) === 1);
     await shot("1-trunk");
+    await page.click('[data-slot="side"] [data-do="close"]');
+    // The state lists a line from the day it has a permit. One that isn't open yet is dashed, and says when it will be.
+    await near(COMING)();
+    const later = await enter(), key = (await page.locator('[data-slot="spots"]').textContent()) ?? "";
+    need(`a line that isn’t open reads ${later.slice(0, 300)}`, /Not open yet .*The Eiger Express pipeline will carry gas\. It’s due to open in mid-2028\. Pipe 48 inches across Listed/i.test(later));
+    need(`the key by it reads ${key}`, key.includes("Dashed: not open yet"));
+    await shot("1-coming");
+    await page.click('[data-slot="side"] [data-do="close"]');
+    // From far out only the national map's own lines are drawn. One that Texas lists has its real size there too, and in the 3D view.
+    // Its address is put into the bar of the open map, which goes there without being loaded again.
+    await page.goto(`${server.url.href}map/#at=${LISTED}`);
+    await page.waitForTimeout(600);
+    const real = /Pipe, as listed by Texas 42 inches Listed/i, far = await enter();
+    need(`a listed trunk line from far out reads ${far.slice(0, 300)}`, /Comanche Trail/.test(far) && real.test(far));
+    await page.click('[data-slot="side"] [data-do="stand"]');
+    await page.waitForSelector(".nat-stand-foot dl", { timeout: 60_000 });
+    const ground = (await page.locator(".nat-stand-foot").innerText()).replace(/\s+/g, " ");
+    need(`its 3D view reads ${ground.slice(0, 300)}`, real.test(ground));
+    await shot("1-listed");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".nat-stand", { state: "detached" });
     await page.click('[data-slot="side"] [data-do="close"]');
     // With the terminal in the middle of the screen, a click finds it there, or a finger on a phone, and so does the keyboard.
     await come();
@@ -457,22 +482,22 @@ async function corners(browser: Browser, name: string) {
       await page.keyboard.press("Enter");
       await page.click('[data-do="stand"]', { timeout: 5000 });
     };
-    // Appomattox gives all it is listed with. With it stopped, the next station on the same line works harder until it does too, and the panel says which it is.
-    await page.goto(`${server.url.href}map/#at=-78.874,37.345,120`);
+    // Clark County on Northern Border gives all it is listed with. With it stopped, the next station on the same line works harder until it does too, and the panel says which it is.
+    await page.goto(`${server.url.href}map/#at=-97.798,45.068,120`);
     await page.waitForSelector(settled, { timeout: 90_000 });
     await page.locator(".nat-map").focus();
     await page.keyboard.press("Enter");
     const panel = '[data-slot="side"]:not([hidden])', number = (s: string | undefined) => Number((s ?? "0").replace(/,/g, ""));
     const station = (await page.locator(panel).innerText()).replace(/\s+/g, " ");
-    if (!/Compressor station No\. 170 Appomattox .* In Virginia, run by .* Can give [\d,]+ hp from \d+ compressors .* HIFLD compressor stations, 2022\./i.test(station)) failed.push(`Appomattox reads ${station.slice(0, 300)}`);
+    if (!/Compressor station #10 - Clark County .* In South Dakota, run by .* Can give [\d,]+ hp from \d+ compressors? .* HIFLD compressor stations, 2022\./i.test(station)) failed.push(`Clark County reads ${station.slice(0, 300)}`);
     const low = await page.locator(`${panel} [data-do="stop"]`).boundingBox(), box = await page.locator(panel).boundingBox();
     if (!low || !box || low.y + low.height > box.y + box.height) failed.push("a station's own stop button is out of sight on a desk's screen");
     const works = number(/Power it takes now\s+([\d,]+) hp, all it has/.exec(await page.locator(panel).innerText())?.[1]);
     if (works < 5000) failed.push(`a large station takes ${works} hp, or isn't said to give all it has`);
     await page.click(`${panel} [data-do="stop"]`);
-    await page.waitForFunction(() => parseFloat(document.querySelector('[data-slot="hours"]')?.textContent ?? "") >= 4, undefined, { timeout: 60_000 });
-    const load = /Taking up its load\s+(.+), ([\d,]+) hp more, all it has/.exec(await page.locator(panel).innerText());
-    if (!/Chatham/.test(load?.[1] ?? "") || number(load?.[2]) < 5000 || number(load?.[2]) > works) failed.push(`with Appomattox stopped, ${load?.[0] ?? "no station takes up its load with all it has"}`);
+    const load = await page.waitForFunction((where) => /Taking up its load\s+(.+), ([\d,]+) hp more, all it has/.exec(document.querySelector<HTMLElement>(where)?.innerText ?? ""), panel, { timeout: 60_000 })
+      .then((found) => found.jsonValue(), () => null);
+    if (!/Deuel County/.test(load?.[1] ?? "") || number(load?.[2]) < 5000 || number(load?.[2]) > works) failed.push(`with Clark County stopped, ${load?.[0] ?? "no station takes up its load with all it has"}`);
     // Far out in the Gulf no trench is dug. Under the harbour at Memphis the dig moves along the line to the bank.
     const wet = async (at: string, picture: string) => {
       await stand(at);

@@ -9,9 +9,11 @@ import { type Colour, hue, PRODUCT, ramp, sizeShare } from "./look";
 import type { Shapes, View } from "./map";
 
 /** What one kind of line is: who runs it, the pipeline's own name if it is a known one, what it carries (by its place in `CARRIED`),
- *  whether it moves that on, gathers it from wells or lies offshore, and the least and most inches across. The last kind is a stretch of
- *  the national map's own line, carried over because neither list has a line there. */
-export type Row = [operator: string, system: string, carries: number, kind: 0 | 1 | 2 | 3, least: number, most: number];
+ *  whether it moves that on, gathers it from wells or lies offshore, and the least and most inches across. The fourth kind is a stretch of
+ *  the national map's own line, carried over because neither list has a line there. The last isn't open yet, and says when it will be if
+ *  its owner has. */
+export type Row = [operator: string, system: string, carries: number, kind: 0 | 1 | 2 | 3 | 4, least: number, most: number, opens?: string];
+export const coming = (r: Row) => r[3] === 4;
 export interface Square extends Shapes {
   rows: Row[];
   /** Each line's row. */
@@ -57,6 +59,7 @@ export function tints(rows: Row[], by: Colour, shown: ReadonlySet<Layer>, quiet:
     if (quiet) c = c.map((v) => v * 0.3 + 18);
     // The gathering lines step back a little, so that the lines they lead to stand out among them.
     else if (by === "product" && r[3] === 1) c = c.map((v) => v * 0.8);
+    else if (coming(r)) c = c.map((v) => v * 0.6 + 12);
     out.set([...c, Math.max(1, Math.round((0.5 + (Math.min(size, 48) / 42) * 1.6) * 16))], i * 4);
   });
   return out;
@@ -66,11 +69,23 @@ export function tints(rows: Row[], by: Colour, shown: ReadonlySet<Layer>, quiet:
 export const follows = (by: Colour, quiet: boolean) => quiet || by === "flow" || by === "pressure" || by === "company";
 /** Bytes to a straight piece in `pieces`. */
 export const PIECE = 28;
+/** Metres to a dash, and to the gap after it, of a line that isn't open yet. */
+export const DASH = 1500;
+/** Metres along a line. */
+const long = (s: Square, line: number) => {
+  let sum = 0;
+  for (let j = s.starts[line]!; j < s.starts[line + 1]! - 1; j++) sum += Math.hypot(s.points[j * 2 + 2]! - s.points[j * 2]!, s.points[j * 2 + 3]! - s.points[j * 2 + 1]!);
+  return sum;
+};
 /** The straight pieces of a square's lines as the graphics chip takes them: x0 y0 x1 y1 in metres, the tint, the national map's link and
  *  the metres gone since the line began. The link is one more than its number, and 0 for none. Its top bit says that this line was drawn
  *  the other way about. */
 export function pieces(s: Square, tint: Uint8Array, national: Shapes): Uint8Array<ArrayBuffer> {
-  const n = s.points.length / 2 - s.links, f = new Float32Array((n * PIECE) / 4), whole = new Uint32Array(f.buffer), out = new Uint8Array(f.buffer);
+  let n = s.points.length / 2 - s.links;
+  const dashed = Array.from(s.row, (r) => coming(s.rows[r]!));
+  // A dash more for each stretch of the line, and one for each piece it is in.
+  dashed.forEach((is, i) => is && (n += Math.ceil(long(s, i) / DASH / 2) + 1));
+  const f = new Float32Array((n * PIECE) / 4), whole = new Uint32Array(f.buffer), out = new Uint8Array(f.buffer);
   let k = 0;
   for (let i = 0; i < s.links; i++) {
     const at = s.row[i]! * 4;
@@ -82,12 +97,22 @@ export function pieces(s: Square, tint: Uint8Array, national: Shapes): Uint8Arra
       const same = (p[b * 2]! - p[a * 2]!) * (s.points[to * 2]! - s.points[from * 2]!) + (p[b * 2 + 1]! - p[a * 2 + 1]!) * (s.points[to * 2 + 1]! - s.points[from * 2 + 1]!);
       says = (link + 1 + (same < 0 ? 0x80000000 : 0)) >>> 0;
     }
-    for (let j = from, gone = 0; j < to; j++, k += 7) {
-      f.set(s.points.subarray(j * 2, j * 2 + 4), k);
+    const put = (x0: number, y0: number, x1: number, y1: number, gone: number) => {
+      f.set([x0, y0, x1, y1], k);
       out.set(tint.subarray(at, at + 4), k * 4 + 16);
       whole[k + 5] = says;
       f[k + 6] = gone;
-      gone += Math.hypot(f[k + 2]! - f[k]!, f[k + 3]! - f[k + 1]!);
+      k += 7;
+    };
+    for (let j = from, gone = 0; j < to; j++) {
+      const [x0, y0, x1, y1] = s.points.subarray(j * 2, j * 2 + 4) as unknown as [number, number, number, number], length = Math.hypot(x1 - x0, y1 - y0);
+      if (!dashed[i]) put(x0, y0, x1, y1, gone);
+      else
+        for (let d = Math.floor(gone / DASH / 2); length && d * DASH * 2 < gone + length; d++) {
+          const a = Math.max(0, d * DASH * 2 - gone) / length, b = Math.min(length, (d * 2 + 1) * DASH - gone) / length;
+          if (b > a) put(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, x0 + (x1 - x0) * b, y0 + (y1 - y0) * b, gone + a * length);
+        }
+      gone += length;
     }
   }
   return out.subarray(0, k * 4);
@@ -150,16 +175,17 @@ export class Finer {
 }
 
 /** What the panel says of a line. */
-export function told([operator, system, carries, kind, least, most]: Row) {
+export function told([operator, system, carries, kind, least, most, opens]: Row) {
   const { name, what, colour, layer } = CARRIED[carries]!;
   return {
     name,
     colour,
     layer,
-    kind: ["", "Gathering line", "Offshore line", ""][kind]!,
+    kind: ["", "Gathering line", "Offshore line", "", "Not open yet"][kind]!,
     operator: operator || "Operator not given",
     words:
-      kind === 2 ? `A line under federal waters. It carries ${what} between platforms, or to shore.`
+      kind === 4 ? `The ${system} pipeline will carry ${what}${opens ? `. It’s due to open in ${opens}` : " once it opens"}.`
+      : kind === 2 ? `A line under federal waters. It carries ${what} between platforms, or to shore.`
       : kind === 1 ? `It takes ${what} from the wells to a plant, to tanks or to a larger line.`
       : system ? `Part of the ${system} pipeline, which carries ${what}.`
       : `It moves ${what} on across Texas.`,

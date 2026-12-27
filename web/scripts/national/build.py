@@ -169,8 +169,11 @@ def liquid(twin, layer, lines, states, sizes, barrels):
     pool, reported, other, moved = reports(layer, drawn, sizes, barrels)
     filer = [pool.get(o, "") for o in operator.tolist()]
     owner, stocked = model.stocks(filer, state, miles, reported, everyone, other)
-    inches, strands = model.diameters(busy, a, b, miles, owner, stocked)
-    return nodes, links, joins, miles, operator, inches, strands, owner != "", moved, state
+    # The lines with a listed size have that one, and the rest share out what is left.
+    inches, strands, _, by = facts.listed(layer, links)
+    guess, stocked = inches == 0, model.left(stocked, owner, miles, inches, strands)
+    inches[guess], strands[guess] = model.diameters(busy[guess], a[guess], b[guess], miles[guess], owner[guess], stocked)
+    return nodes, links, joins, miles, operator, inches, strands, np.where(guess, owner != "", by), moved, state
 
 
 class Beside:
@@ -348,16 +351,16 @@ def main(twin, sources, out):
             starts.append(len(inner))
             c = of(lines[line].operator)
             company[c]["miles"][layer] = company[c]["miles"].get(layer, 0) + float(miles[i])
-            for name, v in (("a", base + a), ("b", base + b), ("company", c), ("layer", LAYERS.index(layer)), ("kind", kinds.get(lines[line].label, 0)), ("state", codes.index(state[i])), ("miles", round(miles[i] * 1000)), ("inches", int(inches[i])), ("strands", int(strands[i])), ("known", int(known[i])), ("feature", lines[line].feature)):
+            for name, v in (("a", base + a), ("b", base + b), ("company", c), ("layer", LAYERS.index(layer)), ("kind", kinds.get(lines[line].label, 0)), ("state", codes.index(state[i])), ("miles", round(miles[i] * 1000)), ("inches", round(inches[i])), ("strands", int(strands[i])), ("known", int(known[i])), ("feature", lines[line].feature)):
                 columns[name].append(v)
 
     lay("gas", n.lines, n.nodes, n.links, n.miles, n.inches, n.strands, n.known, [n.state[a] or n.state[b] for _, a, b, _ in n.links])
     gas_links = len(n.links)
-    totals["gas"] = {"features": len({(l.feature) for l in n.lines}), "miles": float(n.miles.sum()), "sized": float(n.miles[n.known].sum())}
+    totals["gas"] = {"features": len({(l.feature) for l in n.lines}), "miles": float(n.miles.sum()), "sized": float(n.miles[n.known > 0].sum()), "listed": float(n.miles[facts.on_list(n.known)].sum())}
     for layer in LAYERS[1:]:
         layer_nodes, links, joins, miles, operator, inches, strands, known, moved, state = liquid(twin, layer, drawn[layer], n.states, sizes, barrels)
         lay(layer, drawn[layer], layer_nodes, links, miles, inches, strands, known, state)
-        totals[layer] = {"features": len({l.feature for l in drawn[layer]}), "miles": float(miles.sum()), "sized": float(miles[known].sum())}
+        totals[layer] = {"features": len({l.feature for l in drawn[layer]}), "miles": float(miles.sum()), "sized": float(miles[known > 0].sum()), "listed": float(miles[facts.on_list(known)].sum())}
         liquids[layer] = moved
         bands[layer] = joins["bands"]
     for c in company:

@@ -2,10 +2,10 @@
 import { $, $$, esc, fmt, reduced } from "../client/lib";
 import { type Calendar, calendar, columns, drawn, full, MONTHS, rock } from "./calendar";
 import { type Abroad, abroad, type Canada, type Facts, fetched, flowFile, type Layer, LAYERS, lines, unzipped } from "./data";
-import { Finer, follows, pieces, shows, type Square, tints, told } from "./finer";
+import { coming, Finer, follows, pieces, shows, type Square, tints, told } from "./finer";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
-import { albers, basis, bore, type Colour, drag, gasFlow, HP, LEGEND, lonlat, long, MMCFD, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, stroll, style, wide, within } from "./look";
+import { albers, basis, bore, type Colour, drag, gasFlow, HP, LEGEND, lonlat, long, MMCFD, nearestOn, pace, past, onList, PRODUCT, PSI, RAMP, sizeTag, speed, stroll, style, wide, within } from "./look";
 import { liquids, moving } from "./oil";
 import { patch } from "./patch";
 import type { Visit } from "./stand";
@@ -264,6 +264,7 @@ async function start() {
     const abroad = LAYERS.find((l) => shown.has(l) && canada.some((p) => p.layer === l));
     if (abroad) spots.push(["Canadian flow point", PRODUCT[abroad].colour, "#fff"]);
     if (map.near.some((name) => finer.squares.get(name)!.rows.some((r) => r[2] >= LAYERS.length))) spots.push(["Carbon dioxide and others", "#a9bcc4", dark]);
+    if (map.near.some((name) => finer.squares.get(name)!.rows.some((r) => coming(r) && shows(r, shown)))) spots.push(["Dashed: not open yet", "#7f959b", dark]);
     const now = spots.map(([name, fill, edge]) => `<li style="--c:${fill};--e:${edge}">${name}</li>`).join("");
     if (now !== keyed) slot("spots").innerHTML = keyed = now;
   };
@@ -274,7 +275,7 @@ async function start() {
     else if (colour === "company") at.innerHTML = "<b>By company</b><p>Each owner has a colour of its own. Pick a line for its name.</p>";
     else {
       const { name, marks } = LEGEND[colour];
-      const note = { flow: `Gas ${tag("modelled", "Simulated")} Liquids ${tag("reported", "Company average")}`, pressure: tag("modelled", "Simulated"), size: map.near.length ? `Trunk lines ${tag("assumed", "Estimated")} Texas and the sea ${tag("reported", "Listed")}` : tag("assumed", "Estimated") }[colour];
+      const note = { flow: `Gas ${tag("modelled", "Simulated")} Liquids ${tag("reported", "Company average")}`, pressure: tag("modelled", "Simulated"), size: `Texas and the sea ${tag("reported", "Listed")} Elsewhere ${tag("assumed", "Estimated")}` }[colour];
       at.innerHTML = `<b>${name}</b><div class="nat-ramp" style="background:linear-gradient(90deg,${RAMP.map((c) => `rgb(${c})`).join()})"></div><div class="nat-marks">${marks.map(([x, text]) => `<span style="--x:${x}">${text}</span>`).join("")}</div><p>${note}</p>`;
     }
   };
@@ -506,9 +507,10 @@ async function start() {
     const rows: [name: string, value: string, tag: string][] = [], listed = chosen.fine && listing(chosen.fine);
     if (i < net.gas) {
       const q = now.flow[i]!, p = now.pressure[i] ?? 0;
-      rows.push(["Gas moving", shut ? "None: shut" : gasFlow(q), tag("modelled", "Simulated")]);
+      const beside = net.strands[i]!;
+      rows.push([onList(net.known[i]!) && beside > 1 ? `Gas moving in ${beside === 2 ? "both" : `all ${beside}`} pipes` : "Gas moving", shut ? "None: shut" : gasFlow(q), tag("modelled", "Simulated")]);
       if (p) rows.push(["Pressure", `${fmt(p / PSI)} psi`, tag("modelled", "Simulated")]);
-      if (p && !shut && !listed?.size) rows.push(["Gas speed", `${fmt(speed(q, p, net.inches[i]!, net.strands[i]!, flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
+      if (p && !shut && (!listed?.size || onList(net.known[i]!))) rows.push(["Gas speed", `${fmt(speed(q, p, net.inches[i]!, net.strands[i]!, flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
     } else {
       const m = moves(net.company[i]!, layer), l = lost(i), year = facts.companies[net.company[i]!]!.barrels_year?.[layer];
       if (m) rows.push(["In the company’s average pipe", `${fmt(m.barrels)} barrels a day`, tag("reported", `Reported${year ? ` for ${year}` : ""}`)], ["Average speed", stroll(m.speed), tag("modelled", "Worked out")]);
@@ -521,7 +523,7 @@ async function start() {
       }
     }
     if (listed?.size) rows.push(["Pipe", listed.size, tag("reported", "Listed")]);
-    else rows.push([basis(net.known[i]!), `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag("assumed", "Estimated")]);
+    else rows.push([basis(net.known[i]!), `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag(...sizeTag(net.known[i]!))]);
     const st = works ? undefined : station(i), above = rows.length;
     if (st) rows.push(["Compressor station", `${esc(st.name)}${st.hp ? `, ${fmt(st.hp)} hp` : ""}`, tag("reported", "Listed")]);
     if (place >= 0 && ready) {
@@ -1183,12 +1185,21 @@ ${sourced(s)}${s.known < 2 ? `
   legend();
   paint();
   move(flow.flow);
-  const asked = location.hash.match(/^#at=(-?[\d.]+),(-?[\d.]+),([\d.]+)$/);
-  if (asked) {
+  /** Goes to the place that an address names, if it names one. */
+  const turnTo = (hash: string) => {
+    const asked = hash.match(/^#at=(-?[\d.]+),(-?[\d.]+),([\d.]+)$/);
+    if (!asked) return false;
+    halt();
     const [x, y] = albers(Number(asked[1]), Number(asked[2]));
     Object.assign(map.view, { x, y, scale: 1 / Math.min(9000, Math.max(4, Number(asked[3]))) });
     looked();
-  } else go(country, true);
+    return true;
+  };
+  if (!turnTo(location.hash)) go(country, true);
+  // A link to another place, put into the address bar of an open map. By now the map may have written its own place over it.
+  window.addEventListener("hashchange", (e) => {
+    if (turnTo(new URL(e.newURL).hash)) history.replaceState(null, "", e.newURL);
+  });
   strokes();
   new IntersectionObserver((seen) => {
     map.moving = !reduced && seen.at(-1)!.isIntersecting;

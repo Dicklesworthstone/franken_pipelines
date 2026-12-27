@@ -43,7 +43,7 @@ TEXAS_ASKS = "OBJECTID,OPERATOR,COMMODITY_DESCRIPTION,SYSTEM_NAME,SUBSYSTEM_NAME
 OFFSHORE_ASKS = "OBJECTID,SEGMENT_NUM,STATUS_CODE,PPL_SIZE_CODE,PROD_CODE,SDE_COMPANY_DESG,ORIG_ID_NAME,ORIG_BLK_NUM"
 
 PRODUCTS = [*network.LAYERS, "carbon dioxide", "other gas", "ammonia", "hydrogen"]  # finer.ts has them in this order
-KINDS = ["transmission", "gathering", "offshore", "federal"]  # the last is the national map's own, where neither list has a line
+KINDS = ["transmission", "gathering", "offshore", "federal", "coming"]  # the fourth is the national map's own, where neither list has a line
 SIDE = 100_000  # metres along a square's side
 UNIT, TOLERANCE = 2, 2.5  # metres to a step of a stored position, and that a line is thinned by: within 4 of its source in all
 BESIDE, ALONG = 3000, 1000  # metres within which two lines may be one pipe, and for how far they must run together
@@ -72,12 +72,28 @@ CARRIES = {
 # lease is often called after a person, so none of those is taken.
 SYSTEMS = {
     "AGUA BLANCA PIPELINE": "Agua Blanca", "ARBUCKLE II SYSTEM": "Arbuckle II", "BASIN PIPELINE": "Basin", "BLACKCOMB PIPELINE": "Blackcomb", "CACTUS II PIPELINE": "Cactus II", "CACTUS PIPELINE": "Cactus",
-    "CENTRAL BASIN PIPELINE SYSTEM": "Central Basin", "CHAPARRAL": "Chaparral", "COLONIAL SYSTEM": "Colonial", "EAGLE FORD PIPELINE": "Eagle Ford", "EIGER EXPRESS PIPELINE": "Eiger Express",
+    "CENTRAL BASIN PIPELINE SYSTEM": "Central Basin", "CHAPARRAL": "Chaparral", "COLONIAL SYSTEM": "Colonial", "EAGLE FORD PIPELINE": "Eagle Ford",
     "EPIC CRUDE PIPELINE SYSTEM": "EPIC Crude", "EPIC NGL SYSTEM": "EPIC NGL", "FERC ARBUCKLE EXPRESS": "Arbuckle Express", "GCX": "Gulf Coast Express", "GOLDEN PASS PIPELINE": "Golden Pass", "GRAND PRIX": "Grand Prix",
-    "GRAY OAK PIPELINE": "Gray Oak", "KEYSTONE PIPELINE SYSTEM": "Keystone", "MATTERHORN EXPRESS PIPELINE": "Matterhorn Express", "MIDLAND TO SEALY SYSTEM": "Midland to Sealy", "MUSTANG EXPRESS PIPELINE": "Mustang Express",
+    "GRAY OAK PIPELINE": "Gray Oak", "KEYSTONE PIPELINE SYSTEM": "Keystone", "MATTERHORN EXPRESS PIPELINE": "Matterhorn Express", "MIDLAND TO SEALY SYSTEM": "Midland to Sealy",
     "PHP": "Permian Highway", "SANDHILLS SYSTEM": "Sand Hills", "SEAWAY": "Seaway", "SEMINOLE": "Seminole", "SHIN OAK": "Shin Oak", "SKELLY-BELVIEU": "Skelly-Belvieu", "SOUTHERN HILLS SYSTEM": "Southern Hills",
     "STERLING LINES PIPELINE SYSTEM": "Sterling", "SUNRISE II PIPELINE": "Sunrise II", "TEXAS EXPRESS PIPELINE SYSTEM": "Texas Express", "WEST TEXAS LPG": "West Texas LPG", "WHISTLER PIPELINE": "Whistler",
     "WINK TO WEBSTER CRUDE SYSTEM": "Wink to Webster",
+}
+# Texas lists a line as in service from the day it has a permit, and some are years from opening: {permit: (its name, when it opens)}. The dates
+# are the owners' own, as of December 2026. Those without one have given none, but the state's construction reports (new-pipeline-construction-reports
+# on its site, to 18 September 2026) have work on them starting since then, or no work on them at all, and it has to be told before any begins.
+OPENS = {
+    "10624": ("Mustang Express", "late 2028"),  # ARM Energy, October 2025: late 2028 or early 2029
+    "10648": ("Bay Runner", "late 2026"),  # MPLX's results, 3 November 2026: the fourth quarter
+    "10662": ("Trident", "early 2027"),  # Kinder Morgan's results, April 2026: the first quarter
+    "10688": ("Traverse", "late 2027"),  # MPLX's results: the second half
+    "10723": ("Cayman", ""),  # work from 1 October 2026
+    "10730": ("Eiger Express", "mid-2028"),  # MPLX's results
+    "10769": ("Hubbard Lateral", ""),  # work on most of it from 1 April 2027
+    "10773": ("Pickton Storage", ""),  # work from 15 September 2026
+    "10803": ("Texas GulfLink", ""),  # no report
+    "10804": ("Western Gateway", "mid-2029"),  # Phillips 66 and Kinder Morgan, April 2026
+    "10838": ("Lumberjack", ""),  # no report
 }
 # BSEE's codes for lines that carry oil or gas, by its own definitions. Left out: cables, umbilicals, casings, and lines for water,
 # chemicals, air, tests or service.
@@ -192,7 +208,8 @@ def called(operator):
 
 
 def texan(a):
-    """What Texas's record of a line says: (operator, system, product, kind, inches across, the same), or why it is left out."""
+    """What Texas's record of a line says: (operator, system, product, kind, inches across, the same), or why it is left out. One that isn't open
+    yet has when it will be after those."""
     if a["STATUS"] != "In Service":
         return "not in service"
     product = CARRIES.get((a["COMMODITY"] or "").strip())
@@ -201,7 +218,13 @@ def texan(a):
     kind = "gathering" if "Gathering" in a["SYSTEM_TYPE"] else "transmission"
     system = SYSTEMS.get(" ".join((a["SYSTEM_NAME"] or "").split()), "") if kind == "transmission" else ""
     size = round(float(a["DIAMETER"] or 0), 2)
+    if later := OPENS.get((a.get("T4PERMIT") or "").strip()):
+        return called(a["OPERATOR"]), later[0], PRODUCTS.index(product), KINDS.index("coming"), size, size, later[1]
     return called(a["OPERATOR"]), system, PRODUCTS.index(product), KINDS.index(kind), size, size
+
+
+def is_open(row):
+    return KINDS[row[3]] != "coming"
 
 
 def across(code):
@@ -368,7 +391,8 @@ class Twins:
         self.count, self.has, self.names, self.runners = count, has, names, runners
         # Company by company, the listed lines beside its own, and its own beside those.
         twin = np.zeros(len(points), bool)
-        link, off = np.full(len(theirs), -1), np.full(len(theirs), np.inf)
+        start = np.searchsorted(on, np.arange(len(shapes) + 1))
+        link, off, spot = np.full(len(theirs), -1), np.full(len(theirs), np.inf), np.full(len(theirs), -1)
         for c in np.flatnonzero(self.runs.any(0)):
             mine, others = np.flatnonzero(whose == c), np.flatnonzero(self.runs[by, c])
             if not len(mine) or not len(others):
@@ -376,10 +400,11 @@ class Twins:
             twin[mine] = beside(cKDTree(theirs[others]), their_way[others], points[mine], way[mine])[0] >= 0
             at, far = beside(cKDTree(points[mine]), way[mine], theirs[others], their_way[others])
             closer = far < off[others]
-            link[others[closer]], off[others[closer]] = links[on[mine[at[closer]]]], far[closer]
+            its = mine[at[closer]]
+            link[others[closer]], off[others[closer]], spot[others[closer]] = links[on[its]], far[closer], its - start[on[its]]
         # A line of the national map's gives way where a listed one runs with it. Any long stretch of it with none, such as the rest of
         # one that leaves the state, is carried over as it is.
-        edges = np.searchsorted(on, np.arange(len(shapes) + 1))
+        edges = start
         self.hidden, self.rest, self.lost = [], [], 0.0
         for i in np.unique(on[twin]):
             a, b = edges[i], edges[i + 1]
@@ -393,6 +418,8 @@ class Twins:
         # The link beside each listed line, for as long as that has given way.
         link[~np.isin(link, self.hidden)] = -1
         edges = np.searchsorted(their_on, np.arange(len(lines) + 1))
+        # For `laid.py`: which sample of our line each of theirs stands beside, where each of their lines begins, and how many samples ours have.
+        self.spot, self.first, self.samples = spot, edges, np.diff(start)
         self.of = {i: (link[a:b], their_along[a:b]) for i, (a, b) in enumerate(zip(edges, edges[1:])) if b > a and (link[a:b] >= 0).any()}
 
     def parts(self, i):
@@ -478,10 +505,15 @@ def main(sources, data):
         chains = {row: joined(paths) for row, paths in found.items()}
         for row, paths in found.items():
             whole = sum(map(miles, paths))
+            if not is_open(row):
+                left["not open yet"] = left.get("not open yet", 0) + sum(map(miles, chains[row]))
+                rows.append(row)
+                kept += [(len(rows) - 1, -1, np.array(thin(line, TOLERANCE))) for line in chains[row]]
+                continue
             tally[PRODUCTS[row[2]]]["miles"] += whole
             tally[PRODUCTS[row[2]]]["repeated"] += whole - sum(map(miles, chains[row]))
         for p, product in enumerate(PRODUCTS):
-            some = [(row, line) for row, lines in chains.items() if row[2] == p for line in lines]
+            some = [(row, line) for row, lines in chains.items() if row[2] == p and is_open(row) for line in lines]
             if not some:
                 continue
             shapes, links, owners = ours[product]

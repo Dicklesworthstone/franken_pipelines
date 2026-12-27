@@ -5,7 +5,7 @@ import { calendar, columns, drawn, full, rock } from "./calendar";
 import { abroad, type Canada, type Facts, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
 import { downstream, painted } from "./flow";
 import { clear, crowns, flat, laid, mercator, surface, unmercator } from "./ground";
-import { albers, drag, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, past, RAMP, ramp, speed, stroll, style, wide, within } from "./look";
+import { albers, drag, flowShare, gasFlow, lonlat, MMCFD, nearestOn, onList, pace, past, RAMP, ramp, speed, stroll, style, wide, within } from "./look";
 import { fit, index, ruler, toSegment } from "./map";
 import { average, moving, volume } from "./oil";
 import { canopy, cast, mixOf, outlook, ROOF, stand } from "./woods";
@@ -74,15 +74,18 @@ test("the scores follow from the flows the page lists", () => {
   expect(error).toBeLessThan(physics_error - 0.03);
 });
 
-test("a size says whether its owner reported it, and the reported miles are the ones the page gives", () => {
-  const sized: Record<string, number> = {};
+test("a size says whether it is listed, its owner’s own or a common one, and the miles of each are the ones the page gives", () => {
+  const sized: Record<string, number> = {}, listed: Record<string, number> = {};
   for (let i = 0; i < net.links; i++) {
-    if (net.known[i] !== 0 && net.known[i] !== 1) throw Error(`link ${i} doesn't say where its size is from`);
+    if (![0, 1, 2, 3, 4].includes(net.known[i]!)) throw Error(`link ${i} doesn't say where its size is from`);
     const l = LAYERS[net.layer[i]!]!;
-    sized[l] = (sized[l] ?? 0) + (net.known[i]! * net.miles[i]!) / 1000;
+    sized[l] = (sized[l] ?? 0) + (net.known[i] ? net.miles[i]! : 0) / 1000;
+    listed[l] = (listed[l] ?? 0) + (onList(net.known[i]!) ? net.miles[i]! : 0) / 1000;
   }
   for (const l of LAYERS) {
     expect(Math.abs(sized[l]! - facts.totals[l].sized)).toBeLessThan(0.1);
+    expect(Math.abs(listed[l]! - facts.totals[l].listed)).toBeLessThan(0.1);
+    expect(facts.totals[l].listed).toBeGreaterThan(4000);
     expect(facts.totals[l].sized).toBeLessThan(facts.totals[l].miles);
   }
 });

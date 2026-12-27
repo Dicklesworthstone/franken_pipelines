@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Layer, LAYERS, lines, type Packed, unpack } from "./data";
-import { CARRIED, Finer, follows, NEAR, PIECE, pieces, type Row, shows, square, type Square, tints, told, under } from "./finer";
+import { CARRIED, DASH, Finer, follows, NEAR, PIECE, pieces, type Row, shows, square, type Square, tints, told, under } from "./finer";
 import { albers, PRODUCT } from "./look";
 import { finer } from "./page";
 
@@ -85,6 +85,20 @@ describe("drawing them", () => {
     expect(pieces(s, tints(s.rows, "product", new Set<Layer>(["crude"]), false), national).length).toBe(PIECE);
     expect(["product", "flow", "pressure", "size", "company"].map((c) => follows(c as "flow", false))).toEqual([false, true, true, false, true]);
   });
+});
+
+test("a line that isn't open yet is dashed from its start to its end, dimmer than one that is, and never lit by the gas", () => {
+  const rows = [row({ 1: "Eiger Express", 3: 4, 4: 48, 5: 48, 6: "mid-2028" } as never), row({ 4: 48, 5: 48 })], none = { links: 0, starts: new Uint32Array(1), points: new Float32Array(0) };
+  // Two pieces with a corner between them, 7 km in all: dashes at 0 to 1.5, 3 to 4.5 and 6 to 7 km. The corner, at 4 km, cuts the second in two.
+  const s: Square = { links: 1, starts: new Uint32Array([0, 3]), points: new Float32Array([0, 0, 4000, 0, 4000, 3000]), rows, row: new Uint16Array([0]), link: new Int32Array([-1]), hidden: [] };
+  const tint = tints(rows, "product", all, false), out = pieces(s, tint, none), f = new Float32Array(out.buffer, 0, out.length / 4), at = (i: number) => [...f.subarray(i * 7, i * 7 + 4)];
+  expect(DASH).toBe(1500);
+  expect(out.length).toBe(4 * PIECE);
+  expect([0, 1, 2, 3].map(at)).toEqual([[0, 0, 1500, 0], [3000, 0, 4000, 0], [4000, 0, 4000, 500], [4000, 2000, 4000, 3000]]);
+  expect([0, 1, 2, 3].map((i) => f[i * 7 + 6])).toEqual([0, 3000, 4000, 6000]);
+  for (let c = 0; c < 3; c++) expect(tint[c]!).toBeLessThan(tint[4 + c]!);
+  expect(told(rows[0]!)).toMatchObject({ kind: "Not open yet", words: "The Eiger Express pipeline will carry gas. It’s due to open in mid-2028.", size: "48 inches across" });
+  expect(told(row({ 1: "Lumberjack", 3: 4 })).words).toBe("The Lumberjack pipeline will carry gas once it opens.");
 });
 
 describe("fetching them", () => {

@@ -64,22 +64,56 @@ def merged(count, ties):
     return np.array([number.setdefault(union.find(n), len(number)) for n in range(count)])
 
 
-def richness(state, district, ends, made):
-    """How much of its state's field gas each place takes, next to the others there: the part its district made, over the line ends
-    the district has. 1 at every end in a state that isn't split. `made` is {state: {district: part of the state's gas}}."""
-    many = Counter((state[n], district[n]) for n in ends)
+def richness(state, district, ends, made, wide=None):
+    """How much of its state's field gas each place takes, next to the others there: the part its district made, shared over the line
+    ends the district has by how `wide` they are. `made` is {state: {district: part of the state's gas}}."""
+    wide, many = np.ones(len(state)) if wide is None else wide, Counter()
+    for n in ends:
+        many[state[n], district[n]] += wide[n]
     out = np.zeros(len(state))
     for n in ends:
         parts = made.get(state[n])
-        out[n] = parts.get(district[n], 0) / many[state[n], district[n]] if parts else 1
+        out[n] = parts.get(district[n], 0) * wide[n] / many[state[n], district[n]] if parts else wide[n]
     return out
 
 
-def place(nodes, state, degree, onshore, gas, offshore, points, places, small, plants, stations, mapped, stores=(), days=365, own={}, rich=None):
+def outlets(count, a, b, state, ends, inches, strands, factor):
+    """What the listed pipes at each place let through. Returns how wide each line end is next to the others in its state, by what its
+    pipe carries, with an end of no listed size taken as an average one, and the most gas that any place can take or give, in
+    million cubic feet a day: no bound where a line without a listed size (0 inches) comes to it."""
+    most, listed = np.zeros(count), inches > 0
+    each = np.full(len(a), np.inf)
+    each[listed] = np.sqrt(CLOSEST / RATED) * capacity(inches[listed], strands[listed]) * factor[listed]
+    for end in (a, b):
+        np.maximum.at(most, end, each)
+    wide = np.ones(count)
+    for s in np.unique(np.asarray(state)[ends]):
+        mine = ends[np.asarray(state)[ends] == s]
+        known = mine[np.isfinite(most[mine]) & (most[mine] > 0)]
+        if len(known):
+            wide[known] = most[known] / most[known].mean()
+    return wide, most
+
+
+def nearest(tree, at, gas, most, within):
+    """The place nearest to a point whose pipes can take or give so much gas, and how far off it is. Where none within reach can, the
+    nearest of all."""
+    far, places = tree.query(at, k=min(200, tree.n))
+    far, places = np.atleast_1d(far), np.atleast_1d(places)
+    can = np.flatnonzero((far < within) & (most[places] >= gas))
+    k = can[0] if len(can) else 0
+    return far[k], places[k]
+
+
+def place(nodes, state, degree, onshore, gas, offshore, points, places, small, plants, stations, mapped, stores=(), days=365, own={}, rich=None, wide=None, most=None):
     """Net gas put in at each node (standard m³/s; below zero where it leaves), balanced over the whole network, and what
     each part came to. `onshore` marks nodes inside a state; `mapped` holds the operators that have a line on the map. The
-    volumes are those of so many `days`. `own` lists the nodes on each operator's lines. `rich` is `richness`, or all ends alike."""
+    volumes are those of so many `days`. `own` lists the nodes on each operator's lines. `rich` is `richness`, or all ends alike.
+    `wide` and `most` are from `outlets`: gas used all over a state leaves by its line ends in proportion to what they carry, and a plant, a
+    store or a border crossing is on the nearest line that can carry its gas."""
     put = np.zeros(len(nodes))
+    wide = np.ones(len(nodes)) if wide is None else wide
+    most = np.full(len(nodes), np.inf) if most is None else most
     xy = np.array([albers(*n[:2]) for n in nodes])
     tree = cKDTree(xy)
     by_state = defaultdict(list)
@@ -106,9 +140,10 @@ def place(nodes, state, degree, onshore, gas, offshore, points, places, small, p
         for n, w in spots:
             kinds["field"][n] += a["production"] * w / total
         here = []
+        burn = a["power"] / max(sum(p["mmcf"] for p in plants if p["state"] == code), 1e-9)
         for p in plants:
             if p["state"] == code:
-                d, n = tree.query(albers(*p["at"]))
+                d, n = nearest(tree, albers(*p["at"]), p["mmcf"] * burn / days, most, NEAR)
                 if d < NEAR:
                     here.append((n, p["mmcf"]))
         burned = sum(v for _, v in here)
@@ -121,7 +156,10 @@ def place(nodes, state, degree, onshore, gas, offshore, points, places, small, p
                 # A store fills and empties through its own company's line where one is in reach, and else through the nearest.
                 at = albers(*f["at"])
                 its = np.asarray(own.get(f["key"], ()), int)
-                d, n = tree.query(at)
+                # It works about half the year each way.
+                need = max(f["gave"], f["took"]) / 180
+                d, n = nearest(tree, at, need, most, NEAR)
+                its = its[most[its] >= need] if len(its) else its
                 if len(its):
                     away = np.hypot(*(xy[its] - at).T)
                     if away.min() < NEAR:
@@ -135,15 +173,16 @@ def place(nodes, state, degree, onshore, gas, offshore, points, places, small, p
             if not total:
                 # With no store near a line, what storage gives the state is that much less brought in for its use.
                 rest -= sign * a.get(way, 0)
+        whole = sum(wide[n] for n in by_state[code])
         for n in by_state[code]:
-            kinds["other"][n] -= rest / len(by_state[code])
+            kinds["other"][n] -= rest * wide[n] / whole
     sea = np.flatnonzero((degree == 1) & ~onshore & (xy[:, 1] < albers(-90, 29.8)[1]) & (np.array([n[0] for n in nodes]) > -97.5) & (np.array([n[0] for n in nodes]) < -87))
     kinds["offshore"][sea] = offshore / len(sea)
     for (town, _, kind), v in points.items():
         if town not in places and v <= small:
             missed["border"] += v
             continue
-        d, n = tree.query(albers(*places[town]))
+        d, n = nearest(tree, albers(*places[town]), v / days, most, 2 * NEAR)
         if d < 2 * NEAR:
             kinds["border"][n] += v if kind == "pipe-in" else -v
         else:
@@ -314,6 +353,21 @@ def stocks(filer, state, miles_long, reported, everyone, other=None):
     return label, out
 
 
+def left(stocked, owner, miles_long, inches, strands):
+    """What each stock has left for the lines of no listed size (0 inches), once the listed ones have had theirs. A stock that these
+    use up still says how common each size is."""
+    out = {}
+    for name, stock in stocked.items():
+        mine = (owner == name) & (inches > 0)
+        rest = Counter({float(d): m for d, m in stock.items()})
+        for d, m in zip(inches[mine], (miles_long * strands)[mine]):
+            size = min(rest, key=lambda q: abs(q - d))
+            rest[size] = max(0.0, rest[size] - m)
+        others = miles_long[(owner == name) & (inches == 0)].sum()
+        out[name] = {d: m for d, m in rest.items() if m > 0} if sum(rest.values()) > 0.1 * others else stock
+    return out
+
+
 def diameters(busy, a, b, miles_long, owner, stocked):
     """Nominal size and number of parallel pipes for each link, from the miles by size of the stock it draws on.
 
@@ -351,6 +405,16 @@ DAY = 28316.846592 / 86400  # a million cubic feet a day, in standard cubic metr
 def capacity(inches, strands):
     """What a link can carry at the rated drop in pressure, in million cubic feet a day."""
     return np.sqrt(RATED / resistance(np.ones(len(inches)), inches, strands)) / DAY
+
+
+def room(inches, strands, factor):
+    """The most that a link can carry, with stations as close as they come, in standard cubic metres a second."""
+    return np.sqrt(CLOSEST / RATED) * capacity(inches, strands) * factor * DAY
+
+
+def overrun(q, most, guessed):
+    """Which of the links whose size is only listed for the rest of their line have more gas coming than such a pipe can carry."""
+    return guessed & (q > most)
 
 
 def designed(a, b, a_state, b_state, operator, miles_long, q, listed):

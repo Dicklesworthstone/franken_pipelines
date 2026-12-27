@@ -5,13 +5,16 @@ tiles fetched for the national map. Every reader returns plain Python values; `b
 """
 import csv
 import glob
+import gzip
 import io
 import json
 import math
+import os
 import re
 import sqlite3
 import struct
 import zipfile
+import zlib
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -149,6 +152,35 @@ def pipe(rows, names):
             if m > 0:
                 out[layer, key(r["PARTA2NAMEOFCOMP"])]["" if where.startswith("OCS") else code[where]][inches] += m
     return out
+
+
+def mark(links):
+    """A number that changes if the network's links or their order do."""
+    return zlib.crc32(np.round(np.array([q for *_, points in links for q in (points[0][:2], points[-1][:2])]), 5).tobytes())
+
+
+# Whose list a line's size is from, as lines.bin.gz has it. 0 is a size from what is common all over the country, and 1 one from
+# what the company itself reports. The last is the size that the rest of the same line is listed with.
+TEXAS, OFFSHORE, SAME = 2, 3, 4
+LISTS = {"TX": TEXAS, "": OFFSHORE, "same": SAME}
+
+
+def on_list(known):
+    """Which sizes a list gives for the very place."""
+    return (known == TEXAS) | (known == OFFSHORE)
+
+
+def listed(layer, links, path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../data/national/listed.json.gz")):
+    """The real sizes that `laid.py` found for a product's links: the nominal size of each, 0 where no list has it, how many pipes
+    run side by side, what they carry together over that many of that size, and whose list they are from."""
+    with gzip.open(path) as f:
+        said = json.load(f)[layer]
+    if (said["links"], said["mark"]) != (len(links), mark(links)):
+        raise ValueError(f"listed.json.gz is for another drawing of the {layer} lines. Run laid.py again")
+    size, side, over, by = np.zeros(len(links)), np.ones(len(links), int), np.ones(len(links)), np.zeros(len(links), int)
+    for i, *q, state in said["sizes"]:
+        size[i], side[i], over[i], by[i] = *q, LISTS[state]
+    return size, side, over, by
 
 
 def whole(places):

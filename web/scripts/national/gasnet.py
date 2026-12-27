@@ -57,13 +57,17 @@ def build(twin, sources):
     districts = facts.Districts(twin, stations)
     ends = np.flatnonzero((degree == 1) & (group_state != ""))
     made = {s: year.districts(s) for s in facts.DISTRICTS}
-    rich = model.richness(group_state, {n: districts.of(group_state[n], nodes[first[n]][:2]) for n in ends}, ends, {s: parts for s, (parts, _) in made.items()})
+    # Where a public list gives a line's size, that is its size. The rest are worked out below from what each operator reports.
+    real, side, over, by = facts.listed("gas", links)
+    sized, guess = real > 0, real == 0
+    wide, most = model.outlets(count, a, b, group_state, ends, real, side, over)
+    rich = model.richness(group_state, {n: districts.of(group_state[n], nodes[first[n]][:2]) for n in ends}, ends, {s: parts for s, (parts, _) in made.items()}, wide)
     own = {o: np.unique(np.concatenate([a[operator == o], b[operator == o]])) for o in {f["key"] for f in stores} & set(operator)}
 
     def load(month=None):
         """What each place puts in on an average day of the year, or of one month."""
         gas = {s: year.account(s, month) for s in account}
-        put, kinds, notes = model.place([nodes[i] for i in first], group_state, degree, group_state != "", gas, year.offshore(month), year.points(month), facts.PLACES, facts.SMALL, plants, stations, set(operator), stores, facts.DAYS[month - 1] if month else sum(facts.DAYS), own, rich)
+        put, kinds, notes = model.place([nodes[i] for i in first], group_state, degree, group_state != "", gas, year.offshore(month), year.points(month), facts.PLACES, facts.SMALL, plants, stations, set(operator), stores, facts.DAYS[month - 1] if month else sum(facts.DAYS), own, rich, wide, most)
         return model.level(put, piece), kinds, notes
 
     put, kinds, notes = load()
@@ -74,25 +78,44 @@ def build(twin, sources):
     everyone = sum((facts.whole(v) for v in reported.values()), Counter())
     filer = [FILED_BY.get(o, o) for o in operator]
     owner, stocked = model.stocks(filer, states.of([network.halfway(points) for *_, points in links]), miles, reported, everyone)
+    # Gas that has no way round a line has to cross it, whatever the pipes are like. A listed pipe far too small for that is not the
+    # whole of the line, and its size is worked out as if none were listed.
+    alone = model.forced(count, a, b, months)
+    room_for = np.full(len(links), np.inf)
+    room_for[sized] = model.room(real[sized], side[sized], over[sized])
+    notes["listed too small"] = int((alone > 1.5 * room_for).sum())
+    sized &= alone <= 1.5 * room_for
+
+    def given(stocked):
+        """The listed pipe that is left, and what it leaves each company for its other lines."""
+        lone, many, part = np.where(sized, real, 0), np.where(sized, side, 1), np.where(sized, over, 1.0)
+        return ~sized, lone, many, part, model.left(stocked, owner, miles, lone, many)
+
+    everything = stocked
+    guess, real, side, over, stocked = given(everything)
     a_state, b_state = state[[l[1] for l in links]], state[[l[2] for l in links]]
     moving = a != b
-    inches, strands, factor, last = np.full(len(links), 24.0), np.ones(len(links), int), np.ones(len(links)), None
+    inches, strands, factor, last = np.where(sized, real, 24.0), side.copy(), over.copy(), None
     for r in range(ROUNDS):
         k = model.resistance(miles, inches, strands) / factor**2
         last, potential, solved = model.flows(count, a[moving], b[moving], k[moving], put, last)
         q = np.zeros(len(links))
         q[moving] = last
         if r < ROUNDS - 1:
+            # A size that is only listed for the rest of a line is a guess here, and gives way where more gas comes than such a pipe can carry.
+            wrong = model.overrun(np.abs(q), room_for, sized & (by == facts.SAME))
+            notes["rest of a line too small"] = notes.get("rest of a line too small", 0) + int(wrong.sum())
+            sized &= ~wrong
+            guess, real, side, over, stocked = given(everything)
             busy = np.abs(q) / model.DAY + model.designed(a, b, a_state, b_state, operator, miles, q, listed)
-            inches, strands = model.diameters(busy, a, b, miles, owner, stocked)
-            factor = model.border_factors(a, b, a_state, b_state, operator, inches, strands, room)
-            inches, strands, factor = model.fitted(np.abs(q), inches, strands, factor, miles, owner, stocked)
+            inches[guess], strands[guess] = model.diameters(busy[guess], a[guess], b[guess], miles[guess], owner[guess], stocked)
+            factor = np.where(sized, over, model.border_factors(a, b, a_state, b_state, operator, inches, strands, room))
+            inches[guess], strands[guess], factor[guess] = model.fitted(np.abs(q)[guess], inches[guess], strands[guess], factor[guess], miles[guess], owner[guess], stocked)
     # A store gives back in winter what it took in over the summer, so over a year its line looks idle and gets a small pipe. A
     # line with no way round it is opened up for its busiest month. The others are left alone: there gas takes an easier way,
     # and a wider pipe would only draw it off the way it goes over the year.
-    most = model.forced(count, a, b, months)
-    one = most > 0
-    inches[one], strands[one], factor[one] = model.fitted(most[one], inches[one], strands[one], factor[one], miles[one], owner[one], stocked)
+    one = (alone > 0) & guess
+    inches[one], strands[one], factor[one] = model.fitted(alone[one], inches[one], strands[one], factor[one], miles[one], owner[one], stocked)
     k = model.resistance(miles, inches, strands) / factor**2
     q[moving], potential, solved = model.flows(count, a[moving], b[moving], k[moving], put, last)
-    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, months=months, year=year, stores=stores, stations=stations, made=made, known=owner != "", inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())
+    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, months=months, year=year, stores=stores, stations=stations, made=made, known=np.where(sized, by, owner != ""), inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())

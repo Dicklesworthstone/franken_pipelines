@@ -21,7 +21,7 @@ import { earthworks, type Heap, heap, rounded } from "./earthwork";
 import { CLEAR, farm, foot, footprints, settle } from "./farm";
 import { grass } from "./grass";
 import { type Cut, flat, type Ground, ground, laid, shores } from "./ground";
-import { albers, basis, drag, gasFlow, lonlat, PRODUCT, PSI, speed, stroll } from "./look";
+import { albers, basis, drag, gasFlow, lonlat, PRODUCT, PSI, sizeTag, speed, stroll } from "./look";
 import type { Moving } from "./oil";
 import type { Tank } from "./tanks";
 import { ashore } from "./water";
@@ -255,7 +255,7 @@ export async function open(spot: Spot): Promise<void> {
   if (gas && pace) rows.push(["Gas speed", `${fmt(Math.abs(pace) * 2.23694, 1)} mph`, "modelled", "Simulated"]);
   if (spot.oil) rows.push(["In the company’s average pipe", `${fmt(spot.oil.barrels)} barrels a day`, "reported", "Reported"], ["Average speed", stroll(spot.oil.speed), "modelled", "Worked out"]);
   if (spot.loss) rows.push(["Lost to friction", drag(spot.loss), "modelled", "Simulated"]);
-  rows.push([basis(spot.known), `${spot.inches} inches${spot.strands > 1 ? `, ${spot.strands} side by side` : ""}`, "assumed", "Estimated"], ...(afloat ? [] : ([["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]] as [string, string, string, string][])));
+  rows.push([basis(spot.known), `${spot.inches} inches${spot.strands > 1 ? `, ${spot.strands} side by side` : ""}`, ...sizeTag(spot.known)], ...(afloat ? [] : ([["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]] as [string, string, string, string][])));
   if (visit) rows = [...visit.rows, ...rows.filter(([name]) => name === "Ground here")];
   const usgs = [land.aerial && "real photographs", land.shored && (land.aerial ? "shores" : "real shores")].filter(Boolean).join(" and ");
   box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${visit?.colour ?? PRODUCT[spot.layer].colour}"><i></i>${visit?.kind ?? PRODUCT[spot.layer].name}</p><h2>${esc(visit?.name ?? spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>
@@ -313,7 +313,7 @@ export async function open(spot: Spot): Promise<void> {
   }
 
   /* ---------- Trees where the photograph has them ---------- */
-  let woods: Woods | undefined;
+  let woods: Woods | undefined, growing: Promise<void> = Promise.resolve();
   const plant = async () => {
     const from = [new THREE.Vector3(), ...(spot.station ? [stand] : [])], yard = spot.station ? 62 : 0;
     const keep = (x: number, z: number) => (!bare && Math.hypot(x, z) < 12) || Math.hypot(x - stand.x, z - stand.z) < yard || !!under(x, z, CLEAR);
@@ -445,7 +445,9 @@ export async function open(spot: Spot): Promise<void> {
   size();
   requestAnimationFrame(tick);
   // Once the view is up, so that the pipe is there to look at while the woods grow.
-  requestAnimationFrame(() => setTimeout(() => plant().catch((e) => console.error("The trees didn’t load.", e)), 60));
+  requestAnimationFrame(() => setTimeout(() => {
+    if (!over) growing = plant().catch((e) => console.error("The trees didn’t load.", e));
+  }, 60));
   // A sharper photograph takes the service up to a minute. Without it the ground stays as it is.
   if (land.aerial) land.sharpen(matchMedia("(pointer: coarse)").matches ? 1024 : 2048, gone.signal).then((came) => {
     finer = came;
@@ -465,7 +467,10 @@ export async function open(spot: Spot): Promise<void> {
     }
   });
   scene.environment?.dispose();
-  renderer.dispose();
-  renderer.forceContextLoss();
   box.remove();
+  // The trees may still be on their way to the graphics card, and three.js goes on asking the renderer whether they are there.
+  void growing.then(() => {
+    renderer.dispose();
+    renderer.forceContextLoss();
+  });
 }

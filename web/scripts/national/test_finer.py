@@ -62,6 +62,16 @@ class OneRecord(unittest.TestCase):
         self.assertEqual(finer.offshore(sea(PPL_SIZE_CODE="06-010"))[4:], (6.63, 10.75))
         self.assertEqual([finer.across(c) for c in ("06", "010", "08 5/8", "24", "4.5")], [6.63, 10.75, 8.62, 24, 4.5])
 
+    def test_a_line_that_isnt_open_yet_says_when_it_will_be(self):
+        eiger = texas(OPERATOR="WWM OPERATING, LLC", SYSTEM_NAME="EIGER EXPRESS PIPELINE", COMMODITY="NATURAL GAS", SYSTEM_TYPE="Gas Transmission", DIAMETER=48, T4PERMIT="10730")
+        said = finer.texan(eiger)
+        self.assertEqual(said, ("WWM Operating", "Eiger Express", finer.PRODUCTS.index("gas"), finer.KINDS.index("coming"), 48, 48, "mid-2028"))
+        self.assertFalse(finer.is_open(said))
+        # Bay Runner is listed as a part of Whistler, which has been open since 2021 under a permit of its own.
+        whistler = {**eiger, "SYSTEM_NAME": "WHISTLER PIPELINE"}
+        self.assertEqual(finer.texan({**whistler, "T4PERMIT": "10648"})[1], "Bay Runner")
+        self.assertEqual(finer.texan({**whistler, "T4PERMIT": "10074"})[1::2], ("Whistler", finer.KINDS.index("transmission"), 48))
+
     def test_what_is_out_of_use_or_isnt_a_pipeline_is_left_out(self):
         self.assertEqual(finer.texan(texas(STATUS="Abandoned")), "not in service")
         self.assertEqual(finer.texan(texas(COMMODITY="FULL WELL STREAM WATER")), "carries no oil or gas")
@@ -184,17 +194,28 @@ class TheFiles(unittest.TestCase):
             self.assertTrue((np.abs(middles - (np.array([x, y]) + 0.5) * about()["side"]) <= about()["side"] / 2 + 2).all(), (x, y))
 
     def test_the_miles_are_those_of_the_lists(self):
-        found = defaultdict(float)
+        found, coming = defaultdict(float), defaultdict(float)
         for rows, a, points, ends in shipped().values():
             np.add.at(by := np.zeros(len(rows)), a["row"], lengths(points, ends))
             for row, v in zip(rows, by):
-                if finer.KINDS[row[3]] != "federal":
+                if not finer.is_open(row):
+                    coming[row[1]] += v
+                elif finer.KINDS[row[3]] != "federal":
                     found[row[3] == finer.KINDS.index("offshore"), finer.PRODUCTS[row[2]]] += v
         for i, folder in enumerate(("texas-pipelines", "offshore-pipelines")):
             for product, t in about()["sources"][folder]["products"].items():
                 listed = t["miles"] - t["repeated"]
                 self.assertLess(abs(found.pop((bool(i), product)) - listed), 0.005 * listed, (folder, product))
         self.assertEqual(dict(found), {})
+        # The lines that aren't open yet are all there, and in none of those miles.
+        self.assertEqual(set(coming), {name for name, _ in finer.OPENS.values()})
+        left = about()["sources"]["texas-pipelines"]["left"]["not open yet"]
+        self.assertLess(abs(sum(coming.values()) - left), 0.005 * left)
+        self.assertGreater(coming["Eiger Express"], 550)
+
+    def test_no_line_that_isnt_open_stands_for_one_of_the_national_maps(self):
+        for rows, a, *_ in shipped().values():
+            self.assertFalse(a["link"][~np.array([finer.is_open(r) for r in rows])[a["row"]]].any())
 
     def test_no_line_has_a_telephone_number_a_code_or_a_person_for_a_name(self):
         names = {row[0] for rows, *_ in shipped().values() for row in rows if finer.KINDS[row[3]] != "federal"}
@@ -205,7 +226,7 @@ class TheFiles(unittest.TestCase):
             self.assertRegex(name.partition(",")[2], r"^$|Division|Inc\.-|Chemco")
             if not finer.BUSINESS.search(name.upper()):
                 self.assertNotRegex(name, r"^[A-Z][a-z]*\.? [A-Z]\.? [A-Z][a-z]{2,}$")
-        self.assertLessEqual({row[1] for rows, *_ in shipped().values() for row in rows}, {"", *finer.SYSTEMS.values()})
+        self.assertLessEqual({row[1] for rows, *_ in shipped().values() for row in rows}, {"", *finer.SYSTEMS.values(), *(name for name, _ in finer.OPENS.values())})
 
     def test_the_links_they_stand_in_for_are_the_national_maps(self):
         head = unpack(f"{DATA}/lines.bin.gz")[0]
