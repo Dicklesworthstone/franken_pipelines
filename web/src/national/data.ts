@@ -162,6 +162,8 @@ export interface Facts {
   districts: Record<string, { year: number; made: Record<string, number> }>;
   /** Gas burned to run the country's gas pipelines, billion cubic feet over the year, as EIA reports it. */
   pipeline_fuel: number;
+  /** The large lines that EIA never drew, on the routes filed with Texas: what each is called, and the company that has it here. */
+  added: { name: string; layer: Layer; company: string; miles: number }[];
   checks: {
     without_a_line: number;
     /** Features left off because the pipe carries another product now, and is drawn under that. */

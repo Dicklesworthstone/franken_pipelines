@@ -820,7 +820,7 @@ export const missing = `<section class="missing"><div class="topo" aria-hidden="
 
 /** What the search box looks through: what to show, where it leads, and more words that find it. */
 export const search = (): [kind: string, name: string, detail: string, to: string, also?: string][] => [
-  ["Map", "The country’s pipelines, running", "Oil and gas lines from the federal map, gas flow solved in your browser, and a 3D view beside any of them", "/map/", "national network natural gas crude oil fuels liquids compressor station pressure Canada Mexico"],
+  ["Map", "The country’s pipelines, running", "Oil and gas lines from federal and Texas maps, gas flow solved in your browser, and a 3D view beside any of them", "/map/", "national network natural gas crude oil fuels liquids compressor station pressure Canada Mexico"],
   ...chapters.map((c): [string, string, string, string, string] => ["Chapter", c.label, c.title.replaceAll("*", ""), `#${c.id}`, c.thesis]),
   ...indexed.map((s): [string, string, string, string, string] => ["Section", s.text, s.under, `#${s.id}`, s.also]),
   ...asked.map((q): [string, string, string, string] => ["Question", q.says, `${q.id}, for ${q.reader}`, `#terminal=${q.id}`]),

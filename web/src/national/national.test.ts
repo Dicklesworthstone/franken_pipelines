@@ -16,16 +16,19 @@ const flow = flowFile(unpack(Bun.gunzipSync(file("flow.bin.gz"))));
 const facts: Facts = JSON.parse(file("facts.json").toString());
 const now = painted(flow, flow.flow);
 
-test("the map holds the miles the federal files give for each product", () => {
+test("the map holds the miles the federal files give for each product, and those of the lines they leave out", () => {
   // Miles from the source database itself, summed there on 23 December 2026. Pony Express's 14 features, 716.1 miles by the same
   // sum, come off the gas: that pipe carries crude now, and the crude miles already have it.
   const source: Record<Layer, number> = { gas: 226_442.7 - 716.1, crude: 45_443.9, products: 44_348.7, hgl: 35_862.7 };
   const got: Record<string, number> = {};
   for (let i = 0; i < net.links; i++) got[LAYERS[net.layer[i]!]!] = (got[LAYERS[net.layer[i]!]!] ?? 0) + net.miles[i]! / 1000;
+  // Five more come from Texas's list, on 26 December 2026.
+  expect(facts.added.map((a) => [a.layer, a.name])).toEqual([["gas", "Matterhorn Express"], ["gas", "Permian Highway"], ["gas", "Whistler"], ["crude", "Wink to Webster"], ["hgl", "Arbuckle II"]]);
   for (const l of LAYERS) {
-    // To a tenth of a mile, so joining can't lose or add a line unseen.
-    expect(Math.abs(got[l]! - source[l])).toBeLessThan(0.1);
-    expect(Math.abs(facts.totals[l].miles - source[l])).toBeLessThan(0.1);
+    // To a tenth of a mile, and as much for each line added, so joining can't lose or add a line unseen.
+    const more = facts.added.filter((a) => a.layer === l), whole = source[l] + more.reduce((n, a) => n + a.miles, 0), off = 0.1 * (1 + more.length);
+    expect(Math.abs(got[l]! - whole)).toBeLessThan(off);
+    expect(Math.abs(facts.totals[l].miles - whole)).toBeLessThan(off);
   }
 });
 

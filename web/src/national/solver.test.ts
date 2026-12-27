@@ -65,7 +65,7 @@ test("compressors burn less than the country's pipelines report burning, and no 
   expect(fuel).toBeLessThan(facts.pipeline_fuel);
   const powers = net.powers();
   const most = Math.max(...powers);
-  expect(most / start.power).toBeLessThan(0.05);
+  expect(most / start.power).toBeLessThan(0.043);
   // Only a run that needs several stations in a row may take more than the listing of the one place it ends in.
   const into = new Float64Array(file.places), listed = file.arrays.pumping!;
   powers.forEach((w, r) => (into[start.flows[r]! < 0 ? file.a[r]! : file.b[r]!]! += w));

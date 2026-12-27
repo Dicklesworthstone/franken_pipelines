@@ -545,12 +545,14 @@ async function start() {
     const here = Object.keys(outlines).find((c) => outlines[c]!.some((ring) => within(ring, chosen!.x / 100, chosen!.y / 100))) ?? (home === "AK" ? home : undefined);
     const where = here ? ` in ${esc(facts.states[here]!)}` : home ? "" : " offshore";
     const [lon, lat] = lonlat(chosen.x, chosen.y);
+    // One that EIA never drew, unless its company has others that it did.
+    const extra = facts.added.find((a) => a.layer === layer && a.company === owner.name), filed = !!extra && Math.abs((owner.miles[layer] ?? 0) - extra.miles) < 1;
     const act = (name: string, text: string, on?: boolean) => `<button type="button" class="btn sm" data-do="${name}"${on === undefined ? "" : ` aria-pressed="${on}"`}>${text}</button>`;
     // First at a station of its own, where it can be seen in a low window.
     const stop = place >= 0 && ready ? act("stop", stopped.has(place) ? "Start the station" : "Stop the station", stopped.has(place)) : "";
     patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
 ${works ? headed({ ...works, state: here }) : `<p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}${kind ? ` · ${kind}` : ""}</p>
-${listed ? `<h2>${esc(listed.operator)}</h2><p>${esc(listed.words)}${known(listed.operator, owner.name) ? "" : ` The federal map has it under ${esc(owner.name)}.`}</p>` : `<h2>${esc(owner.name)}</h2><p>${long(net.miles[i]! / 1000)} drawn here${where}, of ${long(owner.miles[layer] ?? 0)} on the map</p>`}`}
+${listed ? `<h2>${esc(listed.operator)}</h2><p>${esc(listed.words)}${extra || known(listed.operator, owner.name) ? "" : ` The federal map has it under ${esc(owner.name)}.`}</p>` : `<h2>${esc(owner.name)}</h2><p>${long(net.miles[i]! / 1000)} drawn here${where}, of ${long(owner.miles[layer] ?? 0)} on the map${filed ? ". EIA hasn’t drawn it, so this is the route filed with Texas" : ""}</p>`}`}
 <dl>${rows.map(([k, v, t]) => `<div><dt>${k}</dt><dd>${v}</dd>${t}</div>`).join("")}</dl>${works ? sourced(works) : listed ? `<p class="nat-from">${listed.source}, December 2026.</p>` : ""}
 <div class="nat-acts"><button type="button" class="btn go sm" data-do="stand"${standing ? ' aria-busy="true"' : ""}>${standing ? "Loading the ground…" : "Stand here in 3D"}</button>${works ? stop : ""}${i >= net.gas && ready && moves(net.company[i]!, layer) ? act("slam", slammed ? "Open the valve" : "Slam a valve shut", !!slammed) : ""}${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${works ? "" : stop}${works ? act("closer", "See it from the air") : ""}${act("whole", "Whole company")}</div>
 <p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
