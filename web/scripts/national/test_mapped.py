@@ -143,7 +143,7 @@ class Shipped(unittest.TestCase):
         states = facts.States(TWIN)
         rings = {c: [np.array([albers(*p) for p in ring]) for ring in states.outline(c)] for c in states.codes if c not in ("AK", "HI", "PR")}
         edge = {c: finer.cKDTree(finer.sampled(some, 250)[0]) for c, some in {"TX": rings["TX"], "rest": [p for c, some in rings.items() if c != "TX" for p in some]}.items()}
-        where = mapped.Where(TWIN)
+        where, seen = mapped.Where(TWIN), np.zeros(2, int)
         for name, (head, a) in self.files.items():
             points = np.column_stack([a["x"], a["y"]]) * float(head["unit"])
             # What is carried over from the national map isn't theirs.
@@ -154,10 +154,14 @@ class Shipped(unittest.TestCase):
             texan = where.texas[at[:, 1], at[:, 0]]
             if texan.any():
                 self.assertLess(edge["TX"].query(points[texan])[0].max(), 1000, name)
-            gulf = (points[:, 1] < albers(-90, 30.5)[1]) & (points[:, 0] < albers(-81, 27)[0])
-            outside = gulf & ~where.near[at[:, 1], at[:, 0]] & ~texan
+            # The Gulf and the sea off California, where the filed list has the lines.
+            gulf = (points[:, 1] < albers(-90, 30.5)[1]) & (points[:, 0] < albers(-81, 27)[0]) & (points[:, 0] > albers(-97.5, 26)[0])
+            pacific = (points[:, 0] < albers(-117.1, 32.5)[0]) & (points[:, 1] < albers(-124.2, 42)[1])
+            seen += [gulf.sum(), pacific.sum()]
+            outside = (gulf | pacific) & ~where.near[at[:, 1], at[:, 0]] & ~texan
             if outside.any():
                 self.assertLess(edge["rest"].query(points[outside])[0].max(), mapped.COAST + 1000, name)
+        self.assertGreater(seen.min(), 1000)
 
 
 if __name__ == "__main__":
