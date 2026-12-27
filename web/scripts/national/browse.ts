@@ -60,6 +60,12 @@ async function stripes(page: Page) {
   return { status: 200, contentType: "image/jpeg", headers: { "access-control-allow-origin": "*" }, body: Buffer.from(url.split(",")[1]!, "base64") };
 }
 
+/** Loads the map at a place. An open map follows a changed address and starts to fetch, so the page is left first. */
+async function fresh(page: Page, at: string) {
+  await page.goto("about:blank");
+  await page.goto(`${server.url.href}map/#at=${at}`);
+}
+
 async function pass(browser: Browser, name: string, width: number, height: number) {
   const failed: string[] = [], phone = width < 600;
   const page = await (await browser.newContext({ viewport: { width, height }, hasTouch: phone })).newPage();
@@ -152,12 +158,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.click('[data-slot="side"] [data-do="close"]');
     squares.length = 0;
     const near = (at: string) => async () => {
-      await page.goto(`${server.url.href}map/#at=${at}`);
-      // The open map goes there too, and Safari takes a download that a reload cuts off for an error. Only what comes after it is counted.
-      await page.waitForTimeout(300);
-      await come();
-      squares.length = 0;
-      await page.reload();
+      await fresh(page, at);
       await page.waitForSelector("[data-national][data-solved][data-near]", { timeout: 60_000 });
       await come();
       await page.waitForTimeout(600);
@@ -213,8 +214,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.click('[data-slot="side"] [data-do="close"]');
     // With the terminal in the middle of the screen, a click finds it there, or a finger on a phone, and so does the keyboard.
     await come();
-    await page.goto(`${server.url.href}map/#at=-93.870,29.748,40`);
-    await page.reload();
+    await fresh(page, "-93.870,29.748,40");
     await page.waitForSelector("[data-national][data-plants]", { timeout: 40_000 });
     for (const [how, pick] of [phone ? ["a finger", () => page.locator(".nat-map").tap()] : ["a click", () => page.locator(".nat-map").click()], ["the keyboard", () => page.locator(".nat-map").press("Enter")]] as const) {
       await pick();
@@ -269,8 +269,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     // Safari reports a download cut off by leaving the page as an error of the page's.
     await come();
     // Northern Border in Montana, a trunk line from Canada with no other line within 12 km.
-    await page.goto(`${server.url.href}map/#at=-106.878,48.632,300`);
-    await page.reload();
+    await fresh(page, "-106.878,48.632,300");
     await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
     await page.locator(".nat-map").focus();
     await page.keyboard.press("Enter");
@@ -408,8 +407,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.waitForSelector(".nat-stand", { state: "detached" });
 
     // Sunoco's crude line in Tennessee, with no other line within 40 km, and no plant's mark on it here.
-    await page.goto(`${server.url.href}map/#at=-88.260,35.748,300`);
-    await page.reload();
+    await fresh(page, "-88.260,35.748,300");
     await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
     await page.locator(".nat-map").focus();
     await page.keyboard.press("Enter");
@@ -423,8 +421,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     need("the valve opens again", !/Rise at the valve/.test(await text("side")));
 
     // Leidy in Pennsylvania, one of the country's largest gas stores.
-    await page.goto(`${server.url.href}map/#at=-77.858,41.448,60`);
-    await page.reload();
+    await fresh(page, "-77.858,41.448,60");
     await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
     await page.waitForSelector('[data-slot="year"]:not([hidden])', { timeout: 20_000 });
     for (const [m, reads] of [[6, /Takes in during July\s+[\d.]+ million/], [0, /Gives back in January\s+[\d.]+ million/]] as const) {
@@ -475,8 +472,7 @@ async function corners(browser: Browser, name: string) {
       return route.fulfill(way === "refused" || (way === "late" && asks === 1) ? { status: 502, body: "" } : drawn);
     });
     const stand = async (at: string) => {
-      await page.goto(`${server.url.href}map/#at=${at}`);
-      await page.reload();
+      await fresh(page, at);
       await page.waitForSelector(settled, { timeout: 90_000 });
       await page.locator(".nat-map").focus();
       await page.keyboard.press("Enter");
