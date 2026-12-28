@@ -404,7 +404,8 @@ fn historical_refusal_keeps_original_and_every_failure_coordinate() {
         .output().unwrap();
     assert_eq!(result.status.code(), Some(8), "{}", String::from_utf8_lossy(&result.stderr));
     let stdout = String::from_utf8(result.stdout).unwrap();
-    let raw = stdout.lines().find_map(|line| line.strip_prefix("FPLINE_BD276_VALIDATE:")).unwrap();
+    // On a one-thread worker libtest prints `test bd276_rust_validator_probe ... ` before the probe's first line.
+    let raw = stdout.lines().find_map(|line| line.split_once("FPLINE_BD276_VALIDATE:").map(|(_, raw)| raw)).unwrap();
     let report = parse_source_json(raw.as_bytes()).unwrap();
     assert_eq!(report.get("archived"), Some(&Value::Bool(true)));
     let Some(Value::Array(rows)) = report.get("failures") else { panic!("missing failure list") };
