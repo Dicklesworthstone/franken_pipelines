@@ -170,6 +170,12 @@ class Fit(unittest.TestCase):
         # Without the reports only friction counts.
         np.testing.assert_allclose(told.solve(reports=False)[0], [5, 5, 6], atol=1e-4)
 
+    def test_limits_that_are_not_reached_change_nothing(self):
+        free = Small(self.truth, self.filed).solve()[0]
+        roomy = Small(self.truth, self.filed, room={("X", "AA", "BB"): 8.3, ("Y", "AA", "BB"): 2.1}).solve()[0]
+        np.testing.assert_allclose(roomy, free, rtol=1e-6)
+        np.testing.assert_allclose(roomy, [8, 2, 6], atol=0.01)
+
     def test_the_page_is_told_of_the_same_limits(self):
         room = {("X", "AA", "BB"): 3.0, ("Y", "AA", "BB"): 5.0, ("Z", "AA", "BB"): 1.0}
         net = Small(self.truth, self.filed, room=room)
