@@ -93,35 +93,10 @@ def main() -> int:
     profiles_digest = tl.blake3_file(str(REPO_ROOT / "registries/build_profiles.toml"))
     probe_digest = tl.blake3_file(str(PROBE_BIN))
 
-    input_pins = {
-        "bin:bd101_probe": probe_digest,
-        "catalog": catalog_digest,
-        "flag_registry": flags_digest,
-        "fixtures": catalog_digest,
-        "profiles": profiles_digest,
-        "registry": flags_digest,
-        "stack_lock": stack_lock_digest,
-        "verbs_registry": verbs_digest,
-    }
-    fpline_bin = None
-    fpline_dig = None
-    if FPLINE_BIN_ENV and os.access(FPLINE_BIN_ENV, os.X_OK):
-        fpline_bin = Path(FPLINE_BIN_ENV).resolve()
-        fpline_dig = tl.blake3_file(str(fpline_bin))
-        input_pins["bin:fpline"] = fpline_dig
-    git_label, commit_dig = tl.commit_digest(str(REPO_ROOT), list(input_pins.values()))
-    input_pins["commit"] = commit_dig
-
-    writer = tl.TestlogWriter(
-        bead="BD-101",
-        repo_root=str(REPO_ROOT),
-        script_path=SCRIPT_PATH,
-        build_profile=BUILD_PROFILE,
-        start_inputs=input_pins,
-        git_label=git_label,
-    )
-
     # Step 1: Invoke compiled Rust serializer + planted-control probe (no cargo build).
+    # It runs before run.start so the start record can name the planted-control library that every fault record
+    # cites (V-10, BD-042). The probe binary pinned below fixes that digest: export_fuzz.rs hashes the embedded flag
+    # registry's digest with the six BD-043 control classes before any trial runs, so no outcome can change it.
     probe_args = ["--exact", "bd101_compiled_export_fuzz_probe", "--ignored", "--nocapture"]
     t0 = time.monotonic_ns()
     probe_proc = subprocess.run(
@@ -159,6 +134,40 @@ def main() -> int:
             break
 
     probe_ok = probe_proc.returncode == 0 and isinstance(probe_data, dict)
+    pc = probe_data.get("planted_controls", {}) if isinstance(probe_data, dict) else {}
+    lib_reported = pc.get("library_digest")
+    lib_ok = isinstance(lib_reported, str) and tl.BLAKE3_RE.fullmatch(lib_reported) is not None
+    lib_digest = lib_reported if lib_ok else tl.blake3_bytes(b"missing-bd043-library")
+
+    input_pins = {
+        "bin:bd101_probe": probe_digest,
+        "catalog": catalog_digest,
+        "flag_registry": flags_digest,
+        "fixtures": catalog_digest,
+        "profiles": profiles_digest,
+        "registry": flags_digest,
+        "stack_lock": stack_lock_digest,
+        "verbs_registry": verbs_digest,
+        "mutation_library": lib_digest,
+    }
+    fpline_bin = None
+    fpline_dig = None
+    if FPLINE_BIN_ENV and os.access(FPLINE_BIN_ENV, os.X_OK):
+        fpline_bin = Path(FPLINE_BIN_ENV).resolve()
+        fpline_dig = tl.blake3_file(str(fpline_bin))
+        input_pins["bin:fpline"] = fpline_dig
+    git_label, commit_dig = tl.commit_digest(str(REPO_ROOT), list(input_pins.values()))
+    input_pins["commit"] = commit_dig
+
+    writer = tl.TestlogWriter(
+        bead="BD-101",
+        repo_root=str(REPO_ROOT),
+        script_path=SCRIPT_PATH,
+        build_profile=BUILD_PROFILE,
+        start_inputs=input_pins,
+        git_label=git_label,
+    )
+
 
     # Step 1a: roster.freeze
     roster_ok = (
@@ -355,13 +364,11 @@ def main() -> int:
     )
 
     # Step 6: control.planted (all 6 pre-registered BD-043 detector control classes)
-    pc = probe_data.get("planted_controls", {}) if probe_data else {}
-    lib_digest = pc.get("library_digest", tl.blake3_bytes(b"missing-bd043-library"))
     per_class = pc.get("per_class", [])
-    controls_ok = bool(pc.get("all_caught", False)) and len(per_class) == 6
+    controls_ok = lib_ok and bool(pc.get("all_caught", False)) and len(per_class) == 6
     if per_class:
         for idx, cls in enumerate(per_class):
-            cls_ok = int(cls.get("missed_trials", 1)) == 0 and int(cls.get("planted_trials", 0)) > 0
+            cls_ok = lib_ok and int(cls.get("missed_trials", 1)) == 0 and int(cls.get("planted_trials", 0)) > 0
             writer.emit(
                 step="control.planted",
                 gate=GATE_ID,
@@ -372,7 +379,10 @@ def main() -> int:
                 cmp_op="eq",
                 verdict="PASS" if cls_ok else "FAIL",
                 decision="measured",
-                reason=None if cls_ok else f"planted control {cls.get('class')} missed",
+                reason=None if cls_ok else (
+                    f"planted control {cls.get('class')} missed" if lib_ok
+                    else "probe output names no BLAKE3 planted-control library"
+                ),
                 refusal=None,
                 fault={
                     "class": str(cls.get("class", "unknown")),
