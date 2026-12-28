@@ -15,8 +15,10 @@ use std::fmt::Write as _;
 const TRIP: &str = include_str!("../../../fixtures/linepack/trip-line.net");
 const Y: &str = include_str!("../../../fixtures/linepack/y-network.net");
 const DAYS: u32 = 100;
+/// Writes out one of a network's days, by its number.
+type Day = fn(u32) -> String;
 /// Each network's name, and what makes its days.
-const NETWORKS: [(&str, fn(u32) -> String); 2] = [("line", line_day), ("Y", y_day)];
+const NETWORKS: [(&str, Day); 2] = [("line", line_day), ("Y", y_day)];
 const REFERENCE: &str = "run hours=24 step_s=60 event_step_s=4";
 const CONTRACT: [(&str, f64); 3] = [("swing", 0.01), ("lowest pressure, MPa", 0.05), ("work", 0.01)];
 
