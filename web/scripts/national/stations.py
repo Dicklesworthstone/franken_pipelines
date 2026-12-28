@@ -9,6 +9,7 @@ Whose line a station is on comes from its name where that says so ("GCX Waha", "
 EPA's files also give street addresses. None of them is read here.
 """
 import json
+import math
 import re
 
 import numpy as np
@@ -19,15 +20,20 @@ from names import key
 from network import MILE, albers, between, miles
 
 YEAR = 2023  # the latest that EPA gives
-ON_LINE = 3000  # metres that a station of the older list may stand from its line
+SURE = 3000  # metres. A station of the older list this near its line is where that list says, and not where EPA does
 # Whose list a station's place is from, and its power.
 HIFLD, BOTH, EPA, FERC = "", "both", "EPA", "FERC"
 
 # Two records of one company this close are one station whatever they are called, and up to this far off if a name or number is the same.
-CLOSE, REACH = 0.5 * MILE, 25 * MILE
+CLOSE, REACH = 0.5 * MILE, 40 * MILE
+# The older list has some stations more than once, this near each other.
+AGAIN = 3 * MILE
 # How far from its line a station may stand, since EIA draws some lines this far from where they run: one whose name says which line it is
 # on, one whose owner has several lines about, and one whose owner has only one.
 NAMED, OWNED, ALONE = 25 * MILE, 5 * MILE, 15 * MILE
+# The older list names the line's company. Of its stations half are within 0.77 miles of the nearest line of that company, nine in ten
+# within 3.2 and 93 in a hundred within this, with no gap on the way that would tell a right line from a wrong one.
+ON_LINE = 5 * MILE
 
 # Owner, as EPA's names for it begin → the lines it ran in that year, or owned with others.
 OWNERS = {
@@ -95,7 +101,7 @@ PERMITTED = {"MOUNTAIN VALLEY": [("Bradshaw", 2.7, 89600), ("Harris", 77.4, 4100
 
 STATES = "AL AR AZ CA CO CT DE FL GA IA ID IL IN KS KY LA MA MD ME MI MN MO MS MT NC ND NE NH NJ NM NV NY OH OK OR PA RI SC SD TN TX UT VA VT WA WI WV WY".split()
 # Words in a station's name that don't tell it from another.
-PLAIN = set("COMPRESSOR COMPRESSION COMPRESSORS STATION STATIONS CS CMP STN STA GAS PLANT TRAN BOOSTER MAINLINE COUNTY PARISH THE AND OF NORTH SOUTH EAST WEST".split())
+PLAIN = set("COMPRESSOR COMPRESSION COMPRESSORS STATION STATIONS CS CMP STN STA GAS PLANT TRAN BOOSTER MAINLINE CREEK COUNTY PARISH THE AND OF NORTH SOUTH EAST WEST".split())
 # A station that runs, under the name it had as a plan, by its town.
 CALLED = {"OWT CS Future Site Compressor Station": "South Plains"}
 
@@ -196,6 +202,17 @@ def epa(sources, year=YEAR):
     return out
 
 
+def once(rows):
+    """The older list without the stations that it has already: one company's, with the same power and units, and no word in one's name that
+    the other's hasn't. Two numbered stations of one place both stay, and so do any whose power isn't given."""
+    at, told, out = [albers(*s["at"]) for s in rows], [words(s["name"]) for s in rows], []
+    for i, s in enumerate(rows):
+        same = lambda n: all(s[k] == rows[n][k] for k in ("key", "hp", "units")) and (told[i] <= told[n] or told[n] <= told[i])
+        if not (s["hp"] and told[i] and any(told[n] and same(n) and math.dist(at[i], at[n]) < AGAIN for n in out)):
+            out.append(i)
+    return [rows[i] for i in out]
+
+
 def paired(new, old):
     """Which station of the older list each of EPA's is: {number in `new`: number in `old`}. Each is taken once, the nearest first.
 
@@ -236,7 +253,7 @@ def along(line, distance):
 def everything(sources, routes):
     """The older list as `facts.stations` reads it, with EPA's power where it has the station, and then the stations it lacks. `routes` are the
     lines, north end first, that stations are placed on by the mile: {company: points}."""
-    old, new = facts.stations(sources), epa(sources)
+    old, new = once(facts.stations(sources)), epa(sources)
     pairs = paired(new, old)
     out = [{**s, "lines": [s["key"], s["owner"]], "reach": ON_LINE, "from": HIFLD, "said": s["name"].title(), "who": s["operator"]} for s in old]
     for i, n in pairs.items():

@@ -8,7 +8,13 @@ not only where it is easiest, and the reported flows say something about where t
 drive, found together with the flows: the flows still balance at every place, and spend the least against friction less what
 the drives give. The page's own solver is handed the drives and has to find the same flows (web/flow).
 
-flow.bin.gz gains `drive`, and its `flow` becomes the fitted one. In facts.json each border, and each company's filing for one, gains
+The reports put more gas on some lines than their sizes were worked out for, and no pipe is laid that would need a station every few
+miles. So an estimated line is made wider as it is fitted, until one every 40 miles is enough at its own pressure. Past `WIDEST` times
+that costs as much as pushing the gas would, so it goes elsewhere if it can. A line on a public list keeps its size. The reports that are
+kept from a fit can't widen anything in it either, so the scores are those of the network on the page.
+
+flow.bin.gz gains `drive`, and its `flow` becomes the fitted one. `wide` says how many times wider each run became, and its other
+arrays and the sizes in lines.bin.gz are those of the wider pipe. In facts.json each border, and each company's filing for one, gains
 `hidden`: what the model says of it when everything reported there, and at a fifth of all the other borders, is kept from the fit.
 """
 import json
@@ -24,12 +30,15 @@ import struct
 
 import numpy as np
 from scipy.sparse import csr_matrix, vstack
+from scipy.sparse.csgraph import connected_components
 
 import build
 import check
+import facts
 import filings
 import model
 from names import key
+from network import MILE
 
 # What a miss costs against friction. Too little and the reports teach nothing; too much and the flows bend round one border
 # to please it, which spoils its neighbours. Hidden borders were missed by 39% with no fit, and with 3e3, 3e4, 1e5, 3e5, 1e6
@@ -46,6 +55,11 @@ OWN = 3e6
 # At a border where EIA's reports leave gas out, no filing says whose line took it, so there each weighs as much as a total. At its full
 # weight, all that gas went through the lines of those that filed nothing: 4.7 billion cubic feet a day down one 36-inch line out of New
 # Mexico. Hidden borders were missed by 19.2% that way, with 2e5 and 2e6.
+# How many times as much an estimated pipe may be made to carry at no cost, twice being about a third wider across. Hidden borders were missed
+# by 18.96% with nothing made wider, and with 1.5, 2, 3 and no bound by 18.85, 18.84, 18.83 and 18.68%, and hidden filings by 46.65, 46.49,
+# 46.44, 46.40 and 46.39%, over the shuffles seeded 0 and 1. That is next to level. With no bound, though, half a mile of 4-inch pipe between
+# two trunk lines took 892 million cubic feet a day, and had taken 1.
+WIDEST = 2.0
 SHUFFLES = (2, 3, 4, 5)
 FOLDS = 5
 WIDTH = {"I": "<u4", "i": "<i4", "H": "<u2", "h": "<i2", "B": "u1", "f": "<f4"}
@@ -93,7 +107,10 @@ class Net:
     places, a, b, k, put   the places, the runs from one to another, their resistance, and the gas put in at each place
     moving, run, sign      the links that carry gas, the run each is part of, and -1 where it is drawn against its run
     first, last            the place at each end of a link, among those that group_put and group_state are for
-    owner                  the company of each link"""
+    owner                  the company of each link
+    most                   the most squared pressure each run may lose before it is made wider"""
+
+    most = None
 
     def take(self, truth, filed, because, lost):
         """Takes what was reported, in million cubic feet over the year from the first state of each pair to the second: `truth` for each
@@ -127,9 +144,10 @@ class Net:
             y = np.array([self.truth[self.pairs[i]] for i in every] + [self.filed[self.own_pairs[i]] for i in own])
             weight = [WEIGHT] * len(every) + [WEIGHT if self.because[self.own_pairs[i]] & self.short else OWN for i in own]
             told = vstack([self.crossing[every], self.own[own]], "csr"), y, np.array(weight)
-        q, _, info = model.flows(self.places, self.a, self.b, self.k, self.put, start, reports=told)
+        q, _, info = model.flows(self.places, self.a, self.b, self.k, self.put, start, rounds=300, reports=told, most=self.most, widest=WIDEST)
         if not info["change"] < 1e-6:
             raise ValueError(f"the flows hadn't settled after {info['rounds']} rounds")
+        self.wide = np.sqrt(self.k / info["k"])
         return q, info["drive"]
 
     def between(self, q):
@@ -151,6 +169,7 @@ class Built(Net):
     def __init__(self, n, truth, filed, lost):
         self.moving = np.flatnonzero(n.a != n.b)
         self.places, self.a, self.b, self.k, self.put = n.count, n.a[self.moving], n.b[self.moving], n.k[self.moving], n.put
+        self.most = model.losing(n.miles, n.limit, n.known < facts.TEXAS)[self.moving]
         self.run, self.sign = np.full(len(n.a), -1), np.ones(len(n.a), int)
         self.run[self.moving] = np.arange(len(self.moving))
         self.first, self.last, self.first_state, self.last_state = n.a, n.b, n.a_state, n.b_state
@@ -165,14 +184,20 @@ class Shipped(Net):
     def __init__(self, folder):
         self.folder = folder
         self.head, self.arrays, self.stored = unpack(f"{folder}/flow.bin.gz")
-        lines, l, _ = unpack(f"{folder}/lines.bin.gz")
+        lines, l, self.lines_stored = unpack(f"{folder}/lines.bin.gz")
+        self.lines_head, self.lines = lines, l
         with open(f"{folder}/facts.json") as f:
             self.facts = json.load(f)
         f, gas = self.arrays, lines["gas"]
         self.places, self.a, self.b = self.head["places"], f["a"], f["b"]
-        self.k, self.put = f["k"].astype(float), f["put"].astype(float)
+        # As it was before it was fitted.
+        self.k, self.put = f["k"].astype(float) * f.get("wide", np.float32(1)).astype(float) ** 2, f["put"].astype(float)
         self.run, self.sign = f["run"].astype(int) - 1, np.where(f["sign"] == 1, -1, 1)
         self.moving = np.flatnonzero(self.run >= 0)
+        self.long, listed = np.zeros(len(self.k)), np.zeros(len(self.k), bool)
+        np.add.at(self.long, self.run[self.moving], l["miles"][self.moving] / 1000)
+        listed[self.run[self.moving[l["known"][self.moving] >= facts.TEXAS]]] = True
+        self.most = model.losing(self.long, np.minimum(f["top"][self.a], f["top"][self.b]).astype(float), ~listed & (self.long > 0))
         first, last = l["a"][:gas], l["b"][:gas]
         state = self.states(lines, l, first, last)
         group = self.tied(first, last, f["before"], len(state))
@@ -232,6 +257,41 @@ class Shipped(Net):
         return model.merged(nodes + self.places, ties)
 
 
+def alike(net, q, drive, wide):
+    """A line that was cut where a station stands on it is one pipe still, so every piece is as wide as its widest. No flow moves: the drive
+    makes up for what a run no longer loses. A run with pipe on a public list keeps its size. Returns the drive and the widths."""
+    gas, cut = net.lines_head["gas"], np.array(net.lines_head["cut"], int)
+    one, other = net.run[gas - len(cut) : gas], net.run[cut]
+    both = (one >= 0) & (other >= 0)
+    count, of = connected_components(csr_matrix((np.ones(both.sum()), (one[both], other[both])), (len(wide), len(wide))), directed=False)
+    widest = np.ones(count)
+    np.maximum.at(widest, of, wide)
+    wider = np.where(np.isfinite(net.most), widest[of], wide)
+    return drive - net.k * (1 / wide**2 - 1 / wider**2) * q * np.abs(q), wider
+
+
+def widened(net, wide):
+    """Puts in the pipe that carries `wide` times what each run did: its sizes, from those its company has elsewhere, and what they hold."""
+    f, l = net.arrays, {name: v.copy() for name, v in net.lines.items()}
+    links = net.moving[wide[net.run[net.moving]] > 1]
+    company, inches, strands, miles = l["company"][: net.lines_head["gas"]], l["inches"], l["strands"], l["miles"][links] / 1000
+    has = {c: {float(d): np.inf for d in np.unique(inches[: len(company)][company == c])} for c in np.unique(company[links])}
+    new, many, _ = model.fitted(np.zeros(len(links)), inches[links].astype(float), strands[links].astype(int), wide[net.run[links]], miles, company[links], has)
+    inches[links], strands[links] = new, many
+    k, on = model.resistance(miles, new, many), net.run[links]
+    share = lambda v: np.bincount(on, k * v, len(wide)) / np.maximum(np.bincount(on, k, len(wide)), 1e-300)
+    hold = np.bincount(on, model.bore(new) ** 2 * np.pi / 4 * np.maximum(miles, model.SHORTEST) * MILE * many, len(wide))
+    more = wide > 1
+    net.lines, net.arrays = l, f | {
+        "k": net.k / wide**2,
+        "volume": np.where(more, hold, f["volume"]),
+        "bore": np.where(more, share(model.bore(new)), f["bore"]),
+        "pipes": np.where(more, share(many), f["pipes"]),
+        "wide": wide,
+    }
+    net.stored["wide"] = "f", 0
+
+
 def folds(count, seed):
     """Every number below `count` in one of the folds, each fold a random fifth."""
     order = np.random.default_rng(seed).permutation(count)
@@ -285,8 +345,11 @@ def scores(net):
 
 def main(folder):
     net = Shipped(folder)
+    if "wide" in net.arrays:
+        raise SystemExit("these flows are fitted already, and their pipes widened: run build.py first")
     alone, _ = net.solve(reports=False)
     fitted, drive = net.solve((), alone)
+    drive, wide = alike(net, fitted, drive, np.where(net.wide > 1 + 1e-4, net.wide, 1.0))
     said, own = guessed(net, alone)
 
     def mean(score, over=said):
@@ -321,7 +384,11 @@ def main(folder):
             f["hidden"] = round(float(np.mean([s[o] for s in own])) / 1000, 3)
         f["links"] = sorted(links[o])
     print(json.dumps({"by shuffle": [round(check.error(s, net.truth), 4) for s in said], **{k: checks[k] for k in ("error", "raw_error", "sound_error", "physics_error", "fitted_error", "least_error", "filed")}}))
+    widened(net, wide)
+    net.facts["totals"]["gas"]["widened"] = float(net.long[wide > 1].sum())
+    print(f"{net.long[wide > 1].sum():,.0f} miles made wider, in {(wide > 1).sum()} runs")
     net.arrays["flow"], net.arrays["drive"], net.stored["drive"] = fitted, drive, ("f", 0)
+    print(pack(f"{folder}/lines.bin.gz", net.lines_head, net.lines, net.lines_stored), "bytes of lines.bin.gz")
     print(pack(f"{folder}/flow.bin.gz", net.head, net.arrays, net.stored), "bytes of flow.bin.gz")
     with open(f"{folder}/facts.json", "w") as f:
         json.dump(net.facts, f, separators=(",", ":"), ensure_ascii=False)

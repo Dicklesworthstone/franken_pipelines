@@ -22,8 +22,10 @@ from collections import Counter, defaultdict
 from itertools import combinations
 
 import numpy as np
-from scipy.sparse import coo_matrix, csc_matrix
-from scipy.sparse.linalg import splu
+from scipy.linalg import cho_factor, cho_solve
+from scipy.sparse import coo_matrix, csc_matrix, csr_matrix
+from scipy.sparse.csgraph import breadth_first_order, connected_components, maximum_flow
+from scipy.sparse.linalg import LinearOperator, cg, splu
 from scipy.spatial import cKDTree
 
 from network import MILE, Union, albers
@@ -259,7 +261,59 @@ def forced(count, a, b, loads):
     return most
 
 
-def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=None):
+def squeezed(count, a, b, most, free, loads):
+    """What each link has to be able to carry so that all the gas of every one of `loads` can get from where it goes in to where it
+    comes out, whichever way it takes. Zero for a link that is wide enough already.
+
+    A link that gas has no way round needs what `forced` says. A gas store joined to its company's lines at two places has no such
+    link, and both of its pipes together can still be too small. Where some gas can't get through, the links it is held up at, which
+    are as full as they can be, are widened by the same share, and by no more than lets it past.
+
+    most  what each link can carry now, and `free` which of them may be widened
+    """
+    a, b, room, alone = np.asarray(a), np.asarray(b), np.array(most, float), forced(count, a, b, loads)
+    need = np.where(free & (alone > room), alone, 0)
+    # The rest is the same with every such link drawn together to a place, and far quicker to solve.
+    together = lambda on: connected_components(csr_matrix((np.ones(on.sum()), (a[on], b[on])), shape=(count, count)), directed=False)[1]
+    folded = together(alone > 0)
+    a, b, loads, count = folded[a], folded[b], np.array([np.bincount(folded, load) for load in loads]), folded.max() + 1
+    unit = 1e8 / max(np.maximum(loads, 0).sum(1).max(), 1e-300)  # scipy's flows are whole numbers of 32 bits
+    piece, into, out, both = together(np.ones(len(a), bool)), count, count + 1, (np.concatenate([a, b]), np.concatenate([b, a]))
+    holds = lambda most: csr_matrix((np.tile(np.where(a == b, 0, np.minimum(np.ceil(most * unit), 1e8)).astype(np.int32), 2), both), shape=(count + 2,) * 2)
+    for load in loads:
+        put = np.rint(load * unit).astype(np.int32)
+        gives, takes = np.flatnonzero(put > 0), np.flatnonzero(put < 0)
+        spare = np.abs(np.bincount(piece, put)).sum()  # what rounding leaves over in each piece of the network
+        ends = np.concatenate([np.full(len(gives), into), takes]), np.concatenate([gives, np.full(len(takes), out)])
+        left, stuck = holds(room) + csr_matrix((np.abs(put[np.concatenate([gives, takes])]), ends), shape=(count + 2,) * 2), put[gives].sum()
+        while True:
+            passed = maximum_flow(left, into, out)
+            left, stuck = left - passed.flow, stuck - passed.flow_value
+            if stuck <= spare:
+                break
+            left.eliminate_zeros()
+            held = np.zeros(count + 2, bool)
+            held[breadth_first_order(left, into, return_predecessors=False)] = True
+            # On either side of the full links lie patches of the network, each with more gas, or less, than can cross to the rest.
+            full = held[a] != held[b]
+            patch = together(~full)
+            size, over = np.bincount(patch, minlength=count), np.abs(np.bincount(patch, put, count)) / unit
+            wide, fixed = (np.bincount(patch[a[which]], room[which], count) + np.bincount(patch[b[which]], room[which], count) for which in (full & free, full & ~free))
+            by = np.divide(over - fixed, wide, out=np.ones(count), where=wide > 0)
+            # The smaller of the two patches that a link joins says how much more has to cross it.
+            one, other = patch[a], patch[b]
+            share = np.where(size[one] <= size[other], by[one], by[other])
+            wider = full & free & (share > 1 + 1e-6)
+            if not wider.any():
+                break  # held up at pipes whose size is known
+            was = room.copy()
+            room[wider] *= share[wider]
+            need[wider] = room[wider]
+            left += holds(room) - holds(was)  # what has got through stays where it is
+    return need
+
+
+def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=None, most=None, widest=1):
     """Flow on each link (from a to b) that balances every node and spends the least Σ K|q|³.
 
     Newton's method on the network's own equations (Todini and Pilati's form): each round solves one symmetric sparse
@@ -267,8 +321,17 @@ def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=No
 
     `reports` is (B, y, weight): B q should come near y, and missing it by m costs weight·m²/2 besides. That leaves an extra
     `drive` on the links B counts, in the units of the potential, and it comes back with the rest.
+
+    `most` is the most that each link may lose, in the units of the potential, whatever it carries. Where more gas comes, the link is
+    made wider, and up to `widest` times that costs nothing. Past that a valve holds gas back too, or a short 4-inch branch between two
+    trunk lines would grow into a third one. The least that is spent still has one answer, wherever the rounds start, since a link's
+    share of it never grows slower than in a straight line. The resistance that each link ends with comes back as `k`, and what its
+    valve takes is in `drive`.
     """
-    m = len(a)
+    if most is not None and start is None:
+        # Far from the answer nearly every link would lose the most it may, and say nothing of where the gas belongs.
+        start = flows(count, a, b, k, put, None, tolerance, rounds, reports)[0]
+    m, y = len(a), ()
     scale = np.abs(put).sum() / 2
     soft = 1e-7 * scale
     q = np.full(m, 1e-2 * scale) if start is None else start.copy()
@@ -285,20 +348,31 @@ def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=No
     rows, cols = np.concatenate([a, b]), np.concatenate([np.arange(m)] * 2)
     A = coo_matrix((np.concatenate([np.ones(m), -np.ones(m)]), (rows, cols)), shape=(count, m)).tocsr()[free]
     drive = np.zeros(m)
+    if reports is not None and len(reports[1]):
+        B, y, weight = reports
+        p, near = np.zeros(len(y)), None
     for r in range(rounds):
-        slope = 2 * k * np.sqrt(q * q + soft * soft)
-        head = k * q * np.sqrt(q * q + soft * soft)
+        long = np.sqrt(q * q + soft * soft)
+        now = k if most is None else np.clip(most / long**2, k / widest**2, k)
+        # With half the slope on a link that loses the most it may, no round can raise what is spent.
+        slope = np.where((now < k) & (now > k / widest**2), 1, 2) * now * long
+        head = now * q * long
         W = csc_matrix((1 / slope, (np.arange(m), np.arange(m))), shape=(m, m))
         factor = splu((A @ W @ A.T).tocsc(), permc_spec="MMD_AT_PLUS_A", options={"SymmetricMode": True}, diag_pivot_thresh=0.0)
         still = q - head / slope
         step = factor.solve(put[free] - A @ still)
-        if reports is not None:
-            # The drive is Bᵀp with p = weight·(y − B q), and q itself moves with it: one small dense system gives p.
-            B, y, weight = reports
-            C = (A @ W @ B.T).toarray()
-            X = factor.solve(C)
-            p = np.linalg.solve((B @ W @ B.T).toarray() - C.T @ X + np.eye(len(y)) / weight, y - B @ still - C.T @ step)
-            step -= X @ p
+        if reports is not None and len(y):
+            # The drive is Bᵀp with p = weight·(y − B q), and q itself moves with it: one small dense system gives p. It costs most of
+            # the round to write out and changes little from one to the next, so an old one leads the way to the new one's answer.
+            C, own = (A @ W @ B.T).tocsc(), B @ W @ B.T
+            pull = LinearOperator((len(y), len(y)), lambda v: own @ v + v / weight - C.T @ factor.solve(C @ v), dtype=float)
+            for old in (near is not None, False):
+                if not old:
+                    near = cho_factor(own.toarray() - C.T @ factor.solve(C.toarray()) + np.diag(np.ones(len(y)) / weight))
+                p, unsettled = cg(pull, y - B @ still - C.T @ step, p, rtol=1e-12, maxiter=20, M=LinearOperator(pull.shape, lambda v: cho_solve(near, v), dtype=float))
+                if not unsettled:
+                    break
+            step -= factor.solve(C @ p)
             drive = B.T @ p
         potential = np.zeros(count)
         potential[free] = step
@@ -307,7 +381,12 @@ def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=No
         q = new
         if change < tolerance:
             break
-    return q, potential, {"rounds": r + 1, "change": change, "imbalance": float(np.abs(A @ q - put[free]).max() / scale), "drive": drive}
+    if most is not None:
+        long = np.sqrt(q * q + soft * soft)
+        now = np.clip(most / long**2, k / widest**2, k)
+        k = np.minimum(now, most / long**2)
+        drive = drive - (now - k) * q * long
+    return q, potential, {"rounds": r + 1, "change": change, "imbalance": float(np.abs(A @ q - put[free]).max() / scale), "drive": drive, "k": k}
 
 
 TRUNK = 0.8
@@ -480,6 +559,13 @@ def designed(a, b, a_state, b_state, operator, miles_long, q, listed):
 # Stations usually stand 40 to 100 miles apart. A line that would need them closer than this, each taking gas from 500 back
 # to 1,000 lb/in², is bigger than its estimate.
 CLOSEST = ((1000 * PSI) ** 2 - (500 * PSI) ** 2) / 40
+
+
+def losing(miles_long, limit, guessed):
+    """The most squared pressure that each link may lose: what one station every 40 miles gives back, on a line that may hold
+    `limit` lb/in². A piece of some yards loses more in the fittings at its ends than in its pipe, so it counts as 0.05 miles. No bound
+    where the pipe's size is on a public list."""
+    return np.where(guessed, CLOSEST * (limit / 1000) ** 2 * np.maximum(miles_long, 0.05), np.inf)
 
 
 def fitted(q, inches, strands, factor, miles_long, owner, stocked):

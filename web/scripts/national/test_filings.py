@@ -11,6 +11,7 @@ import facts
 import filings
 import fit
 import model
+from network import MILE
 
 TWIN, SOURCES = os.environ.get("NATIONAL_TWIN"), os.environ.get("NATIONAL_SOURCES")
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../data/national")
@@ -135,6 +136,27 @@ class Fit(unittest.TestCase):
         false = fit.hide(Small({**self.truth, ("AA", "BB"): -90.0}, {**self.filed, ("X", "AA", "BB"): -50.0, ("Y", "AA", "BB"): -40.0}), None, [("AA", "BB")])
         self.assertEqual(true, false)
 
+    def test_a_report_widens_a_line_only_where_the_fit_may_see_it(self):
+        """X filed 8 of the 10 that crossed, on a line that carries 4 at the most that it may lose. Y's line may lose anything."""
+
+        def net(truth, filed):
+            small = Small(truth, filed)
+            small.most = np.array([16.0, np.inf, np.inf])
+            return small
+
+        seen = net(self.truth, self.filed)
+        q, _ = seen.solve()
+        np.testing.assert_allclose(q, [8, 2, 6], atol=0.01)
+        np.testing.assert_allclose(seen.wide, [2, 1, 1], atol=0.01)
+        # With no report of it, friction shares the gas out, and that takes less.
+        blind = net(self.truth, self.filed)
+        q, _ = blind.solve([("AA", "BB")])
+        np.testing.assert_allclose(q[:2], [6, 4], atol=0.01)
+        np.testing.assert_allclose(blind.wide, [1.5, 1, 1], atol=0.01)
+        false = net({**self.truth, ("AA", "BB"): -90.0}, {**self.filed, ("X", "AA", "BB"): -50.0, ("Y", "AA", "BB"): -40.0})
+        np.testing.assert_array_equal(false.solve([("AA", "BB")])[0], q)
+        np.testing.assert_array_equal(false.wide, blind.wide)
+
     def test_a_filing_pulls_no_harder_than_a_total_where_the_reports_leave_gas_out(self):
         """X filed 2 of the 10 that crossed, and nobody the rest. Y's line needn't be made to take all of that."""
         k = 2e10  # friction that counts beside the weights
@@ -153,9 +175,11 @@ class Fit(unittest.TestCase):
         """`years.py` scores other years with it. The second link joins a place to itself, and carries nothing."""
         small = Small(self.truth, self.filed)
         a, b = np.array([0, 0, 0, 1]), np.array([1, 0, 1, 2])
-        n = SimpleNamespace(a=a, b=b, k=np.ones(4), put=small.put, count=3, group_state=small.group_state, a_state=small.group_state[a], b_state=small.group_state[b], operator=np.array(["X", "X", "Y", "X"]))
+        n = SimpleNamespace(miles=np.full(4, 40.0), limit=np.full(4, 1000.0), known=np.array([1, 0, 2, 4]), a=a, b=b, k=np.ones(4), put=small.put, count=3, group_state=small.group_state, a_state=small.group_state[a], b_state=small.group_state[b], operator=np.array(["X", "X", "Y", "X"]))
         built = fit.Built(n, small.truth, [("X", "X", "AA", "BB", 8 / model.M3S), ("Y", "Y", "AA", "BB", 2 / model.M3S), ("X", "X", "BB", "CC", 6 / model.M3S)], {})
         self.assertEqual((built.filed, built.pairs), (small.filed, small.pairs))
+        # Only the first line's size is a guess, so no other may be made wider.
+        np.testing.assert_allclose(built.most, [40 * model.CLOSEST, np.inf, np.inf])
         np.testing.assert_allclose(built.solve()[0], small.solve()[0], rtol=1e-9)
 
     def test_the_misses_are_added_up_over_what_was_filed(self):
@@ -182,6 +206,29 @@ class Shipped(unittest.TestCase):
         self.assertLess(self.checks["fitted_error"], 0.10)
         for f in self.facts["filed"]:
             self.assertAlmostEqual(said[f["who"], f["from"], f["to"]] / 1000, f["solved"], 2)
+
+    def test_no_estimated_pipe_is_too_thin_for_the_gas_it_carries(self):
+        """One station every 40 miles is enough on all of them, at the most that each may hold. Pipes on a public list stay as they are listed."""
+        net = fit.Shipped(DATA)
+        f, l, on = net.arrays, net.lines, net.moving
+        self.assertLess((f["k"] * f["flow"].astype(float) ** 2 / net.most).max(), 1.02)
+        wide = f["wide"] > 1
+        self.assertGreater(wide.sum(), 100)
+        self.assertTrue((l["known"][on][wide[net.run[on]]] < facts.TEXAS).all())
+        # Each run holds what the sizes on the map do.
+        inches, strands, miles = (l[name][on].astype(float) for name in ("inches", "strands", "miles"))
+        holds = model.bore(inches) ** 2 * np.pi / 4 * np.maximum(miles / 1000, model.SHORTEST) * MILE * strands
+        drawn = np.bincount(net.run[on], np.ones(len(on)), len(f["k"])) > 0
+        np.testing.assert_allclose(np.bincount(net.run[on], holds, len(f["k"]))[drawn], f["volume"][drawn], rtol=0.01, atol=30)
+
+    def test_every_place_has_a_way_out_for_its_busiest_month(self):
+        """Over a year a gas store's lines look idle. Clay Basin gives back half a billion cubic feet a day in January, and once had a 4-inch pipe and a 10-inch one."""
+        net = fit.Shipped(DATA)
+        # As they were sized: at 1,000 lb/in², before anything was known of a lower limit.
+        room = np.sqrt(model.losing(net.long, 1000, np.isfinite(net.most)) / net.arrays["k"])
+        months = fit.unpack(f"{DATA}/months.bin.gz")[1]["put"].reshape(-1, 12).T
+        need = model.squeezed(months.shape[1], net.arrays["a"].astype(int), net.arrays["b"].astype(int), room, np.isfinite(room), months)
+        self.assertLess((need / room).max(), 2)
 
     def test_the_filings_help_with_borders_that_were_hidden(self):
         self.assertLess(self.checks["error"], self.checks["physics_error"])

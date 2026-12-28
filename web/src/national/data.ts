@@ -180,7 +180,7 @@ export interface Filing {
 export interface Facts {
   built: string;
   year: number;
-  totals: Record<Layer, { features: number; miles: number; sized: number; listed: number }> & { gas: { limited: number } };
+  totals: Record<Layer, { features: number; miles: number; sized: number; listed: number }> & { gas: { limited: number; widened: number } };
   /** The published papers that say the most pressure a line may hold. `by` is empty for a company's own report of an incident
    *  to PHMSA, and otherwise whose order or notice it is. */
   limits: { psi: number; by: string; number: string; year: number }[];

@@ -12,6 +12,7 @@ import ties
 from names import FILED_BY, key
 
 ROUNDS = 3  # sizes depend on flows and flows on sizes; after three rounds the score moves by less than a point
+MISLISTED = 1.5  # a listed pipe that has to carry this many times what it can is not the whole of its line
 
 
 @cache
@@ -106,8 +107,8 @@ def build(twin, sources):
     alone = model.forced(count, a, b, months)
     room_for = np.full(len(links), np.inf)
     room_for[sized] = model.room(real[sized], side[sized], over[sized])
-    notes["listed too small"] = int((alone > 1.5 * room_for).sum())
-    sized &= alone <= 1.5 * room_for
+    notes["listed too small"] = int((alone > MISLISTED * room_for).sum())
+    sized &= alone <= MISLISTED * room_for
 
     def given(stocked):
         """The listed pipe that is left, and what it leaves each company for its other lines."""
@@ -134,11 +135,13 @@ def build(twin, sources):
             inches[guess], strands[guess] = model.diameters(busy[guess], a[guess], b[guess], miles[guess], owner[guess], stocked)
             factor = np.where(sized, over, model.border_factors(a, b, a_state, b_state, operator, inches, strands, room))
             inches[guess], strands[guess], factor[guess] = model.fitted(np.abs(q)[guess], inches[guess], strands[guess], factor[guess], miles[guess], owner[guess], stocked)
-    # A store gives back in winter what it took in over the summer, so over a year its line looks idle and gets a small pipe. A
-    # line with no way round it is opened up for its busiest month. The others are left alone: there gas takes an easier way,
-    # and a wider pipe would only draw it off the way it goes over the year.
-    one = (alone > 0) & guess
-    inches[one], strands[one], factor[one] = model.fitted(alone[one], inches[one], strands[one], factor[one], miles[one], owner[one], stocked)
+    # A store gives back in winter what it took in over the summer, so over a year its lines look idle and get small pipes. Where a
+    # month's gas can't get through, they are opened up just enough. The others are left alone: there gas takes an easier way, and
+    # a wider pipe would only draw it off the way it goes over the year.
+    need = model.squeezed(count, a, b, model.room(inches, strands, factor) * np.where(guess, 1, MISLISTED), guess, months)
+    one = need > 0
+    inches[one], strands[one], factor[one] = model.fitted(need[one], inches[one], strands[one], factor[one], miles[one], owner[one], stocked)
+    notes["opened for a busy month"] = int(one.sum())
     k = model.resistance(miles, inches, strands, joints) / factor**2
     q[moving], potential, solved = model.flows(count, a[moving], b[moving], k[moving], put, last)
     return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, met=met, ended=ended, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, months=months, year=year, stores=stores, stations=stations, made=made, known=np.where(sized, by, owner != ""), inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())

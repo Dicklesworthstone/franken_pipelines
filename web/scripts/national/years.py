@@ -9,11 +9,14 @@ import json
 import os
 import sys
 
+import numpy as np
+
 import check
 import facts
 import filings
 import fit
 import gasnet
+import pressures
 
 YEARS = (2024, 2023, 2022)
 
@@ -21,6 +24,8 @@ YEARS = (2024, 2023, 2022)
 def score(twin, sources, year):
     facts.YEAR = year
     n = gasnet.build(twin, sources)
+    limit, *_ = pressures.limits(n.links, n.a, n.b, n.miles, n.inches, n.operator, sources)
+    n.limit = np.where(limit, limit, pressures.USUAL)
     truth, _, lost = check.reported(twin, n.states.names, n.account)
     return fit.scores(fit.Built(n, truth, filings.read(sources, year), lost))
 

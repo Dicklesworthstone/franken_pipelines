@@ -115,6 +115,12 @@ test("compressors burn less than the country's pipelines report burning, and no 
   powers.forEach((w, r) => (into[start.flows[r]! < 0 ? file.a[r]! : file.b[r]!]! += w));
   const past = [...into].filter((w, p) => listed[p]! > 1 && w > (listed[p]! - 1) * 745.7 * 1.001);
   expect(past.length).toBeLessThan(12);
+  // The stations that really stand there do most of the work, none counted for more than it has. The rest is supposed.
+  const real = into.reduce((sum, w, p) => sum + (listed[p]! > 1 ? Math.min(w, (listed[p]! - 1) * 745.7) : 0), 0);
+  expect(real / start.power).toBeGreaterThan(0.5);
+  // Transco's at Appomattox does the lifting on its stretch, where one supposed 14 miles upstream once left it under 2% of its power.
+  const [appomattox] = facts.stations.filter((s) => s.name === "No. 170 Appomattox");
+  expect(into[appomattox!.place!]! / (appomattox!.hp! * 745.7)).toBeGreaterThan(0.5);
 });
 
 /** Steps the network on and gives the gas that came from nowhere, over the most that moves in a step. */

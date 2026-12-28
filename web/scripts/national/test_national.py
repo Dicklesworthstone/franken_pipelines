@@ -405,6 +405,45 @@ class Fitting(unittest.TestCase):
         q, _, _ = self.solve([[1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], [9.0, 11.0], 1e3)
         self.assertAlmostEqual(q[0] + q[1], 10, 6)
 
+    def test_a_line_that_a_station_cut_is_as_wide_on_both_sides(self):
+        # Link 3 was cut off link 0 and link 4 off link 2, and link 1 is whole. The run that link 4 is in has pipe of a known size.
+        head, k, q = {"gas": 5, "cut": [0, 2]}, np.array([1.0, 1.0, 2.0, 3.0, 4.0]), np.array([10.0, -6.0, 5.0, -10.0, 5.0])
+        net = types.SimpleNamespace(lines_head=head, run=np.arange(5), k=k, most=np.array([9.0, 9.0, 9.0, 9.0, np.inf]))
+        was = np.array([0.0, 0.0, 1.0, 7.0, 0.0])
+        for wide in ([1.5, 1.2, 1.25, 1.0, 1.0], [1.0, 1.2, 1.25, 1.5, 1.0]):
+            wide = np.array(wide)
+            drive, wider = fit.alike(net, q, was, wide)
+            np.testing.assert_allclose(wider, [1.5, 1.2, 1.25, 1.5, 1.0])
+            # What each run loses less its drive, which is all that the balance of the flows knows of it, stays as it was.
+            np.testing.assert_allclose(k / wider**2 * q * np.abs(q) - drive, k / wide**2 * q * np.abs(q) - was)
+
+    def test_a_line_too_thin_for_its_gas_is_widened_and_past_a_point_held_back(self):
+        # The first of the two lines alike may lose 9, so it carries 3 as it is. The other two may lose anything.
+        most = np.array([9.0, np.inf, np.inf])
+        fit = lambda widest, most=most: model.flows(3, self.a, self.b, self.k, self.put, tolerance=1e-12, most=most, widest=widest, rounds=200)
+        for start in (None, np.array([9.0, 1.0, 4.0]), np.array([0.1, 9.9, 4.0])):
+            q, potential, info = model.flows(3, self.a, self.b, self.k, self.put, start, tolerance=1e-12, most=most, widest=3, rounds=200)
+            # Up to three times as wide costs nothing: the other line loses 9 too, and the first is as wide as the rest of the gas takes.
+            np.testing.assert_allclose(q, [7, 3, 4], atol=1e-6)
+            np.testing.assert_allclose(info["k"], [9 / 49, 1, 2], rtol=1e-6)
+            np.testing.assert_allclose(info["drive"], 0, atol=1e-5)
+        # Twice as wide is 6. Past that the two lose alike, and what the first doesn't lose in its pipe a valve takes.
+        q, potential, info = fit(2)
+        np.testing.assert_allclose(q, [20 / 3, 10 / 3, 4], atol=1e-6)
+        np.testing.assert_allclose(info["k"], [9 / (20 / 3) ** 2, 1, 2], rtol=1e-6)
+        np.testing.assert_allclose(info["drive"], [9 - (10 / 3) ** 2, 0, 0], atol=1e-5)
+        np.testing.assert_allclose(info["k"] * q * np.abs(q), potential[self.a] - potential[self.b] + info["drive"], rtol=1e-6)
+        # Room to spare changes nothing.
+        q, _, info = fit(2, np.array([26.0, np.inf, np.inf]))
+        np.testing.assert_allclose(q, [5, 5, 4], atol=1e-6)
+        self.assertEqual(list(info["k"]), list(self.k))
+
+    def test_a_line_may_lose_what_a_station_every_40_miles_gives_back(self):
+        got = model.losing(np.array([40.0, 40.0, 10.0, 0.0, 40.0]), np.array([1000.0, 1440.0, 1000.0, 1000.0, 1000.0]), np.array([True, True, True, True, False]))
+        whole = (1000 * model.PSI) ** 2 - (500 * model.PSI) ** 2
+        np.testing.assert_allclose(got[:4], [whole, 1.44**2 * whole, whole / 4, whole / 800])
+        self.assertEqual(got[4], np.inf)
+
     def test_every_border_is_hidden_once_in_each_shuffle(self):
         for seed in fit.SHUFFLES:
             parts = fit.folds(102, seed)
@@ -940,6 +979,76 @@ class Months(unittest.TestCase):
             # The rest do depend on the pipes.
             self.assertTrue((np.abs(one - two)[~forced] > 1e-6).any() or forced.all())
 
+    def test_a_store_with_two_thin_ways_out_gets_as_much_room_as_its_busiest_month_needs(self):
+        # A store at 0 with a pipe to 1 and one to 2, each on a main line that ends at 3.
+        a, b = np.array([0, 0, 1, 2]), np.array([1, 2, 3, 3])
+        winter, summer = np.array([8.0, 0, 0, -8]), np.array([-5.0, 0, 0, 5])
+        most, free = np.array([1.0, 3, 100, 100]), np.ones(4, bool)
+        np.testing.assert_allclose(model.squeezed(4, a, b, most, free, [winter, summer]), [2, 6, 0, 0], rtol=2e-3)
+        # Room for all of it on one of the two is enough, and a quieter store needs nothing.
+        np.testing.assert_array_equal(model.squeezed(4, a, b, np.array([1.0, 8, 100, 100]), free, [winter, summer]), 0)
+        np.testing.assert_array_equal(model.squeezed(4, a, b, most, free, [winter / 2, summer / 2]), 0)
+
+    def test_a_size_on_a_public_list_stays_and_the_other_pipe_takes_the_rest(self):
+        a, b = np.array([0, 0, 1, 2]), np.array([1, 2, 3, 3])
+        most, load = np.array([1.0, 3, 100, 100]), np.array([8.0, 0, 0, -8])
+        np.testing.assert_allclose(model.squeezed(4, a, b, most, np.array([False, True, True, True]), [load]), [0, 7, 0, 0], rtol=2e-3)
+        # With both of them on a list there is nothing to widen.
+        np.testing.assert_array_equal(model.squeezed(4, a, b, most, np.array([False, False, True, True]), [load]), 0)
+
+    def test_a_wide_pipe_that_leads_only_to_narrow_ones_is_no_way_out(self):
+        # The store at 0 has one pipe of its own, wide enough, and two thin ones go on from its far end to a main line at 4.
+        a, b = np.array([0, 1, 1, 2, 3]), np.array([1, 2, 3, 4, 4])
+        need = model.squeezed(5, a, b, np.array([8.0, 1, 3, 100, 100]), np.ones(5, bool), [np.array([8.0, 0, 0, 0, -8])])
+        np.testing.assert_allclose(need, [0, 2, 6, 0, 0], rtol=2e-3)
+
+    def test_gas_that_is_used_on_the_way_needs_no_room_beyond(self):
+        # 8 come in at 0. 6 are used at 1, and only 2 go on to 4, by two pipes that carry 1.5 each. Were 3 used at 1, they would be too small.
+        a, b = np.array([0, 1, 1, 2, 3]), np.array([1, 2, 3, 4, 4])
+        most = np.array([8.0, 1.5, 1.5, 1.5, 1.5])
+        np.testing.assert_array_equal(model.squeezed(5, a, b, most, np.ones(5, bool), [np.array([8.0, -6, 0, 0, -2])]), 0)
+        np.testing.assert_allclose(model.squeezed(5, a, b, most, np.ones(5, bool), [np.array([8.0, -3, 0, 0, -5])]), [0, 2.5, 2.5, 2.5, 2.5], rtol=2e-3)
+
+    def test_two_places_in_need_far_apart_are_each_given_what_they_need(self):
+        # 3 can take 4 through a pipe that carries 2, and 4 can take 9 through one that carries 3, both from a main line 0 - 1 - 2.
+        a, b = np.array([0, 1, 1, 2]), np.array([1, 2, 3, 4])
+        need = model.squeezed(5, a, b, np.array([50.0, 50, 2, 3]), np.ones(4, bool), [np.array([13.0, 0, 0, -4, -9])])
+        np.testing.assert_allclose(need, [0, 0, 4, 9], rtol=2e-3)
+
+    def test_every_narrow_place_on_the_way_to_a_wide_line_is_opened_and_no_other(self):
+        # 0 - 1 and 0 - 2, then 1 - 3 and 2 - 3, and only from 3 on a main line. 4 - 5 hangs on it and is nobody's way out.
+        a, b = np.array([0, 0, 1, 2, 3, 4]), np.array([1, 2, 3, 3, 4, 5])
+        need = model.squeezed(6, a, b, np.array([1.0, 3, 5, 1, 100, 0.1]), np.ones(6, bool), [np.array([8.0, 0, 0, 0, -8, 0])])
+        self.assertGreaterEqual(need[0] + max(need[1], 3), 8 * 0.998)
+        self.assertGreaterEqual(max(need[2], 5) + need[3], 8 * 0.998)
+        self.assertEqual((need[4], need[5]), (0, 0))
+
+    def test_what_is_opened_is_enough_and_no_more_than_that(self):
+        rng = np.random.default_rng(11)
+        opened = enough = 0
+        for trial in range(60):
+            count = 24
+            a = np.concatenate([np.arange(1, count), rng.integers(0, count, 14)])
+            b = np.concatenate([[rng.integers(0, i) for i in range(1, count)], rng.integers(0, count, 14)])
+            most, free = rng.uniform(0.2, 4, len(a)), rng.uniform(size=len(a)) < (0.9 if trial % 2 else 2)
+            load = np.zeros(count)
+            store, main = rng.choice(count, 2, replace=False)
+            load[store], load[main] = 6, -6
+            most[(a == main) | (b == main)] = 50
+            need = model.squeezed(count, a, b, most, free, [load])
+            self.assertTrue(((need == 0) | (need > most)).all())
+            np.testing.assert_array_equal(need[~free], 0)
+            wide = np.maximum(most, need)
+            if free.all() and (need > 0).any():
+                enough += 1
+                np.testing.assert_array_equal(model.squeezed(count, a, b, wide, free, [load]), 0)
+            if (need > 0).any():
+                opened += 1
+                less = np.where(need > 0, need * 0.99, most)
+                self.assertTrue((model.squeezed(count, a, b, less, free, [load]) > 0).any())
+        self.assertGreater(opened, 20)
+        self.assertGreater(enough, 10)
+
     def test_every_piece_balances_and_the_main_one_hardly_changes(self):
         put = np.array([5.0, -3.0, -2.0, 4.0, -1.0, 2.0])
         level = model.level(put, np.array([0, 0, 0, 1, 1, 2]))
@@ -1044,7 +1153,7 @@ class Beside(unittest.TestCase):
         self.assertEqual(line, 0)
         self.assertAlmostEqual(along, 0.25)
         # Its nearest corner is 12 miles off, so by corners alone it was on no line.
-        self.assertGreater(min(math.dist(at, network.albers(*p)) for p in lines[0]), 6 * stations.ON_LINE)
+        self.assertGreater(min(math.dist(at, network.albers(*p)) for p in lines[0]), 6 * stations.SURE)
         self.assertEqual(beside.nearest(("B",), at)[1], 1)
         self.assertIsNone(beside.nearest(("NOBODY",), at))
 

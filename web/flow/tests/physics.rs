@@ -512,6 +512,185 @@ fn limited(pipes: &[(usize, usize, f64, f64)], put: &[f64], top: &[f64], listed:
     n.pressurise().unwrap();
     n
 }
+#[test]
+fn a_supposed_station_takes_gas_no_further_than_the_next_listed_one_needs() {
+    let line = |next: f64, horses: f64| {
+        let pipes = [(0, 1, 92.0, 0.85), (1, 2, next, 0.85), (2, 3, 40.0, 0.85)];
+        limited(&pipes, &[340.0, 0.0, 0.0, -340.0], &[1_000.0; 4], &[0.0, 0.0, horses * 745.699_87, 0.0])
+    };
+    let mut n = line(30.0, 60_000.0);
+    let lost = |n: &Net, run: usize| n.runs[run].head(&GAS, 340.0).0;
+    assert!(TOP.powi(2) - lost(&n, 0) < BOTTOM.powi(2), "friction alone must take the gas under half, or nothing is supposed");
+    // It reaches the listed station at half of what the line may hold, and that station does the rest.
+    assert_eq!(n.supposed, 1);
+    close(n.pressure[1].powi(2), BOTTOM.powi(2) + lost(&n, 1), 1e-5);
+    close(n.pressure[2], TOP, 1e-9);
+    close(n.power(1), compression(&GAS, 340.0, BOTTOM, TOP), 1e-4);
+    assert!(n.power(1) > 1.5 * n.power(0) && n.power(1) < 60_000.0 * 745.699_87);
+    // One that is too small for that, too far off, or not there at all leaves the supposed one the whole lift.
+    for (next, horses) in [(30.0, 3_000.0), (95.0, 60_000.0), (30.0, 0.0)] {
+        close(line(next, horses).pressure[1], TOP, 1e-9);
+    }
+    let was = n.pressure.clone();
+    goes_on(&mut n, 3_600.0, 24, "a day at rest");
+    for (a, b) in n.pressure.iter().zip(&was) {
+        close(*a, *b, 1e-6);
+    }
+    assert_eq!(n.stop(2, true), 1);
+    assert!(goes_on(&mut n, 3_600.0, 12, "the listed station stopped") <= 10);
+}
+
+/// The same on level ground, with gas driven along each pipe by a share of the squared limit, as the flows that match the filings are.
+fn driven(pipes: &[(usize, usize, f64, f64)], put: &[f64], listed: &[f64], drive: &[f64]) -> Net {
+    let runs = pipes.iter().map(|&(a, b, miles, bore)| Run::pipe(&GAS, a, b, miles * MILE, bore, 1.0)).collect();
+    let mut n = Net::new(GAS, runs, vec![0.0; put.len()], put.to_vec(), listed.iter().map(|w| *w > 0.0).collect()).unwrap();
+    n.listed.copy_from_slice(listed);
+    n.drive = drive.iter().map(|d| d * TOP * TOP).collect();
+    n.balance().unwrap();
+    n.pressurise().unwrap();
+    n
+}
+/// What must be added along pipe `i`, squared pressure, for its two ends and its flow to agree.
+fn wanting(n: &Net, i: usize) -> f64 {
+    let (r, q) = (&n.runs[i], n.flow[i]);
+    let (up, down) = if q > 0.0 { (r.a, r.b) } else { (r.b, r.a) };
+    n.pressure[down].powi(2) - n.pressure[up].powi(2) + r.head(&GAS, q).0.abs()
+}
+
+#[test]
+fn gas_that_comes_round_again_starts_from_the_pressure_it_really_has() {
+    // Most of the gas leaves at 2. A little goes on through 3 back to 1, and only on that last pipe does it need a lift.
+    let pipes = [(0, 1, 30.0, 0.85), (1, 2, 20.0, 0.85), (2, 3, 20.0, 0.5), (3, 1, 20.0, 0.5)];
+    for push in [0.2, 0.3] {
+        let n = driven(&pipes, &[300.0, 0.0, -300.0, 0.0], &[0.0; 4], &[0.0, push, 0.0, 0.0]);
+        assert!(n.flow[3] > 20.0, "it goes round: {:?}", n.flow);
+        assert_eq!(n.supposed, 1);
+        assert!([0, 1, 2].iter().all(|&i| n.power(i) == 0.0 && wanting(&n, i).abs() < 1e-6 * TOP * TOP));
+        let lift = (n.pressure[1].powi(2) / (n.pressure[1].powi(2) - wanting(&n, 3))).sqrt();
+        close(n.power(3), compression(&GAS, n.flow[3], 1.0, lift), 1e-6);
+    }
+    // A listed station on the way back gives all that it has, and the supposed one the rest.
+    let n = driven(&pipes, &[300.0, 0.0, -300.0, 0.0], &[0.0, 0.0, 0.0, 100.0 * 745.699_87], &[0.0, 0.2, 0.0, 0.0]);
+    close(n.power(2), 100.0 * 745.699_87, 1e-6);
+    assert!(n.supposed == 1 && n.power(1) == 0.0 && n.power(3) > 0.0);
+}
+
+#[test]
+fn a_loop_that_most_of_its_gas_goes_round_has_one_station_to_keep_it_going() {
+    let pipes = [(0, 1, 20.0, 0.85), (1, 2, 30.0, 0.85), (2, 3, 30.0, 0.85), (3, 1, 30.0, 0.85)];
+    let round = |hp: f64| driven(&pipes, &[60.0, 0.0, -60.0, 0.0], &[0.0, 0.0, 0.0, hp * 745.699_87], &[0.0, 0.1, 0.1, 0.1]);
+    let lifts = |n: &Net| (1..4).filter(|&i| n.power(i) > 0.0).count();
+    // With none listed one is supposed, and with one that is strong enough none is.
+    let (n, strong) = (round(0.0), round(20_000.0));
+    assert!(n.flow[3] > 3.0 * n.flow[0]);
+    assert_eq!((lifts(&n), n.supposed), (1, 1));
+    assert_eq!((lifts(&strong), strong.supposed), (1, 0));
+    // Where the listed one is too weak the pressure would sink a little further each time round. Another then helps it.
+    let weak = round(2_000.0);
+    close(weak.power(2), 2_000.0 * 745.699_87, 1e-6);
+    assert_eq!((lifts(&weak), weak.supposed), (2, 1));
+    // Each is a state of rest: a day on, nothing has moved.
+    for mut n in [n, strong, weak] {
+        let was = n.pressure.clone();
+        goes_on(&mut n, 3_600.0, 24, "a day at rest");
+        for (a, b) in n.pressure.iter().zip(&was) {
+            close(*a, *b, 1e-6);
+        }
+    }
+}
+
+#[test]
+fn a_listed_station_at_the_top_of_a_climb_works_alone_where_that_is_enough() {
+    let line = |miles: f64, climb: f64, horses: f64| {
+        let pipes = [(0, 1, miles, 0.85), (1, 2, 20.0, 0.85)];
+        laid(&pipes, &[0.0, climb, climb], &[340.0, 0.0, -340.0], &[0.0, horses * 745.699_87, 0.0])
+    };
+    for climb in [0.0, 300.0, 600.0] {
+        // It has power for less than its highest ratio, and what that delivers still takes the gas on.
+        let n = line(85.0, climb, 30_000.0);
+        assert_eq!(n.supposed, 0, "climbing {climb} m");
+        close(n.power(0), 30_000.0 * 745.699_87, 1e-6);
+        assert!(n.pressure[1] < TOP && n.pressure[2] > BOTTOM);
+        // With power to spare the ratio is what stops it.
+        let n = line(95.0, climb, 60_000.0);
+        assert_eq!(n.supposed, 0, "climbing {climb} m");
+        close(n.power(0), compression(&GAS, 340.0, BOTTOM, TOP), 1e-5);
+    }
+    // Where all it has is too little to take the gas on, another stands on the way, and with no other listed ahead they bring it all back.
+    let n = line(95.0, 600.0, 30_000.0);
+    assert_eq!(n.supposed, 1);
+    close(n.pressure[1], TOP, 1e-9);
+}
+
+#[test]
+fn a_station_supposed_on_the_way_to_a_listed_one_lifts_no_further_than_the_next_listed_one_needs() {
+    for next in [20.0, 40.0, 60.0] {
+        let pipes = [(0, 1, 110.0, 0.85), (1, 2, next, 0.85), (2, 3, 20.0, 0.85)];
+        // The first is too far off for one lift, with little horsepower or with enough.
+        for horses in [15_000.0, 25_000.0] {
+            let n = laid(&pipes, &[0.0; 4], &[340.0, 0.0, 0.0, -340.0], &[0.0, horses * 745.699_87, 40_000.0 * 745.699_87, 0.0]);
+            assert_eq!(n.supposed, 1);
+            // The gas comes to the second at half its limit, and that one does its whole lift.
+            close((n.pressure[1].powi(2) - n.runs[1].head(&GAS, 340.0).0).sqrt(), BOTTOM, 1e-5);
+            close(n.pressure[2], TOP, 1e-9);
+            close(n.power(1), compression(&GAS, 340.0, BOTTOM, TOP), 1e-5);
+        }
+    }
+}
+
+#[test]
+fn a_listed_station_does_its_one_full_lift_before_others_are_supposed_on_the_way_to_it() {
+    let line =
+        |miles: f64, horses: f64| limited(&[(0, 1, miles, 0.85), (1, 2, 20.0, 0.85)], &[340.0, 0.0, -340.0], &[1_000.0; 3], &[0.0, horses * 745.699_87, 0.0]);
+    let arrives = |n: &Net| (TOP.powi(2) - n.runs[0].head(&GAS, 340.0).0).sqrt();
+    // The gas comes in at under half, so one station can't bring it all the way back. It brings it as far as it can.
+    let n = line(95.0, 60_000.0);
+    assert!(arrives(&n) < 0.48 * TOP);
+    assert_eq!(n.supposed, 0);
+    close(n.pressure[1], RATIO * arrives(&n), 1e-6);
+    close(n.power(0), compression(&GAS, 340.0, BOTTOM, TOP), 1e-6);
+    // With less horsepower it does what that allows, still by itself.
+    let n = line(95.0, 30_000.0);
+    assert_eq!(n.supposed, 0);
+    close(n.power(0), 30_000.0 * 745.699_87, 1e-6);
+    assert!(n.pressure[1] < 0.95 * RATIO * arrives(&n) && n.pressure[2] > BOTTOM);
+    // From further off, twice what arrives would be too little to take the gas on, so another station stands on the way.
+    let n = line(110.0, 60_000.0);
+    assert!(RATIO * arrives(&n) > BOTTOM && (RATIO * arrives(&n)).powi(2) - n.runs[1].head(&GAS, 340.0).0 < BOTTOM.powi(2));
+    assert_eq!(n.supposed, 1);
+    close(n.pressure[1], TOP, 1e-9);
+    // A side stream with power to spare doesn't push the pressure past what the main one can follow.
+    let pipes = [(0, 1, 95.0, 0.85), (1, 2, 20.0, 0.85), (3, 1, 30.0, 0.5)];
+    let mut n = limited(&pipes, &[340.0, 0.0, -380.0, 40.0], &[1_000.0; 4], &[0.0, 60_000.0 * 745.699_87, 0.0, 0.0]);
+    let was = n.pressure.clone();
+    goes_on(&mut n, 3_600.0, 24, "a day at rest");
+    for (a, b) in n.pressure.iter().zip(&was) {
+        close(*a, *b, 1e-6);
+    }
+}
+
+#[test]
+fn where_gas_parts_a_supposed_station_gives_enough_for_every_way() {
+    let line = |side: f64| {
+        let pipes = [(0, 1, 92.0, 0.85), (1, 2, 30.0, 0.85), (2, 3, 40.0, 0.85), (1, 4, side, 0.5)];
+        let horses = [0.0, 0.0, 60_000.0 * 745.699_87, 0.0, 0.0];
+        limited(&pipes, &[340.0, 0.0, 0.0, -280.0, -60.0], &[1_000.0; 5], &horses)
+    };
+    let n = line(60.0);
+    assert_eq!(n.supposed, 1);
+    // The narrow line to the side asks for more than the listed station does, and ends at half of what it may hold.
+    close(n.pressure[4], BOTTOM, 1e-5);
+    close(n.pressure[2], TOP, 1e-9);
+    let arrives = (n.pressure[1].powi(2) - n.runs[1].head(&GAS, 280.0).0).sqrt();
+    assert!(arrives > 1.05 * BOTTOM && arrives < TOP);
+    close(n.power(1), compression(&GAS, 280.0, arrives, TOP), 1e-9);
+    // Twice as long and more, that line needs a station of its own whatever is done here, so the listed one's need decides.
+    let n = line(220.0);
+    close(n.pressure[1].powi(2), BOTTOM.powi(2) + n.runs[1].head(&GAS, 280.0).0, 1e-5);
+    close(n.pressure[2], TOP, 1e-9);
+    assert!(n.supposed > 1 && n.pressure[4] >= BOTTOM * (1.0 - 1e-6));
+}
+
 /// A line that may hold 1,440 lb/in² for 70 miles, and then one that may hold 800 for 70 more.
 fn high_to_low() -> Net {
     let pipes: Vec<_> = (0..4).map(|i| (i, i + 1, 35.0, 0.85)).collect();
@@ -743,13 +922,13 @@ fn the_plainest_lines_settle_after_a_cut_and_after_its_mending() {
 #[test]
 fn whatever_is_shut_stopped_or_asked_for_every_step_settles() {
     let most = drawn(&[1_000.0]);
-    assert!(most <= 60, "{most} rounds");
+    assert!(most <= 40, "{most} rounds"); // so none had to be taken in halves
 }
 
 #[test]
 fn so_does_every_step_where_each_place_has_a_limit_of_its_own() {
     let most = drawn(&[500.0, 750.0, 1_000.0, 1_000.0, 1_200.0, 1_440.0, 2_180.0]);
-    assert!(most <= 90, "{most} rounds"); // a step or two among them is taken in halves
+    assert!(most <= 40, "{most} rounds");
 }
 
 /// Cuts every place where pipes of unlike limits meet into one for each limit, as the map's build does: a metering run goes from

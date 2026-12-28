@@ -45,6 +45,15 @@ from network import MILE, albers
 UNIT = 10  # metres to one step of a stored position
 TOLERANCE = 60  # metres a drawn line may leave its source by
 AT_END = MILE / 2  # metres. A station this near an end of its link is put at that end, and two this near each other are at one place
+# The same for an end where lines meet. One station in four is further than this from its own line as EIA draws it, so the drawing can't say
+# that one this near a joint isn't at it. Stations are built where lines meet, to raise what all of them bring.
+AT_JOINT = 2 * MILE
+# How fast it gets less likely that a station is on a line the further off EIA draws it, metres: by e for each of these. It is how far
+# stations are from the nearest line of their own on average, and the half and nine tenths of them in `stations.ON_LINE` say much the same.
+ASTRAY = 1.25 * MILE
+# Watts that take a cubic metre of gas a second to twice its pressure, the most that one station does: `compression` in web/flow/src/pipe.rs.
+DOUBLING = model.RHO * model.ZRT / 0.231 * (2**0.231 - 1) / 0.8
+HP = 745.69987  # watts
 LAYERS = network.LAYERS
 
 
@@ -197,7 +206,11 @@ class Beside:
 
     def nearest(self, companies, at):
         """(metres off, line, how far along it from 0 to 1) for the nearest line of any of the companies, or None."""
-        best = None
+        return min(self.about(companies, at), default=None)
+
+    def about(self, companies, at, reach=np.inf):
+        """The same for every line of theirs within reach."""
+        found = []
         for o in dict.fromkeys(companies):
             if o not in self.spans:
                 continue
@@ -206,16 +219,24 @@ class Beside:
             long = (way**2).sum(axis=1)
             t = np.clip(np.divide(((np.asarray(at) - p) * way).sum(axis=1), long, out=np.zeros(len(long)), where=long > 0), 0, 1)
             off = np.hypot(*(p + t[:, None] * way - at).T)
-            k = int(off.argmin())
-            if best is None or off[k] < best[0]:
-                best = float(off[k]), int(line[k]), float((u[k] + t[k] * (v[k] - u[k])) / whole[k]) if whole[k] else 0.0
-        return best
+            order = np.lexsort((off, line))
+            first = order[np.unique(line[order], return_index=True)[1]]
+            found += [(float(off[k]), int(line[k]), float((u[k] + t[k] * (v[k] - u[k])) / whole[k]) if whole[k] else 0.0) for k in first if off[k] <= reach]
+        return found
 
 
-def on_line(beside, at, lines, reach, alone=True):
-    """Which of its owners' lines a station is on: the nearest within reach, or, further off, the only one of them about."""
-    near = sorted(f for line in dict.fromkeys(lines) if (f := beside.nearest((line,), albers(*at))) and f[0] <= max(reach, stations.ALONE * alone))
-    return near[0] if near and (near[0][0] <= reach or len(near) == 1) else None
+def on_line(beside, at, lines, reach, alone=True, watts=0, carries=None):
+    """Which of its owners' lines a station is on: the likeliest within reach, or, further off, the only owner's about. The nearest is the
+    likeliest until the machines are known. Sixty thousand horsepower isn't on a 4-inch branch half a mile off, with the trunk line that the
+    branch feeds a mile behind it: a line is as likely as its distance makes it, times the share of the power that its gas could take."""
+    at = albers(*at)
+    near = sorted((f, line) for line in dict.fromkeys(lines) if (f := beside.nearest((line,), at)) and f[0] <= max(reach, stations.ALONE * alone))
+    if not near or near[0][0][0] > reach and len(near) > 1:
+        return None
+    if not watts:
+        return near[0][0]
+    about = beside.about([line for _, line in near], at, max(reach, near[0][0][0]))
+    return max(about, key=lambda f: (min(1, DOUBLING * abs(carries[f[1]]) / watts) * math.exp((near[0][0][0] - f[0]) / ASTRAY), -f[0]))
 
 
 def stood(n, standing):
@@ -223,19 +244,26 @@ def stood(n, standing):
     its size, and a cut changes neither: it only lets the pressure be raised where it really is. Returns {station: (metres off, link, node)}
     and, for each link that the cuts added, the one it was part of. A station that only its second record puts on a line takes its place."""
     beside = Beside(n.operator, [points for *_, points in n.links])
+    meet = np.bincount(n.group[np.array([l[1:3] for l in n.links])].ravel(), minlength=n.count)
     spots, marks = {}, defaultdict(list)
     for i, s in enumerate(standing):
-        found = on_line(beside, s["at"], s["lines"], s["reach"], s["from"] == stations.EPA)
-        if not found and "or" in s and (found := on_line(beside, s["or"]["at"], s["or"]["lines"], s["or"]["reach"])):
-            s |= {"at": s["or"]["at"], "line": s["or"]["line"]}
+        does = {"watts": (s.get("hp") or 0) * HP, "carries": n.q}
+        found = on_line(beside, s["at"], s["lines"], s["reach"], s["from"] == stations.EPA, **does)
+        if "or" in s and (not found or found[0] > stations.SURE):
+            other = on_line(beside, s["or"]["at"], s["or"]["lines"], s["or"]["reach"], **does)
+            if other and (not found or other[0] < found[0]):
+                found = other
+                s |= {"at": s["or"]["at"], "line": s["or"]["line"]}
         if not found:
             continue
         metres, link, along = found
         xy = np.array([albers(*p[:2]) for p in n.links[link][3]])
         gone = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))])
         at = along * gone[-1]
-        spots[i] = metres, link, n.links[link][1 if along <= 0.5 else 2]
-        if min(at, gone[-1] - at) >= AT_END:
+        # How much room there is to each end, over what a station needs to stand on its own.
+        room = [far / (AT_JOINT if meet[n.group[node]] > 2 else AT_END) for far, node in zip((at, gone[-1] - at), n.links[link][1:3])]
+        spots[i] = metres, link, n.links[link][1 + int(np.argmin(room))]
+        if min(room) >= 1:
             k = min(int(np.searchsorted(gone, at, "right")) - 1, len(gone) - 2)
             marks[link].append((at, k, (at - gone[k]) / (gone[k + 1] - gone[k]), i))
     nodes, parent, pieces = len(n.nodes), [], {}

@@ -42,6 +42,17 @@ class Pairing(unittest.TestCase):
         # By its number, 13 miles off, though another of the company's is nearer. The second has no word in common, but nothing else is that near.
         new = [newer("TGP Station 871 Campbellsville, KY", "KINDER MORGAN INC (100%)"), newer("NGPL Station 201", "KINDER MORGAN INC (100%)")]
         self.assertEqual(stations.paired(new, old), {0: 1, 1: 2})
+        # The two lists have some 35 miles apart. A creek in both names doesn't make two stations one.
+        old = [older("ELBERTA", "KERN RIVER", 34.8, 31000), older("ROCK CREEK COMPRESSOR STATION", "KERN RIVER", 20)]
+        new = [newer("KERN RIVER GAS TRANSMISSION COMPANY: ELBERTA", "BERKSHIRE HATHAWAY INC (100%)", 0, 31000), newer("KERN RIVER GAS TRANSMISSION COMPANY: SALT CREEK", "BERKSHIRE HATHAWAY INC (100%)")]
+        self.assertEqual(stations.paired(new, old), {0: 0})
+
+    def test_a_station_that_the_older_list_has_twice_is_there_once(self):
+        rows = [older("ROBERSON (GREEN RIVER BASIN)", "OVERTHRUST", 0, 30000), older("ROBERSON", "OVERTHRUST", 0.13, 30000), older("ROBERSON", "RUBY", 0.13, 30000), older("ROBERSON", "OVERTHRUST", 4, 30000)]
+        self.assertEqual(stations.once(rows), [rows[0], rows[2], rows[3]])
+        # Stations with numbers of their own, or other power, or none given, aren't known to be one.
+        rows = [older("FIDLAR 2", "MOUNTAINWEST", 0, 8070), older("FIDLAR 4", "MOUNTAINWEST", 0, 8070), older("OAKFORD", "TEXAS EASTERN", 0, 43800), older("OAKFORD", "TEXAS EASTERN", 0, 24200), older("HOBSON", "REDCLIFF"), older("HOBSON", "REDCLIFF")]
+        self.assertEqual(stations.once(rows), rows)
 
     def test_two_companies_stations_in_one_town_both_stay(self):
         old = [older("GILLIS", "TEXAS EASTERN", 0.1, 15600), older("WAHA", "EL PASO", 0.3, 14640)]
@@ -136,6 +147,29 @@ class Standing(unittest.TestCase):
         self.assertEqual({spots[0][1], spots[3][1]}, {0, 2})
         self.assertGreater(n.miles.min(), 1)
 
+    def test_a_station_within_two_miles_of_a_joint_stands_at_it(self):
+        def network_of(*ends):
+            nodes = [(-100.0, 40.0, "end"), *((*p, "end") for p in ends)]
+            links = [(i, 0, i + 1, [(-100.0, 40.0), p]) for i, p in enumerate(ends)]
+            many, places = len(ends), len(nodes)
+            miles = np.array([network.length(l[3]) for l in links])
+            return SimpleNamespace(
+                nodes=nodes, links=links, state=np.array(["KS"] * places), states=SimpleNamespace(of=lambda at: np.array(["KS"] * len(at))), group=np.arange(places), count=places, group_state=np.array(["KS"] * places),
+                put=np.zeros(places), months=[], miles=miles, inches=np.full(many, 30), strands=np.ones(many, int), known=np.ones(many, int), operator=np.array(["A"] * many), k=miles * 3, q=np.ones(many),
+                a=np.zeros(many, int), b=np.arange(1, places), a_state=np.array(["KS"] * many), b_state=np.array(["KS"] * many))
+
+        near, further = 0.03, 0.05  # degrees along the first line, 1.6 and 2.7 miles
+        three = (-99.0, 40.0), (-101.0, 40.0), (-100.0, 39.0)
+        spots, parent = build.stood(network_of(*three), [self.station(near)])
+        self.assertEqual((parent, spots[0][2]), ([], 0))
+        spots, parent = build.stood(network_of(*three), [self.station(further)])
+        self.assertEqual((parent, spots[0][2]), ([0], 4))
+        # As near an end where nothing else meets, or where only one line goes on as another, it has a place of its own.
+        spots, parent = build.stood(network_of(*three), [self.station(1 - near)])
+        self.assertEqual((parent, spots[0][2]), ([0], 4))
+        spots, parent = build.stood(network_of(*three[:2]), [self.station(near)])
+        self.assertEqual((parent, spots[0][2]), ([0], 3))
+
     def test_a_station_is_only_put_on_its_own_companys_line_and_not_from_too_far(self):
         n = self.network()
         # Half a mile from A's line and a mile from B's, whose it is. Then one 10 miles off, by its owner and by its name, and one of nobody's.
@@ -147,10 +181,31 @@ class Standing(unittest.TestCase):
         spots, _ = build.stood(self.network(), [{**self.station(0.5, "A", -10), "from": stations.EPA}, {**self.station(0.6, "A", -10), "lines": ["A", "B"], "from": stations.EPA}])
         self.assertEqual(sorted(spots), [0])
 
+    def test_a_strong_station_is_on_the_line_that_can_use_it(self):
+        def size(branch, off=0.1, **more):
+            """Of the line that a station is put on, beside a 42-inch branch that carries this much and a 12-inch line with 200 a mile north of it."""
+            n = self.network()
+            n.operator, n.q = np.array(["A", "A"]), np.array([branch, 200.0])
+            spots, _ = build.stood(n, [self.station(0.5, "A", off, stations.OWNED, **more)])
+            return n.inches[spots[0][1]]
+
+        self.assertEqual(size(1.0), 42)  # with no power known it is on the nearest
+        self.assertEqual(size(1.0, hp=100), 42)  # as it is where the branch can use what it has
+        self.assertEqual(size(1.0, hp=20_000), 12)
+        self.assertEqual(size(1.0, -3, hp=20_000), 12)
+        self.assertEqual(size(1.0, -4, hp=20_000), 42)  # the other is out of reach
+        for carries in (150.0, -150.0):  # a line that can use most of it, much nearer, is still the likelier, whichever way its gas goes
+            self.assertEqual(size(carries, hp=20_000), 42)
+
     def test_its_second_record_is_used_when_the_first_puts_it_nowhere(self):
         row = self.station(0.25, "C", **{"or": {"at": (-99.5, 40.0), "lines": ["A"], "reach": stations.OWNED, "line": "A"}})
         spots, _ = build.stood(self.network(), [row])
         self.assertEqual((sorted(spots), row["at"], row["line"]), ([0], (-99.5, 40.0), "A"))
+        # So it is when the first is in reach of the line but further from it, unless it is as near as the older list mostly is.
+        for off, at in ((-3, -99.5), (-1, -99.75)):
+            row = self.station(0.25, "A", off, **{"or": {"at": (-99.5, 40.0), "lines": ["A"], "reach": stations.OWNED, "line": "A"}})
+            spots, _ = build.stood(self.network(), [row])
+            self.assertEqual((sorted(spots), row["at"][0]), ([0], at))
 
     def test_a_place_by_the_mile(self):
         line = [(-100.0, 40.0), (-99.5, 40.0), (-99.5, 39.5)]
@@ -217,10 +272,11 @@ class Shipped(unittest.TestCase):
 
     @unittest.skipUnless(SOURCES, "NATIONAL_SOURCES is not set")
     def test_every_station_of_both_lists_is_there_once_and_no_address_is(self):
-        old, new = facts.stations(SOURCES), stations.epa(SOURCES)
+        old, new = stations.once(facts.stations(SOURCES)), stations.epa(SOURCES)
+        self.assertLess(len(old), len(facts.stations(SOURCES)))
         pairs = stations.paired(new, old)
         self.assertGreater(len(new), 640)
-        self.assertGreater(len(pairs), 440)
+        self.assertGreater(len(pairs), 460)
         permitted = sum(len(rows) for rows in stations.PERMITTED.values())
         self.assertEqual(len(self.rows), len(old) + len(new) - len(pairs) + permitted)
         xy = lambda s: tuple(round(v / build.UNIT) for v in albers(*s["at"]))
