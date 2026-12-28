@@ -105,7 +105,8 @@ impl Log {
     fn new() -> Self {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let source_commit = source_commit_or_snapshot(&root);
-        let date = Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]).output().unwrap();
+        // FMT-TESTLOG-1 ts carries milliseconds (testlog::is_valid_ts, since BD-959). %3N is GNU date's, as on the workers.
+        let date = Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%S.%3NZ"]).output().unwrap();
         assert!(date.status.success(), "testlog timestamp capture failed");
         let timestamp = String::from_utf8(date.stdout).unwrap().trim().to_owned();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
