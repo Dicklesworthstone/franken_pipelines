@@ -173,6 +173,27 @@ test("left alone it doesn't drift, and a shut trunk line empties what lies beyon
   expect(net.flows()[run]).toBeCloseTo(start.flows[run]!, 6);
 }, 60_000);
 
+test("shutting the busiest line of any of ten companies takes few rounds, and no step many", () => {
+  const map = lines(unpack(Bun.gunzipSync(read("data/national/lines.bin.gz")))), busiest = new Map<string, number>();
+  const ten = ["Transcontinental Gas", "Tennessee Gas", "Texas Eastern", "Rockies Express", "El Paso Natural", "Florida Gas", "Northern Border", "ANR Pipeline", "Gas Transmission", "Columbia Gas Tr"];
+  for (let i = 0; i < file.links; i++) {
+    const r = file.run[i]! - 1, who = ten.find((name) => facts.companies[map.company[i]!]!.name.startsWith(name));
+    if (r >= 0 && who && !(Math.abs(start.flows[r]!) <= Math.abs(start.flows[busiest.get(who)!]!))) busiest.set(who, r);
+  }
+  expect(busiest.size).toBe(10);
+  let all = 0;
+  for (const r of busiest.values()) {
+    net.reset();
+    net.shut(r, true);
+    for (const rounds of [net.step(600), net.step(600)]) {
+      expect(rounds).toBeLessThanOrEqual(40);
+      all += rounds;
+    }
+  }
+  net.reset();
+  expect(all).toBeLessThanOrEqual(143);
+}, 300_000);
+
 test("a cold day draws the pipes down", () => {
   net.need(1.25);
   net.step(HOUR);
