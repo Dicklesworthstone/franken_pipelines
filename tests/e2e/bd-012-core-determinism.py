@@ -493,11 +493,14 @@ def sha256_file(path: str) -> str:
 
 
 def probe_json_rows(stdout: str, prefix: str) -> list[dict]:
+    # On a worker that runs tests on one thread, libtest prints `test <probe> ... ` and then the probe's own first
+    # line on the same line, so the marker is not always at the start. It is still required, and the row is the
+    # text after it.
     rows = []
     for line in stdout.splitlines():
-        if line.startswith(prefix):
+        if prefix in line:
             try:
-                row = json.loads(line[len(prefix):])
+                row = json.loads(line.split(prefix, 1)[1])
             except ValueError:
                 return []
             if not isinstance(row, dict):
