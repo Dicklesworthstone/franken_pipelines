@@ -115,7 +115,9 @@ def probe(binary, digest, raw, source, *, store_manifest=False):
     t0 = time.monotonic_ns()
     proc = subprocess.run([binary, *args], input=raw, capture_output=True, env=env, timeout=90, check=False)
     elapsed = (time.monotonic_ns() - t0) / 1_000_000
-    reports = [json.loads(line[len(marker):]) for line in proc.stdout.splitlines() if line.startswith(marker)]
+    # On a worker that runs tests on one thread, libtest prints `test <target> ... ` and then the probe's first line on
+    # the same line, so the marker is not always at the start (as 4c0f366f found in eight other drivers).
+    reports = [json.loads(line.split(marker, 1)[1]) for line in proc.stdout.splitlines() if marker in line]
     if len(reports) != 1 or proc.returncode not in (0, 8):
         raise RuntimeError(f"{target} exited {proc.returncode} with {len(reports)} reports")
     report = reports[0]
