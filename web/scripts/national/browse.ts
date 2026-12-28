@@ -527,6 +527,23 @@ async function corners(browser: Browser, name: string) {
       await page.keyboard.press("Enter");
       await page.click('[data-do="stand"]', { timeout: 5000 });
     };
+    // Someone types before the plants have come. The search says so, and answers when they do.
+    let release = () => {};
+    const held = new Promise<void>((go) => (release = go));
+    await page.route("**/sites.json.gz*", async (route) => {
+      await held;
+      await route.continue().catch(() => undefined);
+    });
+    await fresh(page, "-96,38,2000");
+    await page.waitForSelector(settled, { timeout: 90_000 });
+    await page.locator(".nat-find input").fill("cushing tank farms");
+    const early = await page.locator("#nat-found").innerText();
+    if (!/Still loading the plants/.test(early)) failed.push(`before the plants have come, the search says ${early}`);
+    release();
+    await page.locator("#nat-found [data-hit]", { hasText: /Tank farm, Cushing, Oklahoma/ }).first().waitFor({ timeout: 30_000 })
+      .catch(async () => failed.push(`what was typed before the plants came is answered with ${await page.locator("#nat-found").innerText()}`));
+    await page.unroute("**/sites.json.gz*");
+    await come();
     // Selma on Southern Natural Gas gives all it is listed with. With it stopped, Elmore on the same line works harder until it does too, and the panel says which it is.
     await page.goto(`${server.url.href}map/#at=-86.93091,32.52638,120`);
     await page.waitForSelector(settled, { timeout: 90_000 });
@@ -539,6 +556,8 @@ async function corners(browser: Browser, name: string) {
     if (!low || !box || low.y + low.height > box.y + box.height) failed.push("a station's own stop button is out of sight on a desk's screen");
     const works = number(/Power it takes now\s+([\d,]+) hp, all it has/.exec(await page.locator(panel).innerText())?.[1]);
     if (works < 5000) failed.push(`a large station takes ${works} hp, or isn't said to give all it has`);
+    const comes = number(/ Pressure ([\d,]+) psi/.exec(station)?.[1]), leaves = number(/Sends the gas on at ([\d,]+) psi/.exec(station)?.[1]);
+    if (!(comes > 100 && leaves > 1.05 * comes)) failed.push(`a station that gives all it has takes gas in at ${comes} psi and sends it on at ${leaves}`);
     await page.click(`${panel} [data-do="stop"]`);
     const load = await page.waitForFunction((where) => /Taking up its load\s+(.+), ([\d,]+) hp more, all it has/.exec(document.querySelector<HTMLElement>(where)?.innerText ?? ""), panel, { timeout: 60_000 })
       .then((found) => found.jsonValue(), () => null);

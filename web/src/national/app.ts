@@ -156,7 +156,7 @@ async function start() {
     })
     .catch((e) => console.error("Canada and Mexico didn’t load.", e));
   let canada: (Canada["points"][number] & { x: number; y: number })[] = [], reported: Canada | undefined, pointOn = -1;
-  got<Canada>(CANADA_URL)
+  const crossing = got<Canada>(CANADA_URL)
     .then((file) => {
       reported = file;
       canada = file.points.map((p) => {
@@ -322,11 +322,12 @@ async function start() {
     say("The live solver didn’t start, so the map shows the flows it was built with.");
   };
   worker.onerror = unsolved;
-  // Power at each place's stations, W: now, and when the network opened.
-  let power: Float64Array = new Float64Array(0), rested = power;
+  // Power at each place's stations, W: now, and when the network opened. And the pressure there, after them, Pa.
+  let power: Float64Array = new Float64Array(0), rested = power, sent = power;
   const adopt = (state: Told & { said: "state" }) => {
     now = { flow: state.flow, pressure: state.pressure };
     power = state.working;
+    sent = state.pressures;
     totals = state.totals;
     move(state.flows);
     paint();
@@ -447,7 +448,7 @@ async function start() {
     $(el, '[data-do="tour"]').textContent = on ? "Stop" : "Play the year";
     if (on) to(month ? 0 : 1);
   };
-  fetched(MONTHS_URL)
+  const storing = fetched(MONTHS_URL)
     .then((file) => {
       year = calendar(file, flow.places);
       slot("months").innerHTML = columns(year.nation)
@@ -555,7 +556,11 @@ async function start() {
           return more > Math.max(best.more, 0.01 * rested[at]!) ? { name: s.name, more, at } : best;
         }, { name: "", more: 0, at: 0 });
         if (next.more) rows.push(["Taking up its load", `${esc(next.name)}, ${fmt(next.more / HP)} hp more${spent(next.at)}`, tag("modelled", "Simulated")]);
-      } else rows.push(["Power it takes now", `${fmt(power[place]! / HP)} hp${spent(place)}`, tag("modelled", "Simulated")]);
+      } else {
+        rows.push(["Power it takes now", `${fmt(power[place]! / HP)} hp${spent(place)}`, tag("modelled", "Simulated")]);
+        // The line's own figure above is the pressure that the gas comes in at.
+        if (power[place]! > HP) rows.push(["Sends the gas on at", `${fmt(sent[place]! / PSI)} psi`, tag("modelled", "Simulated")]);
+      }
     }
     // Its own figures come before the line's.
     if (works) rows.unshift(...about(works).rows.map(([k, v]): [string, string, string] => [k, esc(v), tag("reported", "Reported")]), ...rows.splice(above));
@@ -1018,6 +1023,8 @@ ${sourced(s)}${s.known < 2 ? `
     under: string;
     go: () => void;
   }
+  /** What the search still waits for: the plants, the gas stores and Canada's flow points. */
+  const awaited = new Set<Promise<unknown>>([planting, storing, crossing]);
   let hits: Hit[] = [], on = 0;
   const found = (q: string): Hit[] => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean), has = (s: string) => words.every((w) => s.toLowerCase().includes(w));
@@ -1095,7 +1102,7 @@ ${sourced(s)}${s.known < 2 ? `
   const listed = () => {
     list.hidden = !input.value.trim();
     input.setAttribute("aria-expanded", String(!list.hidden));
-    list.innerHTML = hits.length ? hits.map((h, i) => `<li role="option" id="nat-hit-${i}" aria-selected="${i === on}" data-hit="${i}"><b>${esc(h.text)}</b><small>${esc(h.under)}</small></li>`).join("") : '<li class="none">Nothing by that name</li>';
+    list.innerHTML = hits.length ? hits.map((h, i) => `<li role="option" id="nat-hit-${i}" aria-selected="${i === on}" data-hit="${i}"><b>${esc(h.text)}</b><small>${esc(h.under)}</small></li>`).join("") : `<li class="none">${awaited.size ? "Still loading the plants" : "Nothing by that name"}</li>`;
     if (hits.length) input.setAttribute("aria-activedescendant", `nat-hit-${on}`);
     else input.removeAttribute("aria-activedescendant");
   };
@@ -1107,11 +1114,26 @@ ${sourced(s)}${s.known < 2 ? `
     input.blur();
     hit.go();
   };
-  input.addEventListener("input", () => {
+  const seek = () => {
     hits = found(input.value);
     on = 0;
     listed();
-  });
+  };
+  input.addEventListener("input", seek);
+  // What was typed before they had come is looked for again when they do, and the entry picked out stays so.
+  const reseek = () => {
+    if (!input.value.trim()) return;
+    const had = hits[on];
+    hits = found(input.value);
+    on = Math.max(0, hits.findIndex((h) => h.text === had?.text && h.under === had.under));
+    listed();
+  };
+  reseek();
+  for (const come of awaited)
+    void come.finally(() => {
+      awaited.delete(come);
+      reseek();
+    });
   input.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       on = (on + (e.key === "ArrowDown" ? 1 : hits.length - 1)) % Math.max(1, hits.length);
