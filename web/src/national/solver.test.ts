@@ -57,6 +57,25 @@ test("Mountain Valley takes gas from West Virginia to Virginia, and no more than
   expect(most).toBeLessThan(2000);
 });
 
+test("a company's lines carry no more over a border than they have room for, but where the gas has no other way, in the year and in every month", () => {
+  const most = file.arrays.room!, mountain = facts.rooms.find((r) => r.who === "MOUNTAIN VALLEY")!;
+  expect(most.length).toBeGreaterThan(250);
+  const past = () => {
+    const over = net.over(), beyond = [...most].map((room, g) => Math.max(0, Math.abs(over[g]!) - room)).filter((by, g) => by > 0.05 * most[g]!);
+    // It was built for 2 billion cubic feet a day.
+    expect(Math.abs(over[mountain.border!]!) / MMCFD).toBeLessThan(2000);
+    return { borders: beyond.length, by: Math.round(beyond.reduce((n, by) => n + by, 0) / MMCFD) };
+  };
+  const seen = [past()];
+  for (let m = 0; m < 12; m++) {
+    net.load(year.put(m));
+    seen.push(past());
+  }
+  net.load(file.arrays.put!);
+  // Without the limits it was up to 23 borders and 2,600 million cubic feet a day over what their lines can carry.
+  for (const { borders, by } of seen) if (borders > 12 || by > 1300) throw Error(JSON.stringify(seen));
+}, 900_000);
+
 test("what comes into each place goes out of it", () => {
   const left = Float64Array.from(file.arrays.put!);
   let most = 0;

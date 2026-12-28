@@ -1,5 +1,5 @@
 /** Reads the national map's files, built by scripts/national/build.py. The format is the franken_railroads national map's. */
-import { albers } from "./look";
+import { albers, MMCFD } from "./look";
 
 type Numbers = Int32Array | Uint32Array | Uint16Array | Int16Array | Uint8Array | Float32Array;
 export interface Packed {
@@ -177,6 +177,16 @@ export interface Filing {
   /** The company's gas lines that pass over the border. */
   links: number[];
 }
+/** What EIA lists one company's lines over a state border for, million cubic feet a day, either way. */
+export interface Room {
+  who: string;
+  from: string;
+  to: string;
+  room: number;
+  /** Where the map has lines of the company's there: those lines, and which of `room` in the flow file is the most they may carry between them. */
+  links?: number[];
+  border?: number;
+}
 export interface Facts {
   built: string;
   year: number;
@@ -189,6 +199,7 @@ export interface Facts {
   states: Record<string, string>;
   borders: Border[];
   filed: Filing[];
+  rooms: Room[];
   /** Each state's gas over the year in billion cubic feet: production, use, storage and trade (EIA). */
   accounts: Record<string, Record<string, number>>;
   /** For each state whose gas EIA gives by district: the part each district made, and the year that is for. */
@@ -230,19 +241,30 @@ export interface Facts {
 
 /** What a gas line's company filed at a state border: one that this very line passes over, or else the nearest one, to the place picked,
  * where its lines leave the state that this one is in. */
-export function filingAt(filed: Filing[], net: Lines, link: number, x: number, y: number): Filing | undefined {
-  const state = net.states[net.state[link]!]!, own = filed.filter((f) => f.from && f.links.some((l) => net.company[l] === net.company[link]));
-  const most = (all: Filing[]) => all.reduce<Filing | undefined>((best, f) => (best && Math.abs(best.filed) >= Math.abs(f.filed) ? best : f), undefined);
-  const here = most(own.filter((f) => f.links.includes(link)));
+export const filingAt = (filed: Filing[], net: Lines, link: number, x: number, y: number) => crossingAt(filed, (f) => Math.abs(f.filed), net, link, x, y);
+/** And what its company's lines may carry over a border, found the same way. */
+export const roomAt = (rooms: Room[], net: Lines, link: number, x: number, y: number) => crossingAt(rooms.filter((r) => r.border !== undefined), (r) => r.room, net, link, x, y);
+function crossingAt<T extends { from: string; to: string; links?: number[] }>(all: T[], size: (f: T) => number, net: Lines, link: number, x: number, y: number): T | undefined {
+  const state = net.states[net.state[link]!]!, own = all.filter((f) => f.from && f.links!.some((l) => net.company[l] === net.company[link]));
+  const most = (all: T[]) => all.reduce<T | undefined>((best, f) => (best && size(best) >= size(f) ? best : f), undefined);
+  const here = most(own.filter((f) => f.links!.includes(link)));
   if (here || !state) return here;
   const off = (l: number) => Math.min(...[net.starts[l]!, net.starts[l + 1]! - 1].map((k) => Math.hypot(net.points[2 * k]! - x, net.points[2 * k + 1]! - y)));
-  let near: Filing | undefined, least = Infinity;
+  let near: T | undefined, least = Infinity;
   for (const f of own) {
     if (f.from !== state && f.to !== state) continue;
-    const d = Math.min(...f.links.map(off));
+    const d = Math.min(...f.links!.map(off));
     if (d < least) [near, least] = [f, d];
   }
   return near;
+}
+
+/** The most that a company's lines may carry between them over a border, m³/s. `own` is where the company's own report says so, having filed
+ * more than EIA lists them for. `full` is whether they have no room left when they carry `over`, as the solver gives it, which holds them back
+ * from a hundredth under the most. */
+export function mostOver(file: FlowFile, r: Room, over: ArrayLike<number>): { most: number; own: boolean; full: boolean } {
+  const most = file.arrays.room![r.border!]!;
+  return { most, own: most > 1.001 * r.room * MMCFD, full: Math.abs(over[r.border!] ?? 0) > 0.99 * most };
 }
 
 /** The gas network as the solver takes it. Places are where gas enters, leaves, branches or is compressed; runs join them. */

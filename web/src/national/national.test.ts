@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { calendar, columns, drawn, full, rock } from "./calendar";
-import { abroad, type Canada, type Facts, filingAt, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
+import { abroad, type Canada, type Facts, filingAt, flowFile, type Layer, LAYERS, lines, mostOver, roomAt, unpack } from "./data";
 import { downstream, painted } from "./flow";
 import { clear, crowns, flat, laid, mercator, surface, unmercator } from "./ground";
 import { albers, drag, flowShare, gasFlow, lonlat, MMCFD, nearestOn, onList, pace, past, RAMP, ramp, speed, stroll, style, wide, within } from "./look";
@@ -676,6 +676,34 @@ test("a line's panel has what its company filed at the border it passes over, or
   const gulf = net.company.findIndex((c, l) => l < net.gas && c === named("Gulf Coast Express"));
   expect(gulf).toBeGreaterThanOrEqual(0);
   expect(at(gulf)).toBeUndefined();
+});
+
+test("what a company's lines can carry over a border is EIA's figure or its own report's, and they are full from a hundredth under it", () => {
+  const mine = facts.rooms.filter((r) => r.border !== undefined), at = (r: (typeof mine)[number], part: number) => mostOver(flow, r, Float64Array.from(flow.arrays.room!, (v) => -part * v));
+  expect(mine.length).toBe(flow.arrays.room!.length);
+  let own = 0;
+  for (const r of mine) {
+    const filed = Math.abs(facts.filed.find((f) => f.who === r.who && f.from === r.from && f.to === r.to)?.filed ?? 0) / 0.365, room = at(r, 0.5);
+    expect(Math.abs(room.most / MMCFD / Math.max(r.room, filed) - 1)).toBeLessThan(0.01);
+    expect(room.own).toBe(room.most / MMCFD > 1.001 * r.room);
+    own += Number(room.own);
+    expect([at(r, 0.98).full, at(r, 0.995).full, at(r, 1.3).full]).toEqual([false, true, true]);
+  }
+  expect(own).toBeGreaterThan(0);
+  expect(own).toBeLessThan(mine.length / 10);
+  // Before the solver has answered nothing is known to be full.
+  expect(mostOver(flow, mine[0]!, []).full).toBe(false);
+});
+
+test("Mountain Valley files nothing, and its panel has what it was built for all the same", () => {
+  const room = facts.rooms.find((r) => r.who === "MOUNTAIN VALLEY")!, link = room.links![0]!, [x, y] = [net.points[net.starts[link]! * 2]!, net.points[net.starts[link]! * 2 + 1]!];
+  expect(filingAt(facts.filed, net, link, x, y)).toBeUndefined();
+  expect(roomAt(facts.rooms, net, link, x, y)).toBe(room);
+  expect(mostOver(flow, room, [])).toMatchObject({ own: false, full: false });
+  expect(mostOver(flow, room, []).most / MMCFD).toBeCloseTo(2000, 1);
+  // Nor has a line whose company never leaves its state.
+  const home = facts.companies.findIndex((c, k) => !facts.rooms.some((r) => r.links?.some((l) => net.company[l] === k)) && c.miles.gas), its = net.company.indexOf(home);
+  expect(roomAt(facts.rooms, net, its, x, y)).toBeUndefined();
 });
 
 test("the flows drawn are fitted to what the companies filed, and the scores say how far off they are", () => {

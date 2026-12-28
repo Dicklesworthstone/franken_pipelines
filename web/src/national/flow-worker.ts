@@ -16,7 +16,7 @@ export type Asked =
   | { do: "reset" };
 export type Because = "open" | "step" | "reset" | "month";
 export type Told =
-  | { said: "state"; flows: Float64Array; pressures: Float64Array; served: Float64Array; working: Float64Array; flow: Float32Array; pressure: Float32Array; totals: Totals; ms: number; because: Because }
+  | { said: "state"; flows: Float64Array; pressures: Float64Array; served: Float64Array; working: Float64Array; over: Float64Array; flow: Float32Array; pressure: Float32Array; totals: Totals; ms: number; because: Because }
   | { said: "stopped"; place: number; count: number }
   | { said: "friction"; loss: Float64Array }
   | { said: "wave"; slam: Slam; call: number }
@@ -26,9 +26,9 @@ const page = self as unknown as { postMessage(told: Told, transfer?: Transferabl
 let file: FlowFile, net: FlowNet;
 
 function state(ms: number, because: Because) {
-  const flows = net.flows(), pressures = net.pressures(), served = net.served(), working = net.working();
+  const flows = net.flows(), pressures = net.pressures(), served = net.served(), working = net.working(), over = net.over();
   const { flow, pressure } = painted(file, flows, pressures);
-  page.postMessage({ said: "state", flows, pressures, served, working, flow, pressure, totals: net.totals(), ms, because }, [flows.buffer, pressures.buffer, served.buffer, working.buffer, flow.buffer, pressure.buffer]);
+  page.postMessage({ said: "state", flows, pressures, served, working, over, flow, pressure, totals: net.totals(), ms, because }, [flows.buffer, pressures.buffer, served.buffer, working.buffer, over.buffer, flow.buffer, pressure.buffer]);
 }
 
 // One at a time and in order: a step must not begin before the line it follows is shut.

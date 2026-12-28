@@ -43,7 +43,7 @@ export class FlowNet {
   /** Opens the network with this much gas put in at each place, everything open and running. */
   load(put: ArrayLike<number>) {
     const file = this.file, { places, runs, arrays, head } = file;
-    const n = 4 + runs * 8 + places * 4;
+    const over = arrays.across?.length ?? 0, end = 4 + runs * 8 + places * 4, n = end + over * 3;
     const at = this.x.fl_room(n);
     const room = new Float64Array(this.x.memory.buffer, at, n);
     room.set([head.zrt, head.rho, MU, head.rough]);
@@ -53,6 +53,8 @@ export class FlowNet {
     // The most that each place may hold, lb/in²: what the solver supposes where a file gives none.
     const top = arrays.top ?? new Float32Array(places).fill(1000);
     [arrays.height!, put, arrays.pumping!, top].forEach((v, i) => room.set(v, 4 + runs * 8 + i * places));
+    // Each run over a border where its company's lines may carry only so much between them: the border, the run, and the most in m³/s.
+    for (let i = 0; i < over; i++) room.set([arrays.border![i]!, arrays.across![i]!, arrays.room![arrays.border![i]!]!], end + i * 3);
     this.told(this.x.fl_open(places, runs));
   }
   /** Passes a result on, or throws the solver's own reason for refusing. */
@@ -100,6 +102,8 @@ export class FlowNet {
   served = () => this.out(2, this.file.places).slice();
   /** Shaft power of all the stations along each run, W. */
   powers = () => this.out(3, this.file.runs).slice();
+  /** What the lines over each border in the file's `room` carry between them, m³/s, one way or, below nothing, the other. */
+  over = () => this.out(6, this.file.arrays.room?.length ?? 0).slice();
   /** Shaft power of the station at each place, W. */
   working = () => this.out(5, this.file.places).slice();
   totals(): Totals {

@@ -721,6 +721,10 @@ fn a_regulator_takes_off_what_the_next_line_may_not_hold() {
 
 #[test]
 fn a_regulator_shuts_when_nothing_takes_its_gas_and_holds_it_back_when_its_own_line_is_shut() {
+    // It holds 800 lb/in² at the flow it usually has and sags as that grows, so with none it stands a little higher, as real ones
+    // lock up: by what it sags for 200 m³/s, a twentieth of its squared pressure at 10 m/s, over how hard it holds, 5.
+    let full = 10.0 * std::f64::consts::PI / 4.0 * 0.85 * 0.85 * 800.0 * PSI / (GAS.zrt * GAS.rho);
+    let locked = 800.0 * PSI * (1.0 + 0.05 * 200.0 / full / 5.0_f64).sqrt();
     for cut in [2, 1] {
         let mut n = high_to_low();
         n.shut(cut, true);
@@ -733,7 +737,12 @@ fn a_regulator_shuts_when_nothing_takes_its_gas_and_holds_it_back_when_its_own_l
             // It gives a little while the gas behind it comes to rest, as a real one does.
             assert!(n.pressure[2..].iter().all(|p| *p < 1.05 * 800.0 * PSI), "run {cut} shut: {:?}", n.pressure);
         }
-        assert!(n.pressure[2] < 800.1 * PSI && n.pressure[1] > 1_440.0 * PSI, "{:?}", n.pressure);
+        if cut == 2 {
+            close(n.pressure[2], locked, 1e-4);
+        } else {
+            assert!(n.pressure[2] < 200.0 * PSI, "{:?}", n.pressure); // what was in its line has gone where it was wanted
+        }
+        assert!(n.pressure[1] > 1_440.0 * PSI, "{:?}", n.pressure);
     }
 }
 
@@ -1181,9 +1190,10 @@ fn a_border_that_is_not_full_changes_nothing() {
 #[test]
 fn the_answer_at_a_full_border_does_not_depend_on_where_it_starts() {
     let put = [300.0, 0.0, 0.0, -300.0];
-    let best = bounded(&TWO_WAYS, &put, &[(&PAIR, 120.0)]);
+    let mut best = bounded(&TWO_WAYS, &put, &[(&PAIR, 120.0)]);
+    let runs: Vec<Run> = TWO_WAYS.iter().map(|&(a, b, miles, bore)| Run::pipe(&GAS, a, b, miles * MILE, bore, 1.0)).collect();
     for start in [[300.0, 300.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 300.0, 300.0], [-500.0, 200.0, -700.0, 800.0, 800.0], [1e-3; 5]] {
-        let mut n = bounded(&TWO_WAYS, &put, &[(&PAIR, 120.0)]);
+        let mut n = Net::bounded(GAS, runs.clone(), vec![0.0; 4], put.to_vec(), vec![false; 4], best.borders.clone()).unwrap();
         n.flow.copy_from_slice(&start);
         let rounds = n.balance().unwrap().rounds;
         assert!(rounds <= 30, "{rounds} rounds from {start:?}");
@@ -1191,6 +1201,9 @@ fn the_answer_at_a_full_border_does_not_depend_on_where_it_starts() {
             close(*q, *b, 1e-6);
         }
     }
+    // And from its own answer it takes hardly any.
+    let rounds = best.balance().unwrap().rounds;
+    assert!(rounds <= 2, "{rounds} rounds from its own answer");
 }
 
 #[test]

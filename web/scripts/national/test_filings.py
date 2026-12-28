@@ -170,6 +170,18 @@ class Fit(unittest.TestCase):
         # Without the reports only friction counts.
         np.testing.assert_allclose(told.solve(reports=False)[0], [5, 5, 6], atol=1e-4)
 
+    def test_the_page_is_told_of_the_same_limits(self):
+        room = {("X", "AA", "BB"): 3.0, ("Y", "AA", "BB"): 5.0, ("Z", "AA", "BB"): 1.0}
+        net = Small(self.truth, self.filed, room=room)
+        net.sign = np.array([1, -1, 1])  # Y's run is drawn from B to A
+        net.take(net.truth, net.filed, net.because, {}, {o: v / model.M3S / 365 for o, v in room.items()})
+        listed, f = net.bounds()
+        self.assertEqual(listed, [("X", "AA", "BB"), ("Y", "AA", "BB")])
+        np.testing.assert_array_equal(f["border"], [0, 1])
+        np.testing.assert_array_equal(f["across"], [1, -2])
+        # X filed 8, which is more than its listing, and Y filed 2, which is less. Z has no line there.
+        np.testing.assert_allclose(f["room"], [8, 5])
+
     def test_a_filing_pulls_no_harder_than_a_total_where_the_reports_leave_gas_out(self):
         """X filed 2 of the 10 that crossed, and nobody the rest. Y's line needn't be made to take all of that."""
         k = 2e10  # friction that counts beside the weights
@@ -244,6 +256,22 @@ class Shipped(unittest.TestCase):
         # Million cubic feet a day. These few are the only way to some of the gas that is used beyond them.
         self.assertLessEqual(len(over), 12, over)
         self.assertLess(sum(over.values()), 600, over)
+
+    def test_the_page_has_the_limits_that_the_fit_kept_to(self):
+        net = fit.Shipped(DATA)
+        listed, bounds = net.bounds()
+        for name, want in bounds.items():
+            np.testing.assert_allclose(net.arrays[name], want, rtol=1e-6)
+        rooms = {(r["who"], r["from"], r["to"]): r for r in self.facts["rooms"] if "border" in r}
+        self.assertGreater(len(rooms), 250)
+        self.assertEqual([rooms[o]["border"] for o in listed], list(range(len(rooms))))
+        for o, r in rooms.items():
+            self.assertTrue(r["links"] and r["links"] == self.filed.get(o, r)["links"], o)
+        # The one that everyone asks about files nothing, and was built for two billion cubic feet a day.
+        self.assertAlmostEqual(float(net.arrays["room"][rooms["MOUNTAIN VALLEY", "VA", "WV"]["border"]]) / (365 * model.M3S), 2000, delta=1)
+        f, said = net.arrays, np.zeros(len(listed))
+        np.add.at(said, f["border"], np.sign(f["across"]) * f["flow"][np.abs(f["across"]) - 1])
+        self.assertLessEqual((np.abs(said) > 1.05 * f["room"]).sum(), 12)
 
     def test_every_place_has_a_way_out_for_its_busiest_month(self):
         """Over a year a gas store's lines look idle. Clay Basin gives back half a billion cubic feet a day in January, and once had a 4-inch pipe and a 10-inch one."""

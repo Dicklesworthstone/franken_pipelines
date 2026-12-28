@@ -141,6 +141,35 @@ class Net:
                     vals.append(self.sign[i] * (1 if s < t else -1) / model.M3S)
         return csr_matrix((vals, (rows, cols)), shape=(len(wanted), len(self.k)))
 
+    def most_over(self, seen):
+        """The most that each company's lines may carry over each border in the year: what EIA lists, or what it filed itself where that is more
+        and is among the filings `seen`."""
+        return np.array([max(c, abs(self.filed[o]) if o in seen else 0) for o, c in self.room.items()])
+
+    def over_each(self):
+        """The links of each company that go over each border."""
+        links = defaultdict(set)
+        for i, s, t in self.over:
+            links[self.owner[i], min(s, t), max(s, t)].add(i)
+        return {o: sorted(some) for o, some in links.items()}
+
+    def bounds(self):
+        """The same for the page's solver: whose lines over which border, for each that has any, and the arrays for them. `border` and `across`
+        have an entry for each run over each: the border's number there, and the run's from 1, below nothing where it is drawn from the second
+        state to the first. `room` is what each border's lines may carry between them, in m³/s."""
+        held = (self.held * model.M3S).tocsr()
+        held.sort_indices()
+        held.data = np.rint(held.data)
+        held.eliminate_zeros()  # a run that goes over a border and comes back
+        if len(held.data) and np.abs(held.data).max() > 1:
+            raise ValueError("a run goes over the same border twice, the same way")
+        runs = np.diff(held.indptr)
+        return [o for o, n in zip(self.room, runs) if n], {
+            "border": np.repeat(np.arange((runs > 0).sum()), runs[runs > 0]),
+            "across": (held.indices + 1) * held.data.astype(int),
+            "room": self.most_over(self.filed)[runs > 0] * model.M3S,
+        }
+
     def solve(self, hidden=(), start=None, reports=True):
         """The flow in each run, and its drive, from all that was reported but at the hidden borders. Without reports only friction decides.
         A filing that has to do with a hidden border is hidden with it."""
@@ -151,8 +180,7 @@ class Net:
             y = np.array([self.truth[self.pairs[i]] for i in every] + [self.filed[self.own_pairs[i]] for i in own])
             weight = [WEIGHT] * len(every) + [WEIGHT if self.because[self.own_pairs[i]] & self.short else OWN for i in own]
             told = vstack([self.crossing[every], self.own[own]], "csr"), y, np.array(weight)
-            carried = {self.own_pairs[i]: abs(self.filed[self.own_pairs[i]]) for i in own}
-            rooms = self.held, np.array([max(c, carried.get(o, 0)) for o, c in self.room.items()]), FULL
+            rooms = self.held, self.most_over({self.own_pairs[i] for i in own}), FULL
         q, _, info = model.flows(self.places, self.a, self.b, self.k, self.put, start, rounds=300, reports=told, most=self.most, widest=WIDEST, rooms=rooms)
         if not info["change"] < 1e-6:
             raise ValueError(f"the flows hadn't settled after {info['rounds']} rounds")
@@ -353,6 +381,17 @@ def scores(net):
     }
 
 
+def bound(net):
+    """Puts what each company's lines over a border may carry in the page's files."""
+    listed, arrays = net.bounds()
+    lines = net.over_each()
+    for r in net.facts["rooms"]:
+        if (o := (r["who"], r["from"], r["to"])) in listed:
+            r["border"], r["links"] = listed.index(o), lines[o]
+    net.arrays |= arrays
+    net.stored |= {"border": ("H", 1), "across": ("i", 0), "room": ("f", 0)}
+
+
 def main(folder):
     net = Shipped(folder)
     if "wide" in net.arrays:
@@ -384,20 +423,19 @@ def main(folder):
         pair = b["from"], b["to"]
         b["solved"] = round(after[pair] / 1000, 1)
         b["hidden"] = round(float(np.mean([s[pair] for s in said])) / 1000, 1)
-    links, solved = defaultdict(set), net.by_company(fitted)
-    for i, s, t in net.over:
-        links[net.owner[i], min(s, t), max(s, t)].add(i)
+    links, solved = net.over_each(), net.by_company(fitted)
     for f in net.facts["filed"]:
         o = f["who"], f["from"], f["to"]
         f["solved"] = round(solved[o] / 1000, 3)
         if net.home(o):
             f["hidden"] = round(float(np.mean([s[o] for s in own])) / 1000, 3)
-        f["links"] = sorted(links[o])
+        f["links"] = links.get(o, [])
     print(json.dumps({"by shuffle": [round(check.error(s, net.truth), 4) for s in said], **{k: checks[k] for k in ("error", "raw_error", "sound_error", "physics_error", "fitted_error", "least_error", "filed")}}))
     widened(net, wide)
     net.facts["totals"]["gas"]["widened"] = float(net.long[wide > 1].sum())
     print(f"{net.long[wide > 1].sum():,.0f} miles made wider, in {(wide > 1).sum()} runs")
     net.arrays["flow"], net.arrays["drive"], net.stored["drive"] = fitted, drive, ("f", 0)
+    bound(net)
     print(pack(f"{folder}/lines.bin.gz", net.lines_head, net.lines, net.lines_stored), "bytes of lines.bin.gz")
     print(pack(f"{folder}/flow.bin.gz", net.head, net.arrays, net.stored), "bytes of flow.bin.gz")
     with open(f"{folder}/facts.json", "w") as f:

@@ -582,6 +582,18 @@ async function corners(browser: Browser, name: string) {
     const line = (await page.locator(panel).innerText()).replace(/\s+/g, " ");
     const sent = /Rockies Express Pipeline .* Sent from Ohio to Indiana, 2025 ([\d.]+) billion ft³ a day Reported On this map, fitted to that ([\d.]+) billion ft³ a day Simulated/i.exec(line);
     if (Number(sent?.[1]) !== 1.93 || Math.abs(Number(sent?.[2]) - 1.93) > 0.193) failed.push(`Rockies Express near Ohio reads ${line.slice(0, 500)}`);
+    // What a company's lines can carry over a border: Mountain Valley has room to spare, and Natural Gas Pipeline's lines into Texas are full.
+    for (const [at, says] of [
+      ["-80.5727,37.3278,120", /Mountain Valley Pipeline .* Its lines (?:there|between Virginia and West Virginia) can carry 2\.00? billion ft³ a day Listed by EIA/i],
+      ["-103.0268,33.8533,120", /Natural Gas Pipeline .* Its lines (?:there|between New Mexico and Texas) can carry 656 million ft³ a day, all in use now Listed by EIA/i],
+    ] as const) {
+      await fresh(page, at);
+      await page.waitForSelector(settled, { timeout: 90_000 });
+      await page.locator(".nat-map").focus();
+      await page.keyboard.press("Enter");
+      const reads = (await page.locator(panel).innerText()).replace(/\s+/g, " ");
+      if (!says.test(reads)) failed.push(`at ${at}, where a border has only so much room, the panel reads ${reads.slice(0, 600)}`);
+    }
     // Far out in the Gulf no trench is dug. Under the harbour at Memphis the dig moves along the line to the bank.
     const wet = async (at: string, picture: string) => {
       await stand(at);
