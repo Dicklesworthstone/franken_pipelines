@@ -13,10 +13,12 @@ fn pct_discovery_requires_the_year_cut_and_exact_trace() {
     let card = CanonicalQuestions::embedded().get("Q-REGR-01").unwrap();
     assert_eq!(card.slots.iter().filter(|slot| slot.required)
         .map(|slot| slot.name.as_str()).collect::<Vec<_>>(), ["index_year"]);
+    // Anchor each mutation on a field: the access prose also says latest-at-cut.
     for (from, to) in [
         ("pct_cursor", "string"), ("pct_page_size", "year"),
         ("required = true", "required = false"), ("required = false", "required = true"),
-        ("latest-at-cut", "arbitrary"), ("page_limit = 1", "page_limit = 2"),
+        ("vintage = \"latest-at-cut\"", "vintage = \"arbitrary\""),
+        ("page_limit = 1", "page_limit = 2"),
         ("survey.provenance.show", "filing.get"), ("{fact_id}", "{movement}"),
         ("[221, 706]", "[221]"), ("discovery", "summary"),
     ] {
