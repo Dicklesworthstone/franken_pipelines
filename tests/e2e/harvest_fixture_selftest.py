@@ -10,9 +10,11 @@ import http.client
 import json
 import os
 from pathlib import Path
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 
@@ -110,18 +112,27 @@ def run_probe_scenario(
         text=True,
         env=env,
     )
-    port = None
-    deadline = time.monotonic() + 10.0
     assert proc.stdout is not None
-    while time.monotonic() < deadline:
-        line = proc.stdout.readline()
-        if not line:
-            break
-        line = line.strip()
-        if line.startswith("PORT="):
-            port = int(line.split("=", 1)[1])
-            break
+    # On a worker that runs tests on one thread, libtest prints `test bd283_fixture_host_probe ... ` and then the
+    # probe's PORT= line on the same line, so the marker is not always at the start. The probe then waits for its
+    # requests and never exits, and a readline() loop blocks for as long as it does: a missed marker held found1 on trj
+    # until rch's 14400 s deadline. A reader thread keeps the 10 s limit real.
+    found: queue.Queue = queue.Queue()
+
+    def read_port() -> None:
+        for line in proc.stdout:
+            if "PORT=" in line:
+                found.put(int(line.split("PORT=", 1)[1].split()[0]))
+                return
+        found.put(None)
+
+    threading.Thread(target=read_port, daemon=True).start()
+    try:
+        port = found.get(timeout=10.0)
+    except queue.Empty:
+        port = None
     if port is None:
+        proc.kill()
         _, stderr_txt = proc.communicate(timeout=5)
         rc = proc.returncode if proc.returncode is not None else 1
         return False, rc, stderr_txt.encode("utf-8"), [], rec_path
