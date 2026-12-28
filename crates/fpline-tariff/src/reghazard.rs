@@ -763,8 +763,7 @@ impl RateCaseRecord {
         self.states
             .iter()
             .filter(|s| s.known_at <= as_known && s.effective_from <= as_effective)
-            .filter(|s| s.effective_to.is_none_or(|to| as_effective < to))
-            .next_back()
+            .rfind(|s| s.effective_to.is_none_or(|to| as_effective < to))
     }
 
     /// True if an owner §4 filing is pending or effective as an intervention marker at `at`.
