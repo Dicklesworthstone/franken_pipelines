@@ -401,6 +401,37 @@ class Fitting(unittest.TestCase):
             np.testing.assert_allclose(self.k * q * np.abs(q), fall, rtol=1e-5)
         self.assertAlmostEqual(q[0], 7, 2)
 
+    def test_a_line_that_is_full_sends_the_rest_another_way(self):
+        # Friction would send 5 down each of the two lines alike, and the first has room for 3.
+        first, starts = csr_matrix([[1.0, 0.0, 0.0]]), (None, np.array([9.0, 1.0, 4.0]), np.array([-2.0, 12.0, 4.0]))
+        held = lambda room, start=None, **more: model.flows(3, self.a, self.b, self.k, self.put, start, tolerance=1e-12, rounds=200, rooms=(first, np.array([room]), 1e8), **more)
+        for start in starts:
+            q, potential, info = held(3.0, start)
+            np.testing.assert_allclose(q, [3, 7, 4], atol=1e-5)
+            # What turns the gas away is a drive against it, on that line alone.
+            np.testing.assert_allclose(info["drive"], [9 - 49, 0, 0], atol=1e-3)
+            np.testing.assert_allclose(self.k * q * np.abs(q), potential[self.a] - potential[self.b] + info["drive"], rtol=1e-5)
+        # The same for gas that goes against the way the line is drawn.
+        q, *_ = model.flows(3, self.b, self.a, self.k, self.put, tolerance=1e-12, rounds=200, rooms=(first, np.array([3.0]), 1e8))
+        np.testing.assert_allclose(q, [-3, -7, -4], atol=1e-5)
+        # A report of 7 on the line doesn't make it carry more than it can.
+        q, *_ = held(3.0, reports=(first, np.array([7.0]), np.array([1e3])))
+        np.testing.assert_allclose(q, [3, 7, 4], atol=1e-3)
+
+    def test_room_to_spare_changes_nothing(self):
+        alone, _, _ = model.flows(3, self.a, self.b, self.k, self.put, tolerance=1e-12)
+        q, _, info = model.flows(3, self.a, self.b, self.k, self.put, tolerance=1e-12, rooms=(csr_matrix(np.eye(3)), np.array([5.001, 5.001, 4.001]), 1e8))
+        np.testing.assert_allclose(q, alone, rtol=1e-6)
+        self.assertEqual(list(info["drive"]), [0, 0, 0])
+
+    def test_gas_with_no_other_way_goes_through_a_full_line_all_the_same(self):
+        # The third line alone leads to the last place, which uses 4. Two lines with room for 2 each can't bring 10 either.
+        rooms = csr_matrix(np.eye(3)), np.array([2.0, 2.0, 3.0]), 1e6
+        for start in (None, np.array([9.0, 1.0, 4.0])):
+            q, _, info = model.flows(3, self.a, self.b, self.k, self.put, start, tolerance=1e-12, rounds=200, rooms=rooms)
+            np.testing.assert_allclose(q, [5, 5, 4], atol=1e-5)
+            self.assertLess(info["imbalance"], 1e-9)
+
     def test_two_reports_that_disagree_are_missed_by_the_same(self):
         q, _, _ = self.solve([[1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], [9.0, 11.0], 1e3)
         self.assertAlmostEqual(q[0] + q[1], 10, 6)
@@ -787,6 +818,29 @@ class ByState(unittest.TestCase):
         a, b, s = np.array([0, 1]), np.array([1, 2]), np.array(["CO", "KS"])
         got = model.designed(a, b, s, s, np.array(["ALPHA"] * 2), np.ones(2), np.ones(2), {("ALPHA", "CO", "KS"): 820.0})
         np.testing.assert_allclose(got, [820, 820], rtol=1e-6)
+
+    def test_a_companys_lines_over_a_border_add_up(self):
+        rows = [("West Virginia", "Ohio", "Rover Pipeline", c) for c in (400, 400, 800)] + [("Ohio", "West Virginia", "Rover Pipeline", 900), ("West Virginia", "Ohio", "Texas Eastern Trans Corp", None)]
+        with tempfile.TemporaryDirectory() as folder:
+            db = sqlite3.connect(f"{folder}/Scenarios.sqlite")
+            db.execute("CREATE TABLE capacity_inputs (year, origin, destination, pipeline, mmcfd)")
+            db.executemany("INSERT INTO capacity_inputs VALUES (?, ?, ?, ?, ?)", [(facts.YEAR, *r) for r in rows] + [(facts.YEAR - 1, *rows[0][:3], 5000)])
+            db.commit()
+            db.close()
+            # The three rows one way are three lines, and the way back is through the same pipe.
+            self.assertEqual(facts.capacities(folder), {("ROVER", "Ohio", "West Virginia"): 1600, ("TEXAS EASTERN", "Ohio", "West Virginia"): 0})
+
+    @unittest.skipUnless(os.environ.get("NATIONAL_TWIN"), "NATIONAL_TWIN is not set")
+    def test_the_companies_lines_come_to_what_eia_gives_for_the_whole_border(self):
+        got, whole = Counter(), Counter()
+        for (_, *pair), c in facts.capacities(os.environ["NATIONAL_TWIN"]).items():
+            got[tuple(pair)] += c
+        for (a, b), (_, c) in facts.state_flows(os.environ["NATIONAL_TWIN"]).items():
+            pair = min(a, b), max(a, b)
+            whole[pair] = max(whole[pair], c or 0)
+        self.assertGreater(len(whole), 100)
+        # Each company counts the way it can carry more, so together they may come to more than either way of the border, and never to less.
+        self.assertEqual([p for p, c in whole.items() if got[p] < c * (1 - 1e-9)], [])
 
     def test_a_line_grows_only_into_pipe_its_company_has_enough_of(self):
         # Both lines need far more than 16 inches. The company has 2 miles of 42-inch pipe and 100 of 30-inch.

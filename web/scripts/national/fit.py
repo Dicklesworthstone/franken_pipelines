@@ -60,6 +60,9 @@ OWN = 3e6
 # 46.44, 46.40 and 46.39%, over the shuffles seeded 0 and 1. That is next to level. With no bound, though, half a mile of 4-inch pipe between
 # two trunk lines took 892 million cubic feet a day, and had taken 1.
 WIDEST = 2.0
+# What each cubic foot costs that is more than EIA lists a company's lines over a border for. A hundred times a filing's weight lets next to
+# nothing by, but for gas that has no other way. Where a company reports that it carried more, the listing is out of date.
+FULL = 100 * OWN
 SHUFFLES = (2, 3, 4, 5)
 FOLDS = 5
 WIDTH = {"I": "<u4", "i": "<i4", "H": "<u2", "h": "<i2", "B": "u1", "f": "<f4"}
@@ -112,15 +115,19 @@ class Net:
 
     most = None
 
-    def take(self, truth, filed, because, lost):
+    def take(self, truth, filed, because, lost, room):
         """Takes what was reported, in million cubic feet over the year from the first state of each pair to the second: `truth` for each
-        border, `filed` and `because` as `filings.carried` gives them, and `lost`, the part of `truth` that EIA's report leaves out."""
+        border, `filed` and `because` as `filings.carried` gives them, `lost`, the part of `truth` that EIA's report leaves out, and `room`, what
+        each company's lines over a border can carry in a day."""
         self.truth, self.filed, self.because = truth, filed, because
         self.raw, self.short = {p: v - lost.get(p, 0) for p, v in truth.items()}, {p for p, v in lost.items() if v}
         self.pairs, self.own_pairs = sorted(truth), sorted(filed)
         self.over = filings.over(self.first, self.last, self.first_state, self.last_state, self.group_state, self.moving)
         self.crossing = self.rows([(None, *p) for p in self.pairs])
         self.own = self.rows(self.own_pairs)
+        here = {(self.owner[i], min(s, t), max(s, t)) for i, s, t in self.over}
+        self.room = {o: room[o] * sum(facts.DAYS) for o in sorted(here & room.keys()) if room[o] > 0}
+        self.held = self.rows(list(self.room))
 
     def rows(self, wanted):
         """What a cubic metre a second in each run adds to each yearly flow wanted: (a company, or None for them all, state, state)."""
@@ -137,14 +144,16 @@ class Net:
     def solve(self, hidden=(), start=None, reports=True):
         """The flow in each run, and its drive, from all that was reported but at the hidden borders. Without reports only friction decides.
         A filing that has to do with a hidden border is hidden with it."""
-        told = None
+        told = rooms = None
         if reports:
             hidden = set(hidden)
             every, own = [i for i, p in enumerate(self.pairs) if p not in hidden], [i for i, p in enumerate(self.own_pairs) if not self.because[p] & hidden]
             y = np.array([self.truth[self.pairs[i]] for i in every] + [self.filed[self.own_pairs[i]] for i in own])
             weight = [WEIGHT] * len(every) + [WEIGHT if self.because[self.own_pairs[i]] & self.short else OWN for i in own]
             told = vstack([self.crossing[every], self.own[own]], "csr"), y, np.array(weight)
-        q, _, info = model.flows(self.places, self.a, self.b, self.k, self.put, start, rounds=300, reports=told, most=self.most, widest=WIDEST)
+            carried = {self.own_pairs[i]: abs(self.filed[self.own_pairs[i]]) for i in own}
+            rooms = self.held, np.array([max(c, carried.get(o, 0)) for o, c in self.room.items()]), FULL
+        q, _, info = model.flows(self.places, self.a, self.b, self.k, self.put, start, rounds=300, reports=told, most=self.most, widest=WIDEST, rooms=rooms)
         if not info["change"] < 1e-6:
             raise ValueError(f"the flows hadn't settled after {info['rounds']} rounds")
         self.wide = np.sqrt(self.k / info["k"])
@@ -175,7 +184,7 @@ class Built(Net):
         self.first, self.last, self.first_state, self.last_state = n.a, n.b, n.a_state, n.b_state
         self.group_put, self.group_state, self.owner = n.put, n.group_state, n.operator
         gas, because, _ = filings.carried(filed, filings.passed(n))
-        self.take(truth, gas, because, lost)
+        self.take(truth, gas, because, lost, n.room)
 
 
 class Shipped(Net):
@@ -218,6 +227,7 @@ class Shipped(Net):
             {(f["who"], f["from"], f["to"]): f["filed"] * 1000 for f in self.facts["filed"]},
             {(f["who"], f["from"], f["to"]): {tuple(p) for p in f["because"]} for f in self.facts["filed"]},
             {(b["from"], b["to"]): b["unreported"] * 1000 for b in self.facts["borders"]},
+            {(r["who"], r["from"], r["to"]): r["room"] for r in self.facts["rooms"]},
         )
 
     def states(self, lines, l, first, last):

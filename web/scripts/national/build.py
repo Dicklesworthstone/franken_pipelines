@@ -634,6 +634,8 @@ def main(twin, sources, out):
         "borders": [{"from": s, "to": t, "reported": round((truth.get((s, t), 0) - lost.get((s, t), 0)) / 1000, 1), "unreported": round(lost.get((s, t), 0) / 1000, 1), "solved": round(got.get((s, t), 0) / 1000, 1), "capacity": round(room.get((s, t), 0))} for s, t in sorted({*truth, *got}) if abs(truth.get((s, t), 0)) + abs(got.get((s, t), 0)) > 500],
         # What each company filed that its line carried over a border, the same way, and the borders whose filings that comes from.
         "filed": [{"who": str(o), "from": s, "to": t, "filed": round(v / 1000, 3), "because": sorted(because[o, s, t])} for (o, s, t), v in sorted(filed.items())],
+        # What EIA lists each company's lines over a border for, the way they can carry more, in million cubic feet a day.
+        "rooms": [{"who": str(o), "from": s, "to": t, "room": round(c)} for (o, s, t), c in sorted(n.room.items())],
         "accounts": {s: {k: round(v / 1000, 1) for k, v in a.items()} for s, a in n.account.items()},
         # The part of its state's gas that each of EIA's districts made, in the last year EIA gives it for.
         "districts": {s: {"year": y, "made": {d: round(v, 4) for d, v in parts.items()}} for s, (parts, y) in n.made.items() if parts},

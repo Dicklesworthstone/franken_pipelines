@@ -94,7 +94,7 @@ class Carried(unittest.TestCase):
 class Small(fit.Net):
     """Two companies' lines from A to B side by side, and one of them on from B to C. 10 goes in at A; B uses 4 and C uses 6."""
 
-    def __init__(self, truth, filed, because=None, lost=None, k=1.0):
+    def __init__(self, truth, filed, because=None, lost=None, k=1.0, room=None):
         self.places, self.a, self.b = 3, np.array([0, 0, 1]), np.array([1, 1, 2])
         self.k, self.put = np.array([k, k, k]), np.array([10.0, -4.0, -6.0])
         self.moving, self.run, self.sign = np.arange(3), np.arange(3), np.ones(3, int)
@@ -102,7 +102,7 @@ class Small(fit.Net):
         self.group_put, self.group_state = self.put, np.array(["AA", "BB", "CC"])
         self.first_state, self.last_state = self.group_state[self.a], self.group_state[self.b]
         year = lambda v: v / model.M3S
-        self.take({p: year(v) for p, v in truth.items()}, {o: year(v) for o, v in filed.items()}, because or {o: {o[1:]} for o in filed}, {p: year(v) for p, v in (lost or {}).items()})
+        self.take({p: year(v) for p, v in truth.items()}, {o: year(v) for o, v in filed.items()}, because or {o: {o[1:]} for o in filed}, {p: year(v) for p, v in (lost or {}).items()}, {o: year(v) / 365 for o, v in (room or {}).items()})
 
 
 class Fit(unittest.TestCase):
@@ -157,6 +157,19 @@ class Fit(unittest.TestCase):
         np.testing.assert_array_equal(false.solve([("AA", "BB")])[0], q)
         np.testing.assert_array_equal(false.wide, blind.wide)
 
+    def test_a_company_carries_no_more_than_eia_lists_unless_it_says_so_itself(self):
+        room = {("X", "AA", "BB"): 3.0, ("Z", "AA", "BB"): 1.0}
+        # It filed 8, so the listing of 3 is out of date.
+        told = Small(self.truth, self.filed, room=room)
+        np.testing.assert_allclose(told.solve()[0], [8, 2, 6], atol=0.01)
+        # Where that is hidden the listing is all there is to go by, whatever was filed.
+        held = told.solve([("AA", "BB")])[0]
+        np.testing.assert_allclose(held, [3, 7, 6], atol=0.01)
+        other = Small(self.truth, {**self.filed, ("X", "AA", "BB"): 9.5}, room=room)
+        np.testing.assert_array_equal(other.solve([("AA", "BB")])[0], held)
+        # Without the reports only friction counts.
+        np.testing.assert_allclose(told.solve(reports=False)[0], [5, 5, 6], atol=1e-4)
+
     def test_a_filing_pulls_no_harder_than_a_total_where_the_reports_leave_gas_out(self):
         """X filed 2 of the 10 that crossed, and nobody the rest. Y's line needn't be made to take all of that."""
         k = 2e10  # friction that counts beside the weights
@@ -175,7 +188,7 @@ class Fit(unittest.TestCase):
         """`years.py` scores other years with it. The second link joins a place to itself, and carries nothing."""
         small = Small(self.truth, self.filed)
         a, b = np.array([0, 0, 0, 1]), np.array([1, 0, 1, 2])
-        n = SimpleNamespace(miles=np.full(4, 40.0), limit=np.full(4, 1000.0), known=np.array([1, 0, 2, 4]), a=a, b=b, k=np.ones(4), put=small.put, count=3, group_state=small.group_state, a_state=small.group_state[a], b_state=small.group_state[b], operator=np.array(["X", "X", "Y", "X"]))
+        n = SimpleNamespace(miles=np.full(4, 40.0), limit=np.full(4, 1000.0), known=np.array([1, 0, 2, 4]), a=a, b=b, k=np.ones(4), put=small.put, count=3, group_state=small.group_state, room={}, a_state=small.group_state[a], b_state=small.group_state[b], operator=np.array(["X", "X", "Y", "X"]))
         built = fit.Built(n, small.truth, [("X", "X", "AA", "BB", 8 / model.M3S), ("Y", "Y", "AA", "BB", 2 / model.M3S), ("X", "X", "BB", "CC", 6 / model.M3S)], {})
         self.assertEqual((built.filed, built.pairs), (small.filed, small.pairs))
         # Only the first line's size is a guess, so no other may be made wider.
@@ -220,6 +233,17 @@ class Shipped(unittest.TestCase):
         holds = model.bore(inches) ** 2 * np.pi / 4 * np.maximum(miles / 1000, model.SHORTEST) * MILE * strands
         drawn = np.bincount(net.run[on], np.ones(len(on)), len(f["k"])) > 0
         np.testing.assert_allclose(np.bincount(net.run[on], holds, len(f["k"]))[drawn], f["volume"][drawn], rtol=0.01, atol=30)
+
+    def test_no_company_carries_more_over_a_border_than_eia_lists_it_for(self):
+        net = fit.Shipped(DATA)
+        self.assertGreater(len(net.room), 250)
+        over = {}
+        for (o, s, t), room, got in zip(net.room, net.room.values(), np.abs(net.held @ net.arrays["flow"].astype(float))):
+            if got > 1.05 * max(room, abs(net.filed.get((o, s, t), 0))):
+                over[o, s, t] = round((got - room) / 365)
+        # Million cubic feet a day. These few are the only way to some of the gas that is used beyond them.
+        self.assertLessEqual(len(over), 12, over)
+        self.assertLess(sum(over.values()), 600, over)
 
     def test_every_place_has_a_way_out_for_its_busiest_month(self):
         """Over a year a gas store's lines look idle. Clay Basin gives back half a billion cubic feet a day in January, and once had a 4-inch pipe and a 10-inch one."""

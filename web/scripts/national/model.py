@@ -23,7 +23,7 @@ from itertools import combinations
 
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve
-from scipy.sparse import coo_matrix, csc_matrix, csr_matrix
+from scipy.sparse import coo_matrix, csc_matrix, csr_matrix, vstack
 from scipy.sparse.csgraph import breadth_first_order, connected_components, maximum_flow
 from scipy.sparse.linalg import LinearOperator, cg, splu
 from scipy.spatial import cKDTree
@@ -313,7 +313,7 @@ def squeezed(count, a, b, most, free, loads):
     return need
 
 
-def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=None, most=None, widest=1):
+def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=None, most=None, widest=1, rooms=None):
     """Flow on each link (from a to b) that balances every node and spends the least Σ K|q|³.
 
     Newton's method on the network's own equations (Todini and Pilati's form): each round solves one symmetric sparse
@@ -321,6 +321,10 @@ def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=No
 
     `reports` is (B, y, weight): B q should come near y, and missing it by m costs weight·m²/2 besides. That leaves an extra
     `drive` on the links B counts, in the units of the potential, and it comes back with the rest.
+
+    `rooms` is (C, room, weight): what C q comes to has only so much room, whichever way it goes, and going over by m costs weight·m²/2.
+    With a great weight next to nothing goes over, but for gas that has no other way. There is one answer then too. What it takes to
+    turn the rest away is in `drive`.
 
     `most` is the most that each link may lose, in the units of the potential, whatever it carries. Where more gas comes, the link is
     made wider, and up to `widest` times that costs nothing. Past that a valve holds gas back too, or a short 4-inch branch between two
@@ -330,8 +334,8 @@ def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=No
     """
     if most is not None and start is None:
         # Far from the answer nearly every link would lose the most it may, and say nothing of where the gas belongs.
-        start = flows(count, a, b, k, put, None, tolerance, rounds, reports)[0]
-    m, y = len(a), ()
+        start = flows(count, a, b, k, put, None, tolerance, rounds, reports, rooms=rooms)[0]
+    m = len(a)
     scale = np.abs(put).sum() / 2
     soft = 1e-7 * scale
     q = np.full(m, 1e-2 * scale) if start is None else start.copy()
@@ -348,9 +352,10 @@ def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=No
     rows, cols = np.concatenate([a, b]), np.concatenate([np.arange(m)] * 2)
     A = coo_matrix((np.concatenate([np.ones(m), -np.ones(m)]), (rows, cols)), shape=(count, m)).tocsr()[free]
     drive = np.zeros(m)
-    if reports is not None and len(reports[1]):
-        B, y, weight = reports
-        p, near = np.zeros(len(y)), None
+    nothing = csr_matrix((0, m)), np.zeros(0), np.zeros(0)
+    (B, y, weight), (C, room, dear) = reports or nothing, rooms or nothing
+    weight, dear = np.broadcast_to(weight, len(y)), np.broadcast_to(dear, len(room))
+    told, full, p, near = B, np.zeros(0, int), np.zeros(len(y)), None
     for r in range(rounds):
         long = np.sqrt(q * q + soft * soft)
         now = k if most is None else np.clip(most / long**2, k / widest**2, k)
@@ -361,25 +366,32 @@ def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=No
         factor = splu((A @ W @ A.T).tocsc(), permc_spec="MMD_AT_PLUS_A", options={"SymmetricMode": True}, diag_pivot_thresh=0.0)
         still = q - head / slope
         step = factor.solve(put[free] - A @ still)
-        if reports is not None and len(y):
+        was, full = full, np.flatnonzero(np.abs(C @ q) > room)
+        if not np.array_equal(was, full):
+            # What is full now counts as a report of just its room, and what no longer is counts for nothing.
+            pull = np.zeros(len(room))
+            pull[was] = p[len(y) :]
+            told, p, near = vstack([B, C[full]], "csr"), np.concatenate([p[: len(y)], pull[full]]), None
+        want, cost = np.concatenate([y, np.sign(C[full] @ q) * room[full]]), np.concatenate([weight, dear[full]])
+        if len(want):
             # The drive is Bᵀp with p = weight·(y − B q), and q itself moves with it: one small dense system gives p. It costs most of
             # the round to write out and changes little from one to the next, so an old one leads the way to the new one's answer.
-            C, own = (A @ W @ B.T).tocsc(), B @ W @ B.T
-            pull = LinearOperator((len(y), len(y)), lambda v: own @ v + v / weight - C.T @ factor.solve(C @ v), dtype=float)
+            G, own = (A @ W @ told.T).tocsc(), told @ W @ told.T
+            each = LinearOperator(own.shape, lambda v: own @ v + v / cost - G.T @ factor.solve(G @ v), dtype=float)
             for old in (near is not None, False):
                 if not old:
-                    near = cho_factor(own.toarray() - C.T @ factor.solve(C.toarray()) + np.diag(np.ones(len(y)) / weight))
-                p, unsettled = cg(pull, y - B @ still - C.T @ step, p, rtol=1e-12, maxiter=20, M=LinearOperator(pull.shape, lambda v: cho_solve(near, v), dtype=float))
+                    near = cho_factor(own.toarray() - G.T @ factor.solve(G.toarray()) + np.diag(1 / cost))
+                p, unsettled = cg(each, want - told @ still - G.T @ step, p, rtol=1e-12, maxiter=20, M=LinearOperator(each.shape, lambda v: cho_solve(near, v), dtype=float))
                 if not unsettled:
                     break
-            step -= factor.solve(C @ p)
-            drive = B.T @ p
+            step -= factor.solve(G @ p)
+        drive = told.T @ p
         potential = np.zeros(count)
         potential[free] = step
         new = still + (potential[a] - potential[b] + drive) / slope
         change = np.abs(new - q).sum() / np.abs(new).sum()
         q = new
-        if change < tolerance:
+        if change < tolerance and np.array_equal(full, np.flatnonzero(np.abs(C @ q) > room)):
             break
     if most is not None:
         long = np.sqrt(q * q + soft * soft)

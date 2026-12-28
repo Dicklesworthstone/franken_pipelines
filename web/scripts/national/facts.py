@@ -520,12 +520,16 @@ def state_flows(twin):
 
 
 def capacities(twin):
-    """What each pipeline can carry over each state border, both ways together: {(operator key, state, state): million cubic
-    feet a day}, the two states in alphabetical order of name (EIA)."""
+    """What each pipeline can carry over each state border, the way it can carry more: {(operator key, state, state): million cubic
+    feet a day}, the two states in alphabetical order of name. EIA has a row for each line that a company runs there, and what they can
+    carry together is their sum."""
     db = sqlite3.connect(f"file:{twin}/Scenarios.sqlite?mode=ro&immutable=1", uri=True)
-    out = Counter()
+    ways, out = Counter(), Counter()
     for a, b, p, c in db.execute("SELECT origin, destination, pipeline, mmcfd FROM capacity_inputs WHERE year = ?", (YEAR,)):
-        out[key(p), min(a, b), max(a, b)] = max(out[key(p), min(a, b), max(a, b)], c or 0)
+        ways[key(p), a, b] += c or 0
+    for (name, a, b), c in ways.items():
+        pair = name, min(a, b), max(a, b)
+        out[pair] = max(out[pair], c)
     return dict(out)
 
 
