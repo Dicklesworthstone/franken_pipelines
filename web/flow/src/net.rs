@@ -15,6 +15,10 @@
 //!    pressure falling downstream, hours before anyone goes short. A station holds its delivery pressure as its suction
 //!    falls, working harder up to its listed horsepower, so stopping one shows first as the next one's work.
 //!
+//! What one company's lines over one border may carry between them is a limit too, a [`Border`]. Where they are full, each loses as much
+//! more head as it takes to send the rest of the gas another way, in the balance and in every step. Where there is no other way, the gas
+//! goes over all the same.
+//!
 //! What a station adds, and what a place takes, turn at corners: at its horsepower, at the pressure it holds, at a check valve.
 //! Each round of a step solves for straight lines, which say nothing of what lies past a corner, so no round leaps one.
 //!
@@ -94,6 +98,12 @@ const DYING: f64 = 0.125;
 /// from what it added in this one, so it soon holds its pressure in full. Holding it in full within each step would leave
 /// two stations that deliver side by side with no one answer.
 const GAIN: f64 = 5.0;
+/// How stiff a full border is: this share over its room, its lines have lost as much squared pressure as a line can hold.
+const SLACK: f64 = 0.002;
+/// Its push begins this share under its room and grows smoothly, or the rounds would go back and forth over where it starts.
+const SOFT: f64 = 0.01;
+/// The most that it pushes back, which is more than the stations along any line add. Gas that has no other way goes over against it.
+const PUSH: f64 = 50.0 * TOP * TOP;
 
 pub type Refused = String;
 
@@ -187,7 +197,8 @@ struct Filled {
 }
 
 impl Filled {
-    fn new(order: &[usize], runs: &[Run]) -> Filled {
+    /// `near` is what [`meets`] makes of the runs.
+    fn new(order: &[usize], runs: &[Run], near: &[Vec<usize>]) -> Filled {
         let n = order.len();
         let mut row = vec![0; n];
         for (k, &i) in order.iter().enumerate() {
@@ -196,9 +207,8 @@ impl Filled {
         // What each row still meets to its right once its turn comes. Eliminating it joins all of those to one another, so
         // it hands the rest of them to the first.
         let mut right: Vec<Vec<usize>> = vec![Vec::new(); n];
-        for r in runs {
-            let (x, y) = (row[r.a], row[r.b]);
-            right[x.min(y)].push(x.max(y));
+        for (i, near) in near.iter().enumerate() {
+            right[row[i]].extend(near.iter().map(|&j| row[j]).filter(|&k| k > row[i]));
         }
         let mut left: Vec<Vec<usize>> = vec![Vec::new(); n];
         for k in 0..n {
@@ -221,19 +231,25 @@ impl Filled {
             cols.extend_from_slice(right);
             rows.push(cols.len());
         }
-        let find = |i: usize, j: usize| rows[i] + cols[rows[i]..rows[i + 1]].partition_point(|&c| c < j);
-        let beside = runs.iter().map(|r| (find(row[r.a], row[r.b]), find(row[r.b], row[r.a]))).collect();
+        let beside = runs.iter().map(|r| (find(&rows, &cols, row[r.a], row[r.b]), find(&rows, &cols, row[r.b], row[r.a]))).collect();
         Filled { row, rows, cols, middle, beside }
     }
 
     /// Solves for one number a place. The flow in run i is `across[i].0` times the number at its a, plus `across[i].1`
     /// times that at its b, and its ends feel `felt[i]` of it; `extra` leaves each place besides. Where both feel all of it,
     /// every column's diagonal outweighs the rest of it, as what leaves one end of a run reaches the other, so the elimination
-    /// goes without pivoting. A few stations at full power feel less. Should that ever cost an answer its accuracy, the gas
-    /// wouldn't add up and the step wouldn't settle.
-    fn solve(&self, runs: &[Run], across: &[(f64, f64)], felt: &[(f64, f64)], extra: &[f64], right: &[f64]) -> Result<Vec<f64>, Refused> {
+    /// goes without pivoting. A few stations at full power feel less, and full borders tie runs to one another. Should that ever
+    /// cost an answer its accuracy, the gas wouldn't add up and the step wouldn't settle.
+    fn solve(&self, runs: &[Run], straight: &Straight, felt: &[(f64, f64)], extra: &[f64], right: &[f64]) -> Result<Vec<f64>, Refused> {
         let mut values = vec![0.0; self.cols.len()];
-        for (((r, &(a, b)), &(at_a, at_b)), &(ab, ba)) in runs.iter().zip(across).zip(felt).zip(&self.beside) {
+        for t in &straight.ties {
+            let (on, of, (at_a, at_b)) = (&runs[t.on], &runs[t.of], felt[t.on]);
+            for (end, v) in [(of.a, t.a), (of.b, t.b)] {
+                values[find(&self.rows, &self.cols, self.row[on.a], self.row[end])] += v * at_a;
+                values[find(&self.rows, &self.cols, self.row[on.b], self.row[end])] -= v * at_b;
+            }
+        }
+        for (((r, &(a, b)), &(at_a, at_b)), &(ab, ba)) in runs.iter().zip(&straight.across).zip(felt).zip(&self.beside) {
             values[self.middle[self.row[r.a]]] += a * at_a;
             values[ab] += b * at_a;
             values[ba] -= a * at_b;
@@ -272,6 +288,95 @@ impl Filled {
     }
 }
 
+/// What one company's lines over one border may carry between them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Border {
+    /// Its runs, each with 1 where a to b is the way over the border that counts as forward, or −1 where that is the way back.
+    pub runs: Vec<(usize, f64)>,
+    /// Standard m³/s, either way.
+    pub room: f64,
+}
+/// Borders that have a run in common, and all the runs over them. Their flows are solved together.
+struct Knot {
+    runs: Vec<usize>,
+    borders: Vec<usize>,
+}
+/// What the squared pressures at the two ends of run `of` do to the flow in run `on`, where a full border ties the two.
+struct Tie {
+    on: usize,
+    of: usize,
+    a: f64,
+    b: f64,
+}
+/// A round's straight lines: each run's flow at no pressure, how the squared pressures at its own ends move it, and how others' do.
+struct Straight {
+    still: Vec<f64>,
+    across: Vec<(f64, f64)>,
+    ties: Vec<Tie>,
+}
+impl Straight {
+    /// The flow in every run at these numbers.
+    fn flows(&self, runs: &[Run], x: &[f64]) -> Vec<f64> {
+        let mut q: Vec<f64> = runs.iter().zip(&self.still).zip(&self.across).map(|((r, still), (a, b))| still + a * x[r.a] + b * x[r.b]).collect();
+        for t in &self.ties {
+            q[t.on] += t.a * x[runs[t.of].a] + t.b * x[runs[t.of].b];
+        }
+        q
+    }
+}
+
+/// The places that the equations join, in the order they are solved in.
+struct Shape {
+    order: SymbolicLdlt,
+    filled: Filled,
+    rows: Vec<usize>,
+    cols: Vec<usize>,
+    diagonal: Vec<usize>,
+    beside: Vec<(usize, usize)>,
+}
+/// The places that each place meets in the equations, itself among them, in order. A run joins its two ends, and runs that share a border
+/// join all of theirs.
+fn meets(n: usize, runs: &[Run], knots: &[Knot]) -> Vec<Vec<usize>> {
+    let mut near: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
+    for r in runs {
+        near[r.a].push(r.b);
+        near[r.b].push(r.a);
+    }
+    for knot in knots.iter().filter(|k| k.runs.len() > 1) {
+        let ends: Vec<usize> = knot.runs.iter().flat_map(|&i| [runs[i].a, runs[i].b]).collect();
+        for &i in &ends {
+            near[i].extend_from_slice(&ends);
+        }
+    }
+    for row in &mut near {
+        row.sort_unstable();
+        row.dedup();
+    }
+    near
+}
+
+impl Shape {
+    fn new(n: usize, runs: &[Run], knots: &[Knot]) -> Result<Shape, Refused> {
+        let near = meets(n, runs, knots);
+        let (mut rows, mut cols) = (vec![0], Vec::new());
+        for row in &near {
+            cols.extend_from_slice(row);
+            rows.push(cols.len());
+        }
+        let diagonal = (0..n).map(|i| find(&rows, &cols, i, i)).collect();
+        let beside = runs.iter().map(|r| (find(&rows, &cols, r.a, r.b), find(&rows, &cols, r.b, r.a))).collect();
+        let pattern = Csr::from_parts(n, n, rows.clone(), cols.clone(), vec![1.0; cols.len()]);
+        let order = SymbolicLdlt::analyze(&pattern, DirectOrdering::Amd).map_err(|e| format!("the network can't be ordered: {e:?}"))?;
+        let filled = Filled::new(order.permutation(), runs, &near);
+        Ok(Shape { order, filled, rows, cols, diagonal, beside })
+    }
+}
+
+/// Where row `i` keeps column `j`.
+fn find(rows: &[usize], cols: &[usize], i: usize, j: usize) -> usize {
+    rows[i] + cols[rows[i]..rows[i + 1]].partition_point(|&c| c < j)
+}
+
 pub struct Net {
     pub gas: Gas,
     pub runs: Vec<Run>,
@@ -302,12 +407,11 @@ pub struct Net {
     /// Room at each place, half of every run that ends there: standard m³ for each Pa. [`Net::stored`] says at what pressure.
     hold: Vec<f64>,
     potential: Vec<f64>,
-    order: SymbolicLdlt,
-    filled: Filled,
-    rows: Vec<usize>,
-    cols: Vec<usize>,
-    diagonal: Vec<usize>,
-    beside: Vec<(usize, usize)>,
+    pub borders: Vec<Border>,
+    knots: Vec<Knot>,
+    /// What each border is held to: its room, or what it carries in the base state where that has no other way.
+    bound: Vec<f64>,
+    shape: Shape,
     pub supposed: usize,
 }
 
@@ -337,6 +441,11 @@ pub struct Report {
 
 impl Net {
     pub fn new(gas: Gas, runs: Vec<Run>, height: Vec<f64>, put: Vec<f64>, station: Vec<bool>) -> Result<Net, Refused> {
+        Net::bounded(gas, runs, height, put, station, Vec::new())
+    }
+
+    /// A network where some borders have only so much room.
+    pub fn bounded(gas: Gas, runs: Vec<Run>, height: Vec<f64>, put: Vec<f64>, station: Vec<bool>, borders: Vec<Border>) -> Result<Net, Refused> {
         let n = height.len();
         if n == 0 || put.len() != n || station.len() != n {
             return Err("the network's places don't agree in number".into());
@@ -352,24 +461,29 @@ impl Net {
         if height.iter().chain(&put).any(|v| !v.is_finite()) {
             return Err("a height or an amount isn't a number".into());
         }
-        let mut near: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
-        for r in &runs {
-            near[r.a].push(r.b);
-            near[r.b].push(r.a);
+        let mut knots: Vec<Knot> = Vec::new();
+        for (g, border) in borders.iter().enumerate() {
+            let mut mine: Vec<usize> = border.runs.iter().map(|r| r.0).collect();
+            mine.sort_unstable();
+            let twice = mine.windows(2).any(|w| w[0] == w[1]);
+            if mine.is_empty() || twice || border.runs.iter().any(|&(i, way)| i >= runs.len() || way.abs() != 1.0) {
+                return Err(format!("border {g} has no usable list of runs"));
+            }
+            if !border.room.is_finite() || border.room <= 0.0 {
+                return Err(format!("border {g} has no room"));
+            }
+            let (near, mut rest): (Vec<Knot>, Vec<Knot>) = knots.into_iter().partition(|k| k.runs.iter().any(|i| mine.contains(i)));
+            let mut knot = Knot { runs: mine, borders: vec![g] };
+            for k in near {
+                knot.runs.extend(k.runs);
+                knot.borders.extend(k.borders);
+            }
+            knot.runs.sort_unstable();
+            knot.runs.dedup();
+            rest.push(knot);
+            knots = rest;
         }
-        let (mut rows, mut cols) = (vec![0], Vec::new());
-        for row in &mut near {
-            row.sort_unstable();
-            row.dedup();
-            cols.extend_from_slice(row);
-            rows.push(cols.len());
-        }
-        let find = |i: usize, j: usize| rows[i] + cols[rows[i]..rows[i + 1]].partition_point(|&c| c < j);
-        let diagonal = (0..n).map(|i| find(i, i)).collect();
-        let beside = runs.iter().map(|r| (find(r.a, r.b), find(r.b, r.a))).collect();
-        let pattern = Csr::from_parts(n, n, rows.clone(), cols.clone(), vec![1.0; cols.len()]);
-        let order = SymbolicLdlt::analyze(&pattern, DirectOrdering::Amd).map_err(|e| format!("the network can't be ordered: {e:?}"))?;
-        let filled = Filled::new(order.permutation(), &runs);
+        let shape = Shape::new(n, &runs, &knots)?;
         let mut hold = vec![0.0; n];
         for r in &runs {
             let half = r.volume / (gas.zrt * gas.rho) / 2.0;
@@ -395,12 +509,10 @@ impl Net {
             put,
             station,
             hold,
-            order,
-            filled,
-            rows,
-            cols,
-            diagonal,
-            beside,
+            bound: borders.iter().map(|b| b.room).collect(),
+            borders,
+            knots,
+            shape,
         })
     }
 
@@ -412,28 +524,111 @@ impl Net {
         f64::max(come, go).max(1e-3)
     }
 
-    /// Solves for one number a place, given each run's conductance and an extra term on the diagonal.
-    fn solve(&self, conductance: &[f64], extra: &[f64], right: &[f64]) -> Result<Vec<f64>, Refused> {
-        let mut values = vec![0.0; self.cols.len()];
-        for ((r, &w), &(ab, ba)) in self.runs.iter().zip(conductance).zip(&self.beside) {
-            values[self.diagonal[r.a]] += w;
-            values[self.diagonal[r.b]] += w;
+    /// What the lines over border `g` carry between them at these flows, forward or, below nothing, back.
+    #[must_use]
+    pub fn over(&self, g: usize, q: &[f64]) -> f64 {
+        self.borders[g].runs.iter().map(|&(i, way)| way * q[i]).sum()
+    }
+
+    /// The borders whose lines carry more than they have room for, for want of another way, and by how much, standard m³/s.
+    #[must_use]
+    pub fn past(&self) -> Vec<(usize, f64)> {
+        (0..self.borders.len())
+            .map(|g| (g, self.over(g, &self.flow).abs() - self.borders[g].room))
+            .filter(|&(g, by)| by > SOFT * self.borders[g].room)
+            .collect()
+    }
+
+    /// The head that border `g` takes off each line over it at these flows, signed forward, and how fast that rises with what they
+    /// carry. Nothing until they are nearly full.
+    fn push(&self, g: usize, q: &[f64]) -> (f64, f64) {
+        let (over, most) = (self.over(g, q), self.bound[g]);
+        let (past, soft, stiff) = (over.abs() - most, SOFT * most, TOP * TOP / (SLACK * most));
+        if past <= -soft {
+            return (0.0, 0.0);
+        }
+        let (by, rate) = if past < soft { (stiff * (past + soft).powi(2) / (4.0 * soft), stiff * (past + soft) / (2.0 * soft)) } else { (stiff * past, stiff) };
+        let levels = (-by / PUSH).exp(); // it levels off, and its rate never quite ends, so that no round loses sight of it
+        ((PUSH * (1.0 - levels)).copysign(over), rate * levels)
+    }
+
+    /// Each run's flow as a straight line in the squared pressures, from what it is at `q`. `gives` is the flow that a run gives for each
+    /// unit of head, `spare` the head that it has left at `q`, and `feels` what each unit of squared pressure at its ends adds to
+    /// that. Over a full border, a flow depends on the ends of all the lines there.
+    fn straight(&self, q: &[f64], gives: &[f64], spare: &[f64], feels: &[(f64, f64)]) -> Straight {
+        let mut still: Vec<f64> = q.iter().zip(gives).zip(spare).map(|((q, w), s)| if *w > 0.0 { q + s * w } else { 0.0 }).collect();
+        let mut across: Vec<(f64, f64)> = gives.iter().zip(feels).map(|(w, (a, b))| (w * a, w * b)).collect();
+        let mut ties = Vec::new();
+        let dot = |x: &[f64], y: &[f64]| x.iter().zip(y).map(|(x, y)| x * y).sum::<f64>();
+        for knot in &self.knots {
+            let full: Vec<(usize, f64, f64)> =
+                knot.borders.iter().map(|&g| (g, self.push(g, q))).filter(|(_, p)| p.0 != 0.0).map(|(g, p)| (g, p.0, p.1)).collect();
+            let open: Vec<usize> = knot.runs.iter().copied().filter(|&i| gives[i] > 0.0).collect();
+            let n = open.len();
+            if full.is_empty() || n == 0 {
+                continue;
+            }
+            // How each line's flow answers a unit of head on each of the others: with none full only its own. Each full border takes away
+            // what would come over it (Sherman and Morrison).
+            let mut answer = vec![0.0; n * n];
+            for (x, &i) in open.iter().enumerate() {
+                answer[x * n + x] = gives[i];
+            }
+            let mut head: Vec<f64> = open.iter().map(|&i| spare[i]).collect();
+            for (g, push, rate) in full {
+                let way: Vec<f64> = open.iter().map(|&i| self.borders[g].runs.iter().find(|r| r.0 == i).map_or(0.0, |r| r.1)).collect();
+                let told: Vec<f64> = answer.chunks(n).map(|row| dot(row, &way)).collect();
+                let under = rate.recip() + dot(&told, &way);
+                for (head, way) in head.iter_mut().zip(&way) {
+                    *head -= way * push;
+                }
+                for (row, from) in answer.chunks_mut(n).zip(&told) {
+                    for (answer, by) in row.iter_mut().zip(&told) {
+                        *answer -= from * by / under;
+                    }
+                }
+            }
+            for (x, &on) in open.iter().enumerate() {
+                let row = &answer[x * n..(x + 1) * n];
+                still[on] = q[on] + dot(row, &head);
+                across[on] = (row[x] * feels[on].0, row[x] * feels[on].1);
+                ties.extend(open.iter().zip(row).filter(|(of, _)| **of != on).map(|(&of, by)| Tie { on, of, a: by * feels[of].0, b: by * feels[of].1 }));
+            }
+        }
+        Straight { still, across, ties }
+    }
+
+    /// Solves for one number a place, given each run's conductance and an extra term on the diagonal. The flow in a run is what
+    /// `straight` makes of the numbers, which here depends on nothing but their differences.
+    fn solve(&self, straight: &Straight, extra: &[f64], right: &[f64]) -> Result<Vec<f64>, Refused> {
+        let Shape { order, rows, cols, diagonal, beside, .. } = &self.shape;
+        let mut values = vec![0.0; cols.len()];
+        for ((r, &(w, _)), &(ab, ba)) in self.runs.iter().zip(&straight.across).zip(beside) {
+            values[diagonal[r.a]] += w;
+            values[diagonal[r.b]] += w;
             values[ab] -= w;
             values[ba] -= w;
         }
-        for (&at, &v) in self.diagonal.iter().zip(extra) {
+        for t in &straight.ties {
+            let (on, of) = (&self.runs[t.on], &self.runs[t.of]);
+            for (end, v) in [(of.a, t.a), (of.b, t.b)] {
+                values[find(rows, cols, on.a, end)] += v;
+                values[find(rows, cols, on.b, end)] -= v;
+            }
+        }
+        for (&at, &v) in diagonal.iter().zip(extra) {
             values[at] += v;
         }
         // Scaled to a unit diagonal: conductances span fifteen orders of magnitude, and the factorization judges its
         // pivots against the largest entry.
-        let scale: Vec<f64> = self.diagonal.iter().map(|&at| if values[at] > 0.0 { values[at].sqrt().recip() } else { 1.0 }).collect();
-        for i in 0..self.rows.len() - 1 {
-            for at in self.rows[i]..self.rows[i + 1] {
-                values[at] *= scale[i] * scale[self.cols[at]];
+        let scale: Vec<f64> = diagonal.iter().map(|&at| if values[at] > 0.0 { values[at].sqrt().recip() } else { 1.0 }).collect();
+        for i in 0..rows.len() - 1 {
+            for at in rows[i]..rows[i + 1] {
+                values[at] *= scale[i] * scale[cols[at]];
             }
         }
-        let matrix = Csr::from_parts(scale.len(), scale.len(), self.rows.clone(), self.cols.clone(), values);
-        let factor = self.order.factor(&matrix, &LdltOptions::default()).map_err(|e| format!("the network can't be solved: {e:?}"))?;
+        let matrix = Csr::from_parts(scale.len(), scale.len(), rows.clone(), cols.clone(), values);
+        let factor = order.factor(&matrix, &LdltOptions::default()).map_err(|e| format!("the network can't be solved: {e:?}"))?;
         let mut x: Vec<f64> = right.iter().zip(&scale).map(|(v, s)| v * s).collect();
         factor.solve_in_place(&mut x);
         for (v, s) in x.iter_mut().zip(&scale) {
@@ -466,8 +661,48 @@ impl Net {
         (roots, piece)
     }
 
+    /// How much of the way from flows `q` to flows `to` spends the least, where a border on the way is full. `falls` is how fast the work
+    /// falls at the start of it. The work is convex, so past the least it rises.
+    fn along(&self, q: &[f64], to: &[f64], falls: f64) -> f64 {
+        let slope = |t: f64| -> f64 {
+            let at: Vec<f64> = q.iter().zip(to).map(|(q, to)| q + t * (to - q)).collect();
+            let open = (0..q.len()).filter(|&i| !self.fit[i].shut);
+            let lines: f64 = open.map(|i| (to[i] - q[i]) * (self.runs[i].head(&self.gas, at[i]).0 - self.drive[i])).sum();
+            lines + (0..self.borders.len()).map(|g| self.push(g, &at).0 * (self.over(g, to) - self.over(g, q))).sum::<f64>()
+        };
+        if falls <= 0.0 {
+            return 1.0; // these are the last digits of the answer, which no longer say which way is down
+        }
+        let (mut low, mut high) = ((0.0, -falls), (1.0, slope(1.0)));
+        let near = |v: f64| v.abs() <= 0.1 * falls;
+        for _ in 0..12 {
+            if near(high.1) || high.0 >= 16.0 {
+                return high.0;
+            }
+            if high.1 > 0.0 {
+                break;
+            }
+            (low, high) = (high, (2.0 * high.0, slope(2.0 * high.0)));
+        }
+        for _ in 0..12 {
+            // Where a straight line between the two would cross, but well inside, for one end may be far steeper than the other.
+            let share = (low.1 / (low.1 - high.1)).clamp(0.1, 0.9);
+            let t = low.0 + share * (high.0 - low.0);
+            let here = (t, slope(t));
+            if near(here.1) {
+                return t;
+            }
+            if here.1 < 0.0 {
+                low = here;
+            } else {
+                high = here;
+            }
+        }
+        0.5 * (low.0 + high.0)
+    }
+
     /// The flow that balances every place at the least work against friction beyond what `drive` gives, ignoring heights,
-    /// stations and valves.
+    /// stations and valves, with no more over any border than it has room for, unless the gas has no other way.
     /// Refuses a network with a piece where more is put in than taken out.
     pub fn balance(&mut self) -> Result<Report, Refused> {
         let scale = self.throughput();
@@ -486,19 +721,22 @@ impl Net {
         let put: Vec<f64> = self.put.iter().zip(&piece).map(|(v, &g)| v - over[g] / size[g]).collect();
         let mut q: Vec<f64> = if self.flow.iter().any(|v| *v != 0.0) { self.flow.clone() } else { vec![1e-2 * scale; self.runs.len()] };
         let mut report = Report::default();
+        self.bound = self.borders.iter().map(|b| b.room).collect();
         for round in 1..=80 {
             let mut w = vec![0.0; q.len()];
-            let mut still = vec![0.0; q.len()];
+            let mut spare = vec![0.0; q.len()];
             let mut right = put.clone();
             for (i, r) in self.runs.iter().enumerate() {
                 if self.fit[i].shut {
                     continue;
                 }
                 let (h, slope) = r.head(&self.gas, q[i]);
-                w[i] = 1.0 / slope;
-                still[i] = q[i] + (self.drive[i] - h) / slope;
-                right[r.a] -= still[i];
-                right[r.b] += still[i];
+                (w[i], spare[i]) = (1.0 / slope, self.drive[i] - h);
+            }
+            let straight = self.straight(&q, &w, &spare, &vec![(1.0, -1.0); q.len()]);
+            for (r, still) in self.runs.iter().zip(&straight.still) {
+                right[r.a] -= still;
+                right[r.b] += still;
             }
             // Every piece balances, so holding one place of it to zero by any positive weight leaves the flows alone.
             let mut extra = vec![0.0; put.len()];
@@ -512,13 +750,22 @@ impl Net {
                     *e = (*e).max(1e-30);
                 }
             }
-            self.potential = self.solve(&w, &extra, &right)?;
+            self.potential = self.solve(&straight, &extra, &right)?;
+            let new = straight.flows(&self.runs, &self.potential);
+            // The first round makes the gas add up at every place, so it goes all the way.
+            let full: Vec<(f64, f64)> = (0..self.borders.len()).map(|g| (self.push(g, &q).0, self.push(g, &new).0)).collect();
+            let by = if round > 1 && full.iter().any(|(was, now)| *was != 0.0 || *now != 0.0) {
+                let lines: f64 = (0..q.len()).map(|i| (new[i] - q[i]) * spare[i]).sum();
+                let borders: f64 = full.iter().enumerate().map(|(g, (was, _))| was * (self.over(g, &new) - self.over(g, &q))).sum();
+                self.along(&q, &new, lines - borders)
+            } else {
+                1.0
+            };
             let (mut change, mut total) = (0.0, 0.0);
-            for (i, r) in self.runs.iter().enumerate() {
-                let new = if self.fit[i].shut { 0.0 } else { still[i] + w[i] * (self.potential[r.a] - self.potential[r.b]) };
-                change += (new - q[i]).abs();
+            for (q, new) in q.iter_mut().zip(new) {
+                change += (new - *q).abs();
                 total += new.abs();
-                q[i] = new;
+                *q = if by == 1.0 { new } else { *q + by * (new - *q) };
             }
             report.rounds = round;
             if change <= 1e-8 * total.max(1e-30) {
@@ -529,6 +776,8 @@ impl Net {
             }
         }
         report.imbalance = self.accounted(&q, &put, scale)?;
+        // What rests stays at rest, so where the gas had no other way a border is held to what it carries now.
+        self.bound = (0..self.borders.len()).map(|g| self.borders[g].room.max(self.over(g, &q).abs() * (1.0 + 1e-9) / (1.0 - SOFT))).collect();
         self.flow = q;
         Ok(report)
     }
@@ -1120,14 +1369,13 @@ impl Net {
         let (mut stride, mut least, mut stalled): (f64, f64, usize) = (1.0, f64::INFINITY, 0);
         let (mut went, mut ran) = (vec![0.0; n], vec![0.0; q.len()]); // how the last round moved each pressure and each flow
         for round in 1..=ROUNDS {
-            let mut across = vec![(0.0, 0.0); q.len()];
+            let (mut gives, mut spare, mut feels) = (vec![0.0; q.len()], vec![0.0; q.len()], vec![(0.0, 0.0); q.len()]);
             let mut felt = vec![(1.0, 1.0); q.len()]; // how much of a change in a run's flow each of its ends feels
-            let mut still = vec![0.0; q.len()];
+            let mut stays = vec![0.0; q.len()]; // how much of one never comes out of its end
             let mut adds = vec![0.0; q.len()]; // what each station adds at no delivery pressure, on this round's straight line
             let mut right = vec![0.0; n];
             let mut extra = vec![0.0; n];
             for i in 0..q.len() {
-                let r = self.runs[i];
                 let down = p[self.outlet(i)].powi(2);
                 let (add, part, falls) = self.work(i, down, q[i], began[i]);
                 (self.fit[i].part, self.fit[i].now) = (part, self.fit[i].way * add);
@@ -1136,16 +1384,18 @@ impl Net {
                     continue;
                 }
                 let (f, (h, slope)) = (self.fit[i], self.law(i, q[i]));
-                let w = 1.0 / (slope + falls);
-                still[i] = q[i] + (f.way * adds[i] - h) * w;
+                (gives[i], spare[i]) = (1.0 / (slope + falls), f.way * adds[i] - h);
                 let (at_a, at_b) = if f.way > 0.0 { (1.0, 1.0 - part) } else { (1.0 - part, 1.0) };
-                across[i] = (w * (at_a - f.tilt), -w * (at_b + f.tilt));
-                right[r.a] -= still[i];
-                right[r.b] += still[i];
+                feels[i] = (at_a - f.tilt, -(at_b + f.tilt));
                 // Gas that a change in flow leaves in the pipe before a station never comes out of its end.
-                let stays = self.swells(i, down.sqrt(), falls) / dt;
-                felt[i] = if f.way > 0.0 { (1.0, 1.0 - stays) } else { (1.0 + stays, 1.0) };
-                right[self.outlet(i)] += stays * (q[i] - still[i]);
+                stays[i] = self.swells(i, down.sqrt(), falls) / dt;
+                felt[i] = if f.way > 0.0 { (1.0, 1.0 - stays[i]) } else { (1.0 + stays[i], 1.0) };
+            }
+            let straight = self.straight(&q, &gives, &spare, &feels);
+            for (i, (r, still)) in self.runs.iter().zip(&straight.still).enumerate().filter(|(i, _)| !self.fit[*i].shut) {
+                right[r.a] -= still;
+                right[r.b] += still;
+                right[self.outlet(i)] += stays[i] * (q[i] - still);
             }
             let (gas, grows) = self.stored(&p);
             for i in 0..n {
@@ -1155,8 +1405,15 @@ impl Net {
                 extra[i] = grows[i] / dt + bend;
                 right[i] += want * v + bend * p[i] * p[i] - (gas[i] - grows[i] * p[i] * p[i] - held[i]) / dt;
             }
-            let square = self.filled.solve(&self.runs, &across, &felt, &extra, &right)?;
-            let flows: Vec<f64> = self.runs.iter().enumerate().map(|(i, r)| still[i] + across[i].0 * square[r.a] + across[i].1 * square[r.b]).collect();
+            let square = self.shape.filled.solve(&self.runs, &straight, &felt, &extra, &right)?;
+            let flows = straight.flows(&self.runs, &square);
+            let mut takes = vec![0.0; if self.borders.is_empty() { 0 } else { q.len() }]; // the head that full borders take off each run
+            for (g, border) in self.borders.iter().enumerate() {
+                let (push, _) = self.push(g, &flows);
+                for &(i, way) in &border.runs {
+                    takes[i] += way * push;
+                }
+            }
             let mut new: Vec<f64> = square.iter().map(|s| s.max(floor * floor).sqrt()).collect();
             // What this round asks for, the whole of it. When several rounds running ask for no less, they are going round in a
             // circle, and shorter strides end it. Strides lengthen again while rounds close in.
@@ -1179,7 +1436,8 @@ impl Net {
             }
             for (i, r) in self.runs.iter().enumerate().filter(|(i, _)| !self.fit[*i].shut) {
                 let (f, to) = (&self.fit[i], self.outlet(i));
-                let push = square[r.a] * (1.0 - f.tilt) - square[r.b] * (1.0 + f.tilt) + f.way * self.kept(i, adds[i] + f.part * square[to]);
+                let push = square[r.a] * (1.0 - f.tilt) - square[r.b] * (1.0 + f.tilt) + f.way * self.kept(i, adds[i] + f.part * square[to])
+                    - takes.get(i).unwrap_or(&0.0);
                 let holds = began[i] + (f.sag * (f.usual - f.way * q[i])).max(0.0);
                 let corners = (self.corner(i, p[to] * p[to], holds), self.corner(i, new[to] * new[to], holds));
                 // Where a station adds more the higher its delivery, the push isn't settled yet and the square says nothing.
@@ -1306,11 +1564,15 @@ mod tests {
         let whole = vec![(1.0, 1.0); runs.len()];
         let mut some = whole.clone();
         (some[1], some[4], some[6]) = ((1.0, 0.4), (-0.3, 1.0), (1.0, -5.5));
-        for felt in [whole, some] {
-            let x = Filled::new(&[3, 0, 5, 1, 6, 2, 4], &runs).solve(&runs, &across, &felt, &extra, &right).unwrap();
+        // Runs 1 and 7 share a border and have no place in common. Full, each one's flow answers the other's ends too.
+        let knots = [Knot { runs: vec![1, 7], borders: vec![0] }];
+        let ties = || vec![Tie { on: 1, of: 7, a: -0.4, b: 0.9 }, Tie { on: 7, of: 1, a: -0.2, b: 0.3 }];
+        let apart: &[Knot] = &[];
+        for (felt, knots, ties) in [(&whole, apart, vec![]), (&some, apart, vec![]), (&whole, &knots[..], ties()), (&some, &knots[..], ties())] {
+            let straight = Straight { still: vec![0.0; runs.len()], across: across.clone(), ties };
+            let x = Filled::new(&[3, 0, 5, 1, 6, 2, 4], &runs, &meets(7, &runs, knots)).solve(&runs, &straight, felt, &extra, &right).unwrap();
             let mut left: Vec<f64> = x.iter().zip(&extra).map(|(x, e)| x * e).collect();
-            for ((r, (a, b)), (at_a, at_b)) in runs.iter().zip(&across).zip(&felt) {
-                let q = a * x[r.a] + b * x[r.b];
+            for ((r, q), (at_a, at_b)) in runs.iter().zip(straight.flows(&runs, &x)).zip(felt) {
                 left[r.a] += q * at_a;
                 left[r.b] -= q * at_b;
             }

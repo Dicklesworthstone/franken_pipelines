@@ -1,6 +1,6 @@
 //! The solver against answers known without it: closed forms, symmetry, conservation and refusals.
 
-use fpline_web_flow::net::{BOTTOM, Net, PSI, RATIO, TOP};
+use fpline_web_flow::net::{BOTTOM, Border, Net, PSI, RATIO, TOP};
 use fpline_web_flow::pipe::{GRAVITY, Gas, Run, compression, friction, fully_rough, liquid_loss, ratio, ratio_falls, speed};
 
 const GAS: Gas = Gas { zrt: 121_398.0, rho: 0.72, mu: 1.1e-5, rough: 1.8e-5 };
@@ -1126,4 +1126,160 @@ fn a_liquid_loses_darcys_head_and_pays_for_its_climb() {
     close(liquid_loss(q, 0.5, 1e-9, 1_000.0, 1_000.0, 1e-3, 0.0, 0.0), 0.0132 * 1_000.0 / 0.5 * 500.0, 0.02);
     close(liquid_loss(0.0, 0.5, 1e-9, 1_000.0, 850.0, 1e-3, 10.0, 110.0), 850.0 * GRAVITY * 100.0, 1e-12);
     assert!(liquid_loss(-q, 0.5, 1e-9, 1_000.0, 1_000.0, 1e-3, 0.0, 0.0) < 0.0);
+}
+
+/// A network on level ground whose borders have only so much room, balanced and given its pressures.
+fn bounded(pipes: &[(usize, usize, f64, f64)], put: &[f64], borders: &[(&[(usize, f64)], f64)]) -> Net {
+    let runs = pipes.iter().map(|&(a, b, miles, bore)| Run::pipe(&GAS, a, b, miles * MILE, bore, 1.0)).collect();
+    let borders = borders.iter().map(|&(runs, room)| Border { runs: runs.to_vec(), room }).collect();
+    let mut n = Net::bounded(GAS, runs, vec![0.0; put.len()], put.to_vec(), vec![false; put.len()], borders).unwrap();
+    n.balance().unwrap();
+    n.pressurise().unwrap();
+    n
+}
+/// Two ways from place 0 to place 3: a wide pair of lines over a border by place 1, and a longer line of its own by place 2.
+const TWO_WAYS: [(usize, usize, f64, f64); 5] = [(0, 1, 40.0, 0.9), (1, 3, 40.0, 0.9), (1, 3, 40.0, 0.6), (0, 2, 90.0, 0.8), (2, 3, 90.0, 0.8)];
+/// The pair.
+const PAIR: [(usize, f64); 2] = [(1, 1.0), (2, 1.0)];
+
+#[test]
+fn a_full_border_sends_the_rest_of_the_gas_another_way() {
+    let put = [300.0, 0.0, 0.0, -300.0];
+    let free = bounded(&TWO_WAYS, &put, &[]);
+    let usual = free.flow[1] + free.flow[2];
+    assert!(usual > 170.0, "{usual}");
+    let held = bounded(&TWO_WAYS, &put, &[(&PAIR, 120.0)]);
+    let over = held.over(0, &held.flow);
+    assert!((118.0..122.0).contains(&over), "{over} m³/s over a border with room for 120");
+    assert!(held.past().is_empty(), "{:?}", held.past());
+    close(over + held.flow[4], 300.0, 1e-9);
+    // The two lines over it lose the same between the same two places, so they share the gas as they did.
+    close(held.flow[1] / held.flow[2], free.flow[1] / free.flow[2], 0.03);
+    // Counted the other way round, it's the same border.
+    let back = bounded(&TWO_WAYS, &put, &[(&PAIR.map(|(i, way)| (i, -way)), 120.0)]);
+    close(back.over(0, &back.flow), -over, 1e-9);
+}
+
+#[test]
+fn a_border_that_is_not_full_changes_nothing() {
+    let put = [300.0, 0.0, 0.0, -300.0];
+    let (mut free, mut roomy) = (bounded(&TWO_WAYS, &put, &[]), bounded(&TWO_WAYS, &put, &[(&PAIR, 1_000.0)]));
+    for hour in 0..8 {
+        for (f, r) in [(&free.flow, &roomy.flow), (&free.pressure, &roomy.pressure)] {
+            for (f, r) in f.iter().zip(r) {
+                assert!((r - f).abs() <= 1e-6 * f.abs().max(1.0), "{r} against {f} in hour {hour}");
+            }
+        }
+        for n in [&mut free, &mut roomy] {
+            n.shut(3, hour >= 2);
+            n.step(3600.0).unwrap();
+        }
+    }
+    assert!(roomy.over(0, &roomy.flow) > 280.0, "{:?}", roomy.flow); // everything goes for the border by now
+}
+
+#[test]
+fn the_answer_at_a_full_border_does_not_depend_on_where_it_starts() {
+    let put = [300.0, 0.0, 0.0, -300.0];
+    let best = bounded(&TWO_WAYS, &put, &[(&PAIR, 120.0)]);
+    for start in [[300.0, 300.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 300.0, 300.0], [-500.0, 200.0, -700.0, 800.0, 800.0], [1e-3; 5]] {
+        let mut n = bounded(&TWO_WAYS, &put, &[(&PAIR, 120.0)]);
+        n.flow.copy_from_slice(&start);
+        let rounds = n.balance().unwrap().rounds;
+        assert!(rounds <= 30, "{rounds} rounds from {start:?}");
+        for (q, b) in n.flow.iter().zip(&best.flow) {
+            close(*q, *b, 1e-6);
+        }
+    }
+}
+
+#[test]
+fn gas_with_no_other_way_goes_over_a_full_border_and_the_border_is_named() {
+    // Place 3 is behind the border, and takes three times what it has room for. Another border on the same line has room to spare.
+    let pipes = [(0, 1, 40.0, 0.9), (1, 2, 40.0, 0.9), (2, 3, 40.0, 0.9), (0, 2, 80.0, 0.9)];
+    let borders: [(&[(usize, f64)], f64); 2] = [(&[(1, 1.0), (3, 1.0)], 1_000.0), (&[(2, 1.0)], 100.0)];
+    let mut n = bounded(&pipes, &[300.0, 0.0, 0.0, -300.0], &borders);
+    close(n.flow[2], 300.0, 1e-9);
+    let past = n.past();
+    assert_eq!(past.len(), 1);
+    assert_eq!(past[0].0, 1);
+    close(past[0].1, 200.0, 1e-6);
+    // It starts at rest, and stays there.
+    let was = n.pressure.clone();
+    for _ in 0..3 {
+        n.step(3600.0).unwrap();
+    }
+    for (now, was) in n.pressure.iter().zip(&was) {
+        close(*now, *was, 1e-6);
+    }
+}
+
+#[test]
+fn a_shut_line_puts_no_more_over_a_border_than_it_has_room_for() {
+    let put = [300.0, 0.0, 0.0, -300.0];
+    let (mut free, mut held) = (bounded(&TWO_WAYS, &put, &[]), bounded(&TWO_WAYS, &put, &[(&PAIR, 200.0)]));
+    let (mut most, mut without): (f64, f64) = (0.0, 0.0);
+    for n in [&mut free, &mut held] {
+        n.shut(3, true);
+    }
+    let (mut came, was) = (0.0, held.pack());
+    for _ in 0..12 {
+        free.step(3600.0).unwrap();
+        let r = held.step(3600.0).unwrap();
+        assert!(r.rounds <= 40 && r.imbalance < 1e-6, "{r:?}");
+        without = without.max(free.flow[1] + free.flow[2]);
+        most = most.max(held.over(0, &held.flow));
+        came += 3600.0 * put.iter().zip(&held.served).map(|(v, s)| v * s).sum::<f64>();
+    }
+    assert!(without > 215.0, "{without}");
+    assert!(most < 204.0, "{most} m³/s over a border with room for 200");
+    // No gas is made or lost by it.
+    assert!((held.pack() - was - came).abs() < 1e-6 * 12.0 * 3600.0 * 300.0, "{} against {came}", held.pack() - was);
+}
+
+#[test]
+fn a_line_over_two_borders_answers_to_both() {
+    // Runs 1 and 2 go over the first border, and run 1 over the second too, which has less room.
+    let put = [300.0, 0.0, 0.0, -300.0];
+    let n = bounded(&TWO_WAYS, &put, &[(&PAIR, 120.0), (&[(1, 1.0)], 60.0)]);
+    assert!((59.0..61.0).contains(&n.over(1, &n.flow)), "{:?}", n.flow);
+    let first = n.over(0, &n.flow);
+    assert!(first < 121.5, "{first}");
+    assert!(n.past().is_empty());
+}
+
+#[test]
+fn a_border_that_makes_no_sense_is_refused() {
+    let runs = || TWO_WAYS.iter().map(|&(a, b, miles, bore)| Run::pipe(&GAS, a, b, miles * MILE, bore, 1.0)).collect::<Vec<_>>();
+    let ask = |runs_over: &[(usize, f64)], room: f64| {
+        Net::bounded(GAS, runs(), vec![0.0; 4], vec![1.0, 0.0, 0.0, -1.0], vec![false; 4], vec![Border { runs: runs_over.to_vec(), room }]).err()
+    };
+    assert_eq!(ask(&PAIR, 1.0), None);
+    let none: &[(usize, f64)] = &[];
+    for (over, room) in
+        [(none, 1.0), (&[(5, 1.0)][..], 1.0), (&[(1, 0.5)][..], 1.0), (&[(1, 1.0), (1, -1.0)][..], 1.0), (&PAIR[..], 0.0), (&PAIR[..], f64::NAN)]
+    {
+        assert!(ask(over, room).is_some_and(|why| why.contains("border 0")), "{over:?} with room for {room}");
+    }
+    // As the page sends them: the border from 0, the run from 1 with its sign, the room.
+    let mut sheet = vec![GAS.zrt, GAS.rho, GAS.mu, GAS.rough];
+    for column in 0..8 {
+        sheet.extend(runs().iter().map(|r| [r.a as f64, r.b as f64, r.k, r.volume, r.bore, r.pipes, 0.0, 0.0][column]));
+    }
+    sheet.extend([0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1e3, 1e3, 1e3, 1e3]);
+    let read = |tail: &[f64]| fpline_web_flow::read(4, 5, &[&sheet[..], tail].concat());
+    assert!(read(&[]).unwrap().borders.is_empty());
+    let two = read(&[0.0, 2.0, 7.0, 0.0, -3.0, 7.0, 1.0, 4.0, 9.0]).unwrap();
+    assert_eq!(two.borders, [Border { runs: vec![(1, 1.0), (2, -1.0)], room: 7.0 }, Border { runs: vec![(3, 1.0)], room: 9.0 }]);
+    for tail in [
+        &[0.0, 2.0][..],
+        &[1.0, 2.0, 7.0][..],
+        &[-1.0, 2.0, 7.0][..],
+        &[f64::NAN, 2.0, 7.0][..],
+        &[0.0, 0.0, 7.0][..],
+        &[0.0, 6.0, 7.0][..],
+        &[0.0, 2.0, 7.0, 2.0, 1.0, 7.0][..],
+    ] {
+        assert!(read(tail).is_err(), "{tail:?}");
+    }
 }

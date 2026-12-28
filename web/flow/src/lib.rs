@@ -12,7 +12,7 @@ pub mod net;
 pub mod pipe;
 pub mod wave;
 
-use net::{Net, Refused};
+use net::{Border, Net, Refused};
 use pipe::{Gas, Run};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use wave::{Liquid, Piece, Place, Take, Wave};
@@ -20,14 +20,18 @@ use wave::{Liquid, Piece, Place, Take, Wave};
 /// Numbers for each run and each place, in the order the page sends them.
 const RUN: usize = 8;
 const PLACE: usize = 4;
+/// And for each run over each border.
+const OVER: usize = 3;
 /// A mechanical horsepower, W.
 const HORSE: f64 = 745.699_87;
 
 /// Reads a network: gas (zrt, rho, mu, rough), then a, b, k, volume, bore, pipes, starting flow and drive of every run,
 /// then height, amount put in, one more than the listed horsepower of a station there, or 0 for none, and the most that it may
-/// hold in lb/in², for every place.
+/// hold in lb/in², for every place. Then as many times as a run goes over a border whose lines have only so much room: the border,
+/// counted from 0, the run counted from 1, below nothing where a to b is the way back over it, and the border's room in m³/s.
 pub fn read(places: usize, runs: usize, v: &[f64]) -> Result<Net, Refused> {
-    if v.len() != 4 + runs * RUN + places * PLACE {
+    let end = 4 + runs * RUN + places * PLACE;
+    if v.len() < end || !(v.len() - end).is_multiple_of(OVER) {
         return Err(format!("{} numbers don't describe {places} places and {runs} runs", v.len()));
     }
     let gas = Gas { zrt: v[0], rho: v[1], mu: v[2], rough: v[3] };
@@ -43,7 +47,18 @@ pub fn read(places: usize, runs: usize, v: &[f64]) -> Result<Net, Refused> {
     let flow = column(6).to_vec();
     let at = 4 + runs * RUN;
     let place = |k: usize| v[at + k * places..at + (k + 1) * places].to_vec();
-    let mut net = Net::new(gas, list, place(0), place(1), place(2).iter().map(|s| *s > 0.0).collect())?;
+    let mut borders: Vec<Border> = Vec::new();
+    for row in v[end..].chunks(OVER) {
+        let (g, run) = (row[0], row[1].abs());
+        if g == borders.len() as f64 {
+            borders.push(Border { runs: Vec::new(), room: row[2] });
+        }
+        if borders.is_empty() || g != (borders.len() - 1) as f64 || !(1.0..=runs as f64).contains(&run) || run.fract() != 0.0 {
+            return Err(format!("run {run} over border {g} is out of turn"));
+        }
+        borders[g as usize].runs.push((run as usize - 1, row[1].signum()));
+    }
+    let mut net = Net::bounded(gas, list, place(0), place(1), place(2).iter().map(|s| *s > 0.0).collect(), borders)?;
     if column(7).iter().any(|v| !v.is_finite()) {
         return Err("a run's drive isn't a number".into());
     }
@@ -231,7 +246,7 @@ pub mod exports {
 
     /// Points at a result: 0 flow of each run, 1 pressure at each place, 2 share served at each place, 3 compressor
     /// power in each run, 4 totals (gas held, share delivered, all compressor power, stations supposed), 5 power of the
-    /// station at each place.
+    /// station at each place, 6 what the lines over each border carry between them, m³/s, forward or, below nothing, back.
     #[unsafe(no_mangle)]
     pub extern "C" fn fl_out(which: u32) -> *const f64 {
         let mut d = desk();
@@ -244,6 +259,7 @@ pub mod exports {
             2 => n.served.clone(),
             3 => power().collect(),
             5 => n.working(),
+            6 => (0..n.borders.len()).map(|g| n.over(g, &n.flow)).collect(),
             _ => vec![n.pack(), n.delivered(), power().sum(), n.supposed as f64],
         };
         d.out.as_ptr()
