@@ -920,6 +920,49 @@ fn the_plainest_lines_settle_after_a_cut_and_after_its_mending() {
 }
 
 #[test]
+fn stations_side_by_side_do_not_take_a_round_each_to_begin_to_hold() {
+    // Drawn at random, and kept because rounds used to crawl here from one station's limit to the next. In the second, stations and
+    // regulators stand side by side as well, and rounds stopped again and again where one hands over to the other.
+    let small = 74_570.0;
+    let one = limited(
+        &[
+            (0, 1, 39.0, 0.4),
+            (0, 1, 5.0, 0.4),
+            (0, 1, 14.0, 0.3),
+            (0, 1, 20.0, 0.4),
+            (1, 2, 11.0, 0.3),
+            (1, 2, 40.0, 0.7),
+            (1, 2, 17.0, 0.3),
+            (1, 2, 28.0, 0.6),
+            (2, 3, 40.0, 0.5),
+            (2, 3, 16.0, 0.7),
+            (2, 3, 26.0, 0.3),
+            (2, 3, 43.0, 0.3),
+        ],
+        &[43.0, 0.0, 0.0, -43.0],
+        &[900.0, 1_000.0, 900.0, 1_000.0],
+        &[0.0, small, 0.0, 0.0],
+    );
+    let two = limited(
+        &[(0, 1, 31.0, 0.6), (0, 1, 16.0, 0.7), (0, 1, 22.0, 0.7), (1, 2, 26.0, 0.3), (1, 2, 27.0, 0.7), (2, 3, 30.0, 0.3), (2, 3, 11.0, 0.3)],
+        &[69.0, 0.0, 0.0, -69.0],
+        &[900.0, 999.0, 900.0, 999.0],
+        &[0.0, small, 30.0 * small, 30.0 * small],
+    );
+    // 24 rounds and 66 before.
+    for (mut n, run, need, most) in [(one, 8, 1.0, 10), (two, 6, 1.2, 18)] {
+        for (cut, need) in [(true, need), (false, 1.0)] {
+            n.shut(run, cut);
+            n.need = need;
+            for i in 0..4 {
+                let rounds = goes_on(&mut n, 600.0, 1, &format!("run {run} shut {cut}, step {}", i + 1));
+                assert!(rounds <= most, "run {run} shut {cut}, step {}: {rounds} rounds", i + 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn whatever_is_shut_stopped_or_asked_for_every_step_settles() {
     let most = drawn(&[1_000.0]);
     assert!(most <= 40, "{most} rounds"); // so none had to be taken in halves

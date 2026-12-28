@@ -76,11 +76,14 @@ const LOST: f64 = 1e-4;
 /// [`TOP`], before a step has settled.
 const NEAR: f64 = 1e-6;
 /// Rounds that may bring a step no nearer its end before its strides shorten.
-const STALL: usize = 8;
+const STALL: usize = 6;
 /// The most a settled step may have mislaid of the gas passing any place, as a share of all the gas moving.
 const MISLAID: f64 = 1e-6;
 /// Set on a corner, a pressure is put this share of itself past it, so that the next round takes the law beyond.
 const PAST: f64 = 1e-12;
+/// The same once a round asks for no more than [`LATE`]. The corner still moves a little with the flow, and stations side by side have
+/// theirs within a thousandth of a pound of one another, so a pressure set right on the first would stop at it again and again.
+const BEYOND: f64 = 1e-7;
 /// Until a round asks for less than this, as [`SETTLED`] counts it, what overshoots is held back.
 const LATE: f64 = 1e-3;
 /// A flow that a round asks to fall to a half of itself, give or take this share, is dying away.
@@ -931,7 +934,8 @@ impl Net {
     }
 
     /// The squared delivery pressures between which run `i`'s stations hold: under the first they are at their limit, and over
-    /// the second they add nothing. A regulator with no station beside it holds over the first, however high.
+    /// the second they add nothing. A regulator with no station beside it holds over the first, however high. So does one whose
+    /// station holds the same pressure: the two share one straight line, and nothing turns where one hands over to the other.
     fn band(&self, i: usize, q: f64, began: f64) -> (f64, f64) {
         let f = &self.fit[i];
         let to = self.outlet(i);
@@ -943,7 +947,7 @@ impl Net {
         let from = if f.watts > 0.0 { sags.max(began) } else { began };
         let flat = aim + (from - f.boost.abs()) / GAIN; // where one with no figure listed does its work in the base state
         let low = if f.watts == 0.0 && f.keep * flat >= f.boost.abs() { flat } else { (from + GAIN * aim) / (GAIN + self.most(i, q)) };
-        (low, aim + sags / GAIN)
+        (low, if f.regulates && aim >= self.top[to].powi(2) { f64::INFINITY } else { aim + sags / GAIN })
     }
 
     /// The flow at which a listed station's horsepower gives just what it would hold at this squared delivery pressure, or the
@@ -958,12 +962,16 @@ impl Net {
     /// Stops each pressure on its way from `p` to `new` at the first corner beyond which its place answers more steeply: where
     /// a station there begins to hold, coming from either side, and halfway up the ramp of what the place takes or gives. A
     /// straight line drawn from one side of a corner says nothing of the other, and rounds that leap it can leap back for ever.
-    fn land(&self, p: &[f64], new: &mut [f64], q: &[f64], began: &[f64]) {
+    ///
+    /// Where a station begins to hold depends on its flow, which goes from `q` to `flows` in this round. The further of the two
+    /// places counts, or the pressure would trail behind it. `late` says that the round asks for little.
+    fn land(&self, p: &[f64], new: &mut [f64], (q, flows): (&[f64], &[f64]), began: &[f64], late: bool) {
         let mut reach: Vec<(f64, f64)> = vec![(f64::NEG_INFINITY, f64::INFINITY); p.len()];
         let holds = |f: &Fit| !f.shut && (f.regulates || (f.boost != 0.0 && !f.off));
         for i in (0..q.len()).filter(|&i| holds(&self.fit[i])) {
             let at = self.outlet(i);
             let (low, high) = self.band(i, q[i], began[i]);
+            let low = low.max(self.band(i, flows[i], began[i]).0);
             let (low, high) = (low.sqrt() * (1.0 + PAST), high.sqrt() * (1.0 - PAST));
             if p[at] < low && new[at] > low {
                 reach[at].1 = reach[at].1.min(low);
@@ -972,10 +980,12 @@ impl Net {
                 reach[at].0 = reach[at].0.max(high);
             }
         }
+        let beyond = if late { BEYOND } else { 0.0 };
         for (i, (least, most)) in reach.into_iter().enumerate() {
             let (low, high) = self.ramp(i);
             let (rises, sinks) = (p[i] < low && new[i] > high, p[i] > high && new[i] < low);
             let half = 0.5 * (low + high);
+            let (least, most) = (least * (1.0 - beyond), most * (1.0 + beyond));
             let most = if self.put[i] != 0.0 && rises { most.min(half) } else { most };
             let least = if self.put[i] != 0.0 && sinks { least.max(half) } else { least };
             new[i] = new[i].max(least).min(most);
@@ -1163,7 +1173,7 @@ impl Net {
             for ((new, p), went) in new.iter_mut().zip(&p).zip(&went) {
                 *new = p + goes(*went, *new - p);
             }
-            self.land(&p, &mut new, &q, &began);
+            self.land(&p, &mut new, (&q, &flows), &began, asks <= LATE);
             for ((went, new), p) in went.iter_mut().zip(&new).zip(&p) {
                 *went = new - p;
             }
