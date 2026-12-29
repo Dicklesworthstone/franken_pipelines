@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { calendar, columns, drawn, full, rock } from "./calendar";
-import { abroad, type Canada, type Facts, filingAt, flowFile, type Layer, LAYERS, lines, mostOver, roomAt, unpack } from "./data";
+import { abroad, type Canada, type Facts, filingAt, flowFile, type Layer, LAYERS, lines, mostOver, pipesOf, roomAt, unpack } from "./data";
 import { downstream, painted } from "./flow";
 import { clear, crowns, flat, laid, mercator, surface, unmercator } from "./ground";
-import { albers, drag, flowShare, gasFlow, lonlat, MMCFD, nearestOn, onList, pace, past, RAMP, ramp, speed, stroll, style, wide, within } from "./look";
+import { albers, drag, flowShare, gasFlow, lonlat, MMCFD, nearestOn, onList, pace, past, RAMP, ramp, sized, speed, stroll, style, wide, within } from "./look";
 import { fit, index, ruler, toSegment } from "./map";
 import { average, moving, volume } from "./oil";
 import { canopy, cast, mixOf, outlook, ROOF, stand } from "./woods";
@@ -286,7 +286,27 @@ test("flows read as the industry writes them", () => {
 
 test("gas speed: 1 billion cubic feet a day at 800 psi in a 36-inch line is about 27 feet a second", () => {
   // By hand: 327.7 m³/s × 0.72 kg/m³ ÷ (5.516 MPa ÷ 121,399 J/kg) ÷ 0.624 m² = 8.32 m/s.
-  expect(speed(1000 * MMCFD, 800 * 6894.757, 36, 1, flow.gas)).toBeCloseTo(8.32, 1);
+  const alone = speed(1000 * MMCFD, 800 * 6894.757, [36], flow.gas);
+  expect(alone).toBeCloseTo(8.32, 1);
+  // Two like it share the gas. One of 24 inches beside it, 23.4 inside, adds 4/9 of its room.
+  expect(speed(1000 * MMCFD, 800 * 6894.757, [36, 36], flow.gas)).toBeCloseTo(alone / 2, 9);
+  expect(speed(1000 * MMCFD, 800 * 6894.757, [36, 24], flow.gas)).toBeCloseTo((alone * 9) / 13, 9);
+});
+
+test("pipes side by side each have their own size, and are told by it", () => {
+  expect([[42], [36, 36], [36, 30], [42, 36, 36], [24, 24, 24]].map(sized)).toEqual(["42 inches", "36 inches, 2 side by side", "36 and 30 inches, side by side", "42, 36 and 36 inches, side by side", "24 inches, 3 side by side"]);
+  expect(net.mix.length).toBe(net.gas);
+  let unlike = 0;
+  for (let i = 0; i < net.links; i++) {
+    const pipes = pipesOf(net, i);
+    if (pipes.length !== net.strands[i] || pipes[0] !== net.inches[i]) throw Error(`link ${i} has ${pipes} for ${net.strands[i]} of ${net.inches[i]}`);
+    if (new Set(pipes).size === 1) continue;
+    // The widest first, and none so thin that it would be no loop of it.
+    if (i >= net.gas || !net.mix[i] || pipes.some((d, k) => k && (d > pipes[k - 1]! || d < pipes[0]! / 2))) throw Error(`link ${i} has pipes of ${pipes} inches`);
+    unlike += net.miles[i]! / 1000;
+  }
+  // Of 227,322 miles of gas line, 34,696 have more than one pipe, and on 22,029 of those the pipes aren't alike.
+  expect(unlike).toBeGreaterThan(10_000);
 });
 
 test("oil moves as fast as the companies' own figures say it does", () => {

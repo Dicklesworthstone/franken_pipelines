@@ -560,18 +560,69 @@ class Sizes(unittest.TestCase):
         self.assertTrue((strands == 1).all())
 
 
+class Lanes(unittest.TestCase):
+    # Five lines of 100 miles, each with ends of its own, the busiest first.
+    apart = np.arange(0, 10, 2), np.arange(1, 11, 2)
+    busy, miles, who = np.array([500.0, 400, 300, 200, 100]), np.full(5, 100.0), np.array(["T"] * 5)
+
+    def test_one_pipe_lies_along_every_line_before_a_second_does(self):
+        stock = {36: 300.0, 30: 200.0, 24: 200.0}
+        sizes = model.lanes(self.busy, *self.apart, self.miles, self.who, {"T": stock})
+        self.assertEqual(sizes.tolist(), [[36, 24, 0, 0], [36, 24, 0, 0], [36, 0, 0, 0], [30, 0, 0, 0], [30, 0, 0, 0]])
+        # Every mile that the company reports is laid, at its own size.
+        self.assertEqual({d: float((self.miles[:, None] * (sizes == d)).sum()) for d in stock}, stock)
+        # Like pipes side by side would have used up the 36 inches on the busiest line and left 24 for the third.
+        inches, strands = model.diameters(self.busy, *self.apart, self.miles, self.who, {"T": stock})
+        self.assertEqual((inches.tolist(), strands.tolist()), ([36, 36, 30, 24, 24], [2, 2, 1, 1, 1]))
+
+    def test_pipe_far_too_thin_to_be_a_loop_is_left_off(self):
+        sizes = model.lanes(self.busy, *self.apart, self.miles, self.who, {"T": {36: 300.0, 30: 200.0, 4: 200.0}})
+        self.assertEqual(sizes.tolist(), [[36, 0, 0, 0]] * 3 + [[30, 0, 0, 0]] * 2)
+        # On a line that has no other pipe the same size stays.
+        self.assertEqual(model.lanes(self.busy, *self.apart, self.miles, self.who, {"T": {4: 500.0}})[:, 0].tolist(), [4] * 5)
+
+    def test_the_first_pipe_is_the_widest_and_a_company_with_one_pipe_a_line_keeps_its_sizes(self):
+        r = np.random.default_rng(1)
+        for _ in range(100):
+            n = int(r.integers(2, 40))
+            a, miles, busy = r.integers(0, n, n), r.uniform(0.1, 60, n), np.round(r.uniform(0, 900, n), -2)
+            ends, who = (a, (a + r.integers(1, n, n)) % n), np.array(["T"] * n)
+            stock = {int(d): float(v) for d, v in zip(r.choice([6, 8, 12, 16, 20, 24, 30, 36, 42], 4, replace=False), r.uniform(5, 900, 4))}
+            sizes = model.lanes(busy, *ends, miles, who, {"T": stock})
+            self.assertTrue((np.diff(sizes, axis=1) <= 0).all() and (sizes[:, 0] > 0).all())
+            few = {d: v * miles.sum() / sum(stock.values()) for d, v in stock.items()}
+            inches, strands = model.diameters(busy, *ends, miles, who, {"T": few})
+            self.assertEqual((strands.max(), model.lanes(busy, *ends, miles, who, {"T": few}).tolist()), (1, [[d, 0, 0, 0] for d in inches]))
+
+    def test_pipes_that_are_not_alike_carry_what_each_of_them_does(self):
+        sizes = np.array([[36.0, 24, 0, 0], [30, 30, 0, 0], [42, 0, 0, 0]])
+        each = model.capacity(np.array([36.0, 24.0]), np.ones(2))
+        np.testing.assert_allclose(model.together(sizes, sizes[:, 0]), [each.sum() / (2 * each[0]), 1, 1])
+        self.assertEqual(model.thinnest(sizes).tolist(), [24, 30, 42])
+        # The same pipes, told by the thinnest of them.
+        carries = [model.capacity(d, (sizes > 0).sum(1)) * model.together(sizes, d) for d in (sizes[:, 0], model.thinnest(sizes))]
+        np.testing.assert_allclose(*carries)
+
+
 class Reducing(unittest.TestCase):
     @staticmethod
-    def cut(ends, put, miles=None, months=()):
+    def cut(ends, put, miles=None, months=(), mix=None):
         a, b = np.array(ends).T
         size = len(ends)
-        n = types.SimpleNamespace(links=ends, a=a, b=b, put=np.array(put, float), months=[np.array(m, float) for m in months], k=np.full(size, 2.0), q=np.zeros(size), inches=np.full(size, 24), strands=np.ones(size, int), miles=np.array(miles or [1.0] * size), limit=np.full(size, 1000))
+        n = types.SimpleNamespace(links=ends, a=a, b=b, put=np.array(put, float), months=[np.array(m, float) for m in months], k=np.full(size, 2.0), q=np.zeros(size), inches=np.full(size, 24), strands=np.ones(size, int), mix=np.zeros((size, 4)) if mix is None else np.array(mix, float), miles=np.array(miles or [1.0] * size), limit=np.full(size, 1000))
         return build.reduced(n, {})
 
     def test_a_plain_line_becomes_one_run_with_all_its_resistance(self):
         places, runs, run, sign, before = self.cut([(0, 1), (2, 1), (2, 3)], [5, 0, 0, -5])
         self.assertEqual((places, len(runs), runs[0][:3]), ([0, 3], 1, (0, 1, 6.0)))
         self.assertEqual((list(run), list(sign), list(before)), ([0, 0, 0], [1, -1, 1], [0, 2, 4]))
+
+    def test_a_run_holds_what_each_of_its_pipes_does(self):
+        # Two miles, the second of a 24-inch pipe with a 16-inch one beside it. The stand-in for the pair has nothing to say here.
+        plain, pair = (self.cut([(0, 1), (1, 2)], [5, 0, -5], mix=mix)[1][0][3] for mix in (None, [[0] * 4, [24, 16, 0, 0]]))
+        mile = np.pi / 4 * 1609.344
+        self.assertAlmostEqual(plain, 2 * mile * model.bore(24) ** 2, 3)
+        self.assertAlmostEqual(pair - plain, mile * model.bore(16) ** 2, 3)
 
     def test_a_place_that_only_some_months_use_keeps_its_place(self):
         # A store at 1 that gives back in a year just what it took in.

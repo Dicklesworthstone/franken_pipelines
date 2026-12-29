@@ -1655,15 +1655,16 @@ impl Net {
                 (ran[i], q[i]) = (next - q[i], next);
             }
             p = new;
-            let mut off: f64 = 0.0; // how far any station is from what these pressures and flows call for
+            // Each station adds what these pressures and flows call for, and `off` is how far the round's straight line was from that.
+            let mut off: f64 = 0.0;
             for i in 0..q.len() {
                 let down = p[self.outlet(i)].powi(2);
-                let now = self.kept(i, adds[i] + self.fit[i].part * down);
-                off = off.max((self.work(i, down, q[i], began[i]).0 - now).abs());
-                self.fit[i].now = self.fit[i].way * now;
+                let calls = self.work(i, down, q[i], began[i]).0;
+                off = off.max((calls - self.kept(i, adds[i] + self.fit[i].part * down)).abs());
+                self.fit[i].now = self.fit[i].way * calls;
             }
             // What is asked for, and not what was done of it: a run held at a corner may stand still with far to go.
-            if asks > LATE || off >= NEAR * TOP * TOP || moves > PLACED {
+            if asks > LATE {
                 continue;
             }
             let served: Vec<f64> = (0..n).map(|i| self.share(i, p[i]).0).collect();
@@ -1672,7 +1673,9 @@ impl Net {
             let stored: Vec<f64> = gas.iter().zip(&held).map(|(now, was)| (now - was) / dt).collect();
             let short = self.short(&q, &put, Some(&stored));
             let imbalance = worst(&short) / scale;
-            if (asks < SETTLED && imbalance < MISLAID) || (imbalance < SURE && self.astray(&p, &q, &began, &short, &grows, dt) < SURE) {
+            // Either nothing moves any more, or every equation holds, those of the stations and of the borders with the rest.
+            let rests = asks < SETTLED && off < NEAR * TOP * TOP && moves <= PLACED;
+            if (rests && imbalance < MISLAID) || (imbalance < SURE && self.astray(&p, &q, &began, &short, &grows, dt) < SURE) {
                 (self.pressure, self.flow, self.served) = (p, q, served);
                 return Ok(Some(Report { rounds: round, imbalance }));
             }
@@ -1853,6 +1856,34 @@ mod tests {
         }
         // All the kinds came up: borders that are full, borders that the gas had to go over all the same, and rounds that went in circles.
         assert!(full > 200 && past > 80 && slow > 5, "{full} full, {past} past, {slow} slow");
+    }
+
+    #[test]
+    fn a_step_leaves_every_station_with_what_its_law_gives_at_the_answer() {
+        // Eight lengths of 80 km with a station after each second one, of which the third lists too little power. Then the sixth is shut.
+        let gas = Gas { zrt: 121_398.0, rho: 0.72, mu: 1.1e-5, rough: 1.8e-5 };
+        let runs: Vec<Run> = (0..8).map(|i| Run::pipe(&gas, i, i + 1, 8e4, 0.9, 1.0)).collect();
+        let mut put = vec![0.0; 9];
+        (put[0], put[3], put[8]) = (380.0, -80.0, -300.0);
+        let mut net = Net::new(gas, runs, vec![0.0; 9], put, (0..9).map(|i| [2, 4, 6].contains(&i)).collect()).unwrap();
+        net.listed[6] = 2e6;
+        net.balance().unwrap();
+        net.pressurise().unwrap();
+        let (mut worst, mut busy) = (0.0_f64, 0);
+        for shut in [false, true] {
+            net.shut(5, shut);
+            for _ in 0..12 {
+                let began: Vec<f64> = net.fit.iter().map(|f| if f.shut { (f.way * f.now).min(0.0) } else { f.way * f.now }).collect();
+                net.step(1_800.0).unwrap();
+                for i in 0..8 {
+                    let calls = net.work(i, net.pressure[net.outlet(i)].powi(2), net.flow[i], began[i]).0;
+                    worst = worst.max((net.fit[i].way * net.fit[i].now - calls).abs() / (TOP * TOP));
+                    busy += usize::from(calls > 0.01 * TOP * TOP);
+                }
+            }
+        }
+        assert!(busy > 40, "{busy}");
+        assert!(worst < 1e-14, "{worst:e}");
     }
 
     #[test]

@@ -248,9 +248,23 @@ class Shipped(unittest.TestCase):
         self.assertTrue((l["known"][on][wide[net.run[on]]] < facts.TEXAS).all())
         # Each run holds what the sizes on the map do.
         inches, strands, miles = (l[name][on].astype(float) for name in ("inches", "strands", "miles"))
-        holds = model.bore(inches) ** 2 * np.pi / 4 * np.maximum(miles / 1000, model.SHORTEST) * MILE * strands
+        mix = fit.unlike(net.lines_head, l, on)
+        across = np.where(mix.any(1), (model.bore(mix) ** 2 * (mix > 0)).sum(1), model.bore(inches) ** 2 * strands)
+        holds = across * np.pi / 4 * np.maximum(miles / 1000, model.SHORTEST) * MILE
         drawn = np.bincount(net.run[on], np.ones(len(on)), len(f["k"])) > 0
         np.testing.assert_allclose(np.bincount(net.run[on], holds, len(f["k"]))[drawn], f["volume"][drawn], rtol=0.01, atol=30)
+
+    def test_a_line_whose_pipes_are_not_alike_carries_no_more_than_they_do(self):
+        net = fit.Shipped(DATA)
+        f, l, on = net.arrays, net.lines, net.moving
+        mix, lone = fit.unlike(net.lines_head, l, on), np.bincount(net.run[on], minlength=len(net.arrays["k"]))[net.run[on]] == 1
+        pick = mix.any(1) & lone
+        self.assertGreater(pick.sum(), 200)
+        inches, strands, miles = (l[name][on][pick].astype(float) for name in ("inches", "strands", "miles"))
+        self.assertTrue(((mix[pick, 0] == inches) & ((mix[pick] > 0).sum(1) == strands)).all())
+        # At the least, it resists as they do side by side.
+        least = model.resistance(miles / 1000, inches, strands) / model.together(mix[pick], inches) ** 2
+        self.assertGreater((f["k"][net.run[on][pick]] / least).min(), 0.99)
 
     def test_no_company_carries_more_over_a_border_than_eia_lists_it_for(self):
         net = fit.Shipped(DATA)

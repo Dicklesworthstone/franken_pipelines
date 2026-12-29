@@ -100,9 +100,9 @@ export interface Heap {
   /** Metres of soil over the ground: nothing or less where there is none. */
   over(x: number, z: number): number;
 }
-/** What came out of the pit, less what the pipes take up, lying on the far side at its slope of rest. */
-export function heap({ half, deep }: Pick<Pit, "half" | "deep">, pipes: number, od: number): Heap {
-  const across = deep * (2 * (half[1] - INSET) - LEAN * deep), area = Math.max(0.4, across - (pipes * Math.PI * od * od) / 4) * SWELL;
+/** What came out of the pit, less what the pipes take up, each so many metres across, lying on the far side at its slope of rest. */
+export function heap({ half, deep }: Pick<Pit, "half" | "deep">, pipes: readonly number[]): Heap {
+  const across = deep * (2 * (half[1] - INSET) - LEAN * deep), area = Math.max(0.4, across - pipes.reduce((sum, od) => sum + (Math.PI * od * od) / 4, 0)) * SWELL;
   // A heap higher than a man would hide the country, and a crew would lay the rest further along.
   const high = Math.min(1.7, Math.sqrt(area * REST)), foot = high / REST, long = half[0] - 1.2 - foot * 0.5, z = -(half[1] + 2.3 + foot);
   return {

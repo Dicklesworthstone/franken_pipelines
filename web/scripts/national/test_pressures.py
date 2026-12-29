@@ -216,7 +216,7 @@ class Levels(unittest.TestCase):
 
     def test_a_place_between_two_limits_is_kept_when_plain_joints_go(self):
         def places(limits):
-            n = SimpleNamespace(links=[0] * 3, a=np.array([0, 1, 2]), b=np.array([1, 2, 3]), put=np.array([5.0, 0, 0, -5]), months=[], k=np.ones(3), q=np.zeros(3), inches=np.full(3, 24), strands=np.ones(3, int), miles=np.ones(3), limit=np.array(limits))
+            n = SimpleNamespace(links=[0] * 3, a=np.array([0, 1, 2]), b=np.array([1, 2, 3]), put=np.array([5.0, 0, 0, -5]), months=[], k=np.ones(3), q=np.zeros(3), inches=np.full(3, 24), strands=np.ones(3, int), mix=np.zeros((3, 4)), miles=np.ones(3), limit=np.array(limits))
             return build.reduced(n, {})[0]
 
         self.assertEqual(places([1000, 1000, 1000]), [0, 3])

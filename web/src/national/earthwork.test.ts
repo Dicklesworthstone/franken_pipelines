@@ -5,16 +5,28 @@ import { beyond, dug, earthworks, edge, heap, inside, OUT, type Pit, type Point,
 import { dig, lie, outside, soilOf } from "./stand";
 
 /** Sloping, uneven ground, with the floor and the pipe where the view lays them. */
-function pit(inches: number, strands: number): { pit: Pit; at: ReturnType<typeof dig>; laid: ReturnType<typeof lie> } {
-  const at = dig(inches, strands), top = (x: number, z: number) => 0.06 * x - 0.09 * z + 0.04 * Math.sin(x) * Math.cos(z * 1.3), laid = lie(at, top);
+function pit(pipes: readonly number[]): { pit: Pit; at: ReturnType<typeof dig>; laid: ReturnType<typeof lie> } {
+  const at = dig(pipes), top = (x: number, z: number) => 0.06 * x - 0.09 * z + 0.04 * Math.sin(x) * Math.cos(z * 1.3), laid = lie(at, top);
   return { pit: { half: at.half, round: rounded(at.deep), deep: at.deep, top, bottom: laid.floor }, at, laid };
 }
-const SIZES = [[2, 1], [8, 2], [24, 1], [42, 1], [48, 4]] as const;
+const SIZES = [[2], [8, 8], [24], [42], [48, 48, 48, 48], [30, 16], [42, 36, 24]];
 const rows = (p: Pit) => edge(p, 700).map((at) => Array.from({ length: OUT }, (_, k) => dug(p, at, k)));
 
+test("each pipe lies at its own width, three feet apart, the widest nearest to the visitor", () => {
+  for (const sizes of SIZES) {
+    const { lies, half, od } = dig(sizes);
+    expect(lies.map((l) => l.od)).toEqual(sizes.map(outside).reverse());
+    expect(lies.at(-1)!.od).toBe(od);
+    lies.slice(1).forEach((l, i) => expect(l.z - l.od / 2 - (lies[i]!.z + lies[i]!.od / 2)).toBeCloseTo(0.9, 9));
+    // As much room to work on either side.
+    expect(half[1] - (lies.at(-1)!.z + od / 2)).toBeCloseTo(half[1] + (lies[0]!.z - lies[0]!.od / 2), 9);
+  }
+  expect(dig([48, 48, 48, 48, 48]).lies.length).toBe(4);
+});
+
 test("the edge goes once round the hole, on it all the way", () => {
-  for (const [inches, strands] of SIZES) {
-    const { pit: p } = pit(inches, strands), round = edge(p, 900);
+  for (const sizes of SIZES) {
+    const { pit: p } = pit(sizes), round = edge(p, 900);
     let long = 0, off = 0;
     round.forEach((at, i) => {
       // A step out along its own way is a step away from the hole.
@@ -29,8 +41,8 @@ test("the edge goes once round the hole, on it all the way", () => {
 });
 
 test("no daylight shows where the dig meets the ground", () => {
-  for (const [inches, strands] of SIZES) {
-    const { pit: p } = pit(inches, strands), over = (q: Point) => q.y - p.top(q.x, q.z);
+  for (const sizes of SIZES) {
+    const { pit: p } = pit(sizes), over = (q: Point) => q.y - p.top(q.x, q.z);
     let least = Infinity, last = -Infinity, back = 0;
     for (const row of rows(p)) {
       // The ground is taken away inside the hole. Where its edge is crossed the soil lies on top, and then it goes under.
@@ -47,8 +59,8 @@ test("no daylight shows where the dig meets the ground", () => {
 });
 
 test("the floor faces up everywhere, its middle too", () => {
-  for (const [inches, strands] of SIZES) {
-    const { pit: p, at } = pit(inches, strands), hole = earthworks(p, heap(p, at.pipes, at.od)).children[0] as Mesh, way = hole.geometry.getAttribute("normal");
+  for (const sizes of SIZES) {
+    const { pit: p, at } = pit(sizes), hole = earthworks(p, heap(p, at.lies.map((l) => l.od))).children[0] as Mesh, way = hole.geometry.getAttribute("normal");
     let least = Infinity, off = 0;
     for (let i = 0; i < way.count; i++) {
       off = Math.max(off, Math.abs(Math.hypot(way.getX(i), way.getY(i), way.getZ(i)) - 1));
@@ -61,15 +73,14 @@ test("the floor faces up everywhere, its middle too", () => {
 });
 
 test("the walls and the floor leave every pipe clear, and the pipe's ends are in the earth", () => {
-  for (const [inches, strands] of SIZES) {
-    const { pit: p, at, laid } = pit(inches, strands), od = outside(inches);
-    const pipes = Array.from({ length: at.pipes }, (_, i) => (i - (at.pipes - 1) / 2) * at.pitch);
+  for (const sizes of SIZES) {
+    const { pit: p, at, laid } = pit(sizes), od = at.od;
     const all = rows(p);
     let nearest = Infinity;
     for (const row of all)
       for (const q of row)
-        for (const z of pipes) {
-          if (Math.abs(q.x) < p.half[0] - inside(at.deep) - 0.3) nearest = Math.min(nearest, Math.hypot(q.y - laid.axis(q.x), q.z - z) - od / 2);
+        for (const pipe of at.lies) {
+          if (Math.abs(q.x) < p.half[0] - inside(at.deep) - 0.3) nearest = Math.min(nearest, Math.hypot(q.y - laid.axis(q.x) - (pipe.od - od) / 2, q.z - pipe.z) - pipe.od / 2);
         }
     // Earth touches no pipe, not even with the crumbs at the foot of the wall.
     expect(nearest).toBeGreaterThan(0);
@@ -100,8 +111,8 @@ test("the earth takes the colour of bare ground in the photograph, and nothing f
 });
 
 test("the heap is what came out, as far as it isn't held down, and stands clear of the lip", () => {
-  for (const [inches, strands] of SIZES) {
-    const { pit: p, at } = pit(inches, strands), spoil = heap(p, at.pipes, outside(inches));
+  for (const sizes of SIZES) {
+    const { pit: p, at } = pit(sizes), spoil = heap(p, at.lies.map((l) => l.od));
     const step = 0.1;
     let soil = 0, near = -Infinity, astray = 0;
     const [wide, back] = [spoil.half[0] + 1, spoil.half[1] + 1];
@@ -116,7 +127,7 @@ test("the heap is what came out, as far as it isn't held down, and stands clear 
     expect(astray).toBe(0);
     // Loose soil must be kept two feet back from the edge: 29 CFR 1926.651(j)(2).
     expect(-near - p.half[1]).toBeGreaterThan(0.61);
-    const out = (at.deep * (2 * p.half[1] - 0.6 - 0.3 * at.deep) - (at.pipes * Math.PI * outside(inches) ** 2) / 4) * 1.25 * 2 * p.half[0];
+    const out = (at.deep * (2 * p.half[1] - 0.6 - 0.3 * at.deep) - at.lies.reduce((sum, l) => sum + (Math.PI * l.od ** 2) / 4, 0)) * 1.25 * 2 * p.half[0];
     expect(soil).toBeLessThan(out);
     if (spoil.high < 1.7) expect(soil).toBeGreaterThan(0.5 * out);
   }

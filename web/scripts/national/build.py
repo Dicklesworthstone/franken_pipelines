@@ -295,7 +295,7 @@ def stood(n, standing):
     n.count += made
     n.put, n.months = np.concatenate([n.put, np.zeros(made)]), [np.concatenate([m, np.zeros(made)]) for m in n.months]
     whole = n.miles
-    for name in ("miles", "inches", "strands", "known", "operator", "k", "q"):
+    for name in ("miles", "inches", "strands", "mix", "known", "operator", "k", "q"):
         v = getattr(n, name)
         setattr(n, name, np.concatenate([v, v[parent]]) if parent else v)
     long = np.array([network.length(points) for *_, points in n.links])
@@ -451,7 +451,8 @@ def walked(n, moving, beside, fixed):
             s = 1 if n.a[i] == at else -1
             run[i], sign[i], before[i] = len(runs), s, total
             total += n.k[i]
-            volume += model.bore(n.inches[i]) ** 2 * math.pi / 4 * max(n.miles[i], model.SHORTEST) * MILE * n.strands[i]
+            pipe = n.mix[i][n.mix[i] > 0] if n.mix[i].any() else np.full(n.strands[i], n.inches[i])
+            volume += (model.bore(pipe) ** 2).sum() * math.pi / 4 * max(n.miles[i], model.SHORTEST) * MILE
             bore += n.k[i] * model.bore(n.inches[i])
             pipes += n.k[i] * n.strands[i]
             mine.append(i)
@@ -540,6 +541,9 @@ def main(twin, sources, out):
                 columns[name].append(v)
 
     lay("gas", n.lines, n.nodes, n.links, n.miles, n.inches, n.strands, n.known, [n.state[a] or n.state[b] for _, a, b, _ in n.links])
+    # Every set of pipes side by side that aren't alike, the widest first. A link has the number of its own, counted from 1, or 0.
+    laid = [tuple(int(d) for d in sizes if d) for sizes in n.mix]
+    unlike = sorted(set(laid) - {()}, reverse=True)
     gas_links = len(n.links)
     totals["gas"] = {"features": len({n.lines[l[0]].feature for l in n.links if not n.lines[l[0]].system}), "miles": float(n.miles.sum()), "sized": float(n.miles[n.known > 0].sum()), "listed": float(n.miles[facts.on_list(n.known)].sum()), "limited": float(n.miles[limit > 0].sum())}
     for layer in LAYERS[1:]:
@@ -625,6 +629,8 @@ def main(twin, sources, out):
         p.add(name, "I", columns[name], 1)
     for name, fmt, delta in (("company", "H", 0), ("layer", "B", 0), ("kind", "B", 0), ("state", "B", 0), ("miles", "I", 0), ("inches", "B", 0), ("strands", "B", 0), ("known", "B", 0), ("feature", "I", 1)):
         p.add(name, fmt, columns[name], delta)
+    number = {sizes: i for i, sizes in enumerate(unlike, 1)}
+    p.add("mix", "H", [number.get(sizes, 0) for sizes in laid])
     # Which of `limits` in facts.json says how high the pressure in each gas line may go, counted from 1. 0 is none of them.
     p.add("limit", "H", document + 1)
     p.add("istart", "I", starts, 1)
@@ -635,7 +641,7 @@ def main(twin, sources, out):
     origin = [[int(i), int(n.origin[i])] for i in ahead]
     # The box of the lower 48: everything but Alaska's lines.
     xy = np.array(nodes)[[a for a, s in zip(columns["a"], columns["state"]) if codes[s] != "AK"]] * UNIT
-    line_bytes = p.write(f"{out}/lines.bin.gz", {"links": len(columns["a"]), "nodes": len(nodes), "gas": gas_links, "drawn": origin, "cut": parent, "unit": UNIT, "layers": LAYERS, "states": codes, "lower48": [int(v) for v in (*xy.min(0), *xy.max(0))]})
+    line_bytes = p.write(f"{out}/lines.bin.gz", {"links": len(columns["a"]), "nodes": len(nodes), "gas": gas_links, "drawn": origin, "cut": parent, "mixes": unlike, "unit": UNIT, "layers": LAYERS, "states": codes, "lower48": [int(v) for v in (*xy.min(0), *xy.max(0))]})
 
     got = check.between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.group_state)
     truth, room, lost = check.reported(twin, n.states.names, n.account)

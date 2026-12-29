@@ -88,8 +88,11 @@ export const onList = (known: number) => known === 2 || known === 3 || known ===
 /** What a panel calls the most pressure that a line may hold. */
 export const MOST = "The most it may hold";
 export const sizeTag = (known: number): [kind: string, name: string] => (onList(known) ? ["reported", "Listed"] : ["assumed", "Estimated"]);
-/** Gas speed in m/s from flow, pressure, size and the number of pipes side by side. */
-export const speed = (q: number, p: number, inches: number, strands: number, gas: { rho: number; zrt: number }) => (Math.abs(q) * gas.rho * gas.zrt) / (p * (Math.PI / 4) * bore(inches) ** 2 * strands);
+/** Gas speed in m/s from flow, pressure and the size of each of the pipes side by side. */
+export const speed = (q: number, p: number, pipes: readonly number[], gas: { rho: number; zrt: number }) => (Math.abs(q) * gas.rho * gas.zrt) / (p * (Math.PI / 4) * pipes.reduce((sum, inches) => sum + bore(inches) ** 2, 0));
+/** The sizes of a line's pipes in words, the widest first. */
+export const sized = (pipes: readonly number[]) =>
+  pipes.every((d) => d === pipes[0]) ? `${pipes[0]} inches${pipes.length > 1 ? `, ${pipes.length} side by side` : ""}` : `${pipes.slice(0, -1).join(", ")} and ${pipes.at(-1)} inches, side by side`;
 
 /** A speed, m/s, as miles an hour and the time a hundred miles takes. */
 export function stroll(v: number) {

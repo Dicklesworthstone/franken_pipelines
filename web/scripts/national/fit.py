@@ -308,14 +308,24 @@ def alike(net, q, drive, wide):
     return drive - net.k * (1 / wide**2 - 1 / wider**2) * q * np.abs(q), wider
 
 
+def unlike(head, lines, links):
+    """The size of each pipe side by side on these links, the widest first, where they aren't alike. Zeros where they are."""
+    return np.array([[0] * 4] + [sizes + [0] * (4 - len(sizes)) for sizes in head["mixes"]], float)[lines["mix"][links]]
+
+
 def widened(net, wide):
     """Puts in the pipe that carries `wide` times what each run did: its sizes, from those its company has elsewhere, and what they hold."""
     f, l = net.arrays, {name: v.copy() for name, v in net.lines.items()}
     links = net.moving[wide[net.run[net.moving]] > 1]
     company, inches, strands, miles = l["company"][: net.lines_head["gas"]], l["inches"], l["strands"], l["miles"][links] / 1000
     has = {c: {float(d): np.inf for d in np.unique(inches[: len(company)][company == c])} for c in np.unique(company[links])}
-    new, many, _ = model.fitted(np.zeros(len(links)), inches[links].astype(float), strands[links].astype(int), wide[net.run[links]], miles, company[links], has)
-    inches[links], strands[links] = new, many
+    # Pipes that aren't alike make way for as many like the thinnest of them, which then grow until they carry `wide` times as much.
+    mix, start, need = unlike(net.lines_head, l, links), inches[links].astype(float), wide[net.run[links]].copy()
+    own = mix.any(1)
+    start[own] = model.thinnest(mix[own])
+    need[own] *= model.together(mix[own], start[own])
+    new, many, _ = model.fitted(np.zeros(len(links)), start, strands[links].astype(int), need, miles, company[links], has)
+    inches[links], strands[links], l["mix"][links] = new, many, 0
     k, on = model.resistance(miles, new, many), net.run[links]
     share = lambda v: np.bincount(on, k * v, len(wide)) / np.maximum(np.bincount(on, k, len(wide)), 1e-300)
     hold = np.bincount(on, model.bore(new) ** 2 * np.pi / 4 * np.maximum(miles, model.SHORTEST) * MILE * many, len(wide))

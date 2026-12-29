@@ -109,7 +109,7 @@ class Standing(unittest.TestCase):
         miles = np.array([network.length(p) for p in lines])
         return SimpleNamespace(
             nodes=nodes, links=links, state=np.array(["KS"] * 4), states=SimpleNamespace(of=lambda at: np.array(["NE"] * len(at))), group=np.arange(4), count=4, group_state=np.array(["KS"] * 4), put=np.array([5.0, -5.0, 1.0, -1.0]),
-            months=[np.array([5.0, -5.0, 1.0, -1.0])] * 12, miles=miles, inches=np.array([42, 12]), strands=np.array([1, 2]), known=np.array([2, 0]), operator=np.array(["A", "B"]), k=miles * 3, q=np.array([5.0, 1.0]),
+            months=[np.array([5.0, -5.0, 1.0, -1.0])] * 12, miles=miles, inches=np.array([42, 12]), strands=np.array([1, 2]), mix=np.array([[0, 0, 0, 0], [12, 8, 0, 0]]), known=np.array([2, 0]), operator=np.array(["A", "B"]), k=miles * 3, q=np.array([5.0, 1.0]),
             a=np.array([0, 2]), b=np.array([1, 3]), a_state=np.array(["KS"] * 2), b_state=np.array(["KS"] * 2))
 
     def station(self, share, line="A", off=0.0, reach=stations.ON_LINE, **more):
@@ -163,7 +163,7 @@ class Standing(unittest.TestCase):
             miles = np.array([network.length(l[3]) for l in links])
             return SimpleNamespace(
                 nodes=nodes, links=links, state=np.array(["KS"] * places), states=SimpleNamespace(of=lambda at: np.array(["KS"] * len(at))), group=np.arange(places), count=places, group_state=np.array(["KS"] * places),
-                put=np.zeros(places), months=[], miles=miles, inches=np.full(many, 30), strands=np.ones(many, int), known=np.ones(many, int), operator=np.array(["A"] * many), k=miles * 3, q=np.ones(many),
+                put=np.zeros(places), months=[], miles=miles, inches=np.full(many, 30), strands=np.ones(many, int), mix=np.zeros((many, 4)), known=np.ones(many, int), operator=np.array(["A"] * many), k=miles * 3, q=np.ones(many),
                 a=np.zeros(many, int), b=np.arange(1, places), a_state=np.array(["KS"] * many), b_state=np.array(["KS"] * many))
 
         near, further = 0.03, 0.05  # degrees along the first line, 1.6 and 2.7 miles

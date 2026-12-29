@@ -53,9 +53,12 @@ export interface Lines {
   state: Uint8Array;
   /** Thousandths of a mile. */
   miles: Uint32Array;
-  /** Nominal size, and pipes side by side. Both estimated. */
+  /** Nominal size, that of the widest where a line's pipes aren't alike, and pipes side by side. Both estimated. */
   inches: Uint8Array;
   strands: Uint8Array;
+  /** Which of `mixes` has the sizes of a gas line's pipes, the widest first, where they aren't alike, counted from 1. 0 where they are. */
+  mix: Uint16Array;
+  mixes: number[][];
   /** 1 when the size comes from the company's own report of its miles by size. */
   known: Uint8Array;
   /** Which of `Facts.limits` says the most pressure a gas line may hold, counted from 1. 0 where nothing published does. */
@@ -82,9 +85,12 @@ export function lines({ head, arrays }: Packed): Lines {
     for (let j = istart[i]!; j < istart[i + 1]!; j++) put(inner, j);
     put(nodes, b[i]!);
   }
-  const { company, layer, kind, state, miles, inches, strands, known, limit } = arrays;
-  return { links, gas: head.gas, unit, states: head.states, lower48: head.lower48, a, b, company, layer, kind, state, miles, inches, strands, known, limit, starts, points } as Lines;
+  const { company, layer, kind, state, miles, inches, strands, mix, known, limit } = arrays;
+  return { links, gas: head.gas, unit, states: head.states, lower48: head.lower48, a, b, company, layer, kind, state, miles, inches, strands, mix, mixes: head.mixes, known, limit, starts, points } as Lines;
 }
+
+/** The size in inches of each of a line's pipes side by side, the widest first. */
+export const pipesOf = (net: Lines, link: number): number[] => net.mixes[(net.mix[link] ?? 0) - 1] ?? Array<number>(net.strands[link]!).fill(net.inches[link]!);
 
 /** The most pressure a gas line may hold, lb/in², and how that is known: a kind of tag and its words. */
 export function ceiling(net: Lines, facts: Facts, link: number): { psi: number; kind: string; says: string } {

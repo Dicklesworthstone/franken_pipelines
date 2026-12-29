@@ -21,7 +21,7 @@ import { earthworks, type Heap, heap, rounded } from "./earthwork";
 import { CLEAR, farm, foot, footprints, settle } from "./farm";
 import { grass } from "./grass";
 import { type Cut, flat, type Ground, ground, laid, shores } from "./ground";
-import { albers, basis, drag, gasFlow, lonlat, MOST, PRODUCT, PSI, sizeTag, speed, stroll } from "./look";
+import { albers, basis, drag, gasFlow, lonlat, MOST, PRODUCT, PSI, sized, sizeTag, speed, stroll } from "./look";
 import type { Moving } from "./oil";
 import type { Tank } from "./tanks";
 import { ashore } from "./water";
@@ -35,11 +35,11 @@ export interface Spot {
   link: number;
   layer: Layer;
   owner: string;
-  inches: number;
+  /** The size in inches of each of the pipes side by side, the widest first. */
+  pipes: readonly number[];
   /** Whether the size is from pipe the company itself reports, 1 or 0. */
   known: number;
-  strands: number;
-  /** Inside diameter, m. */
+  /** Inside diameter of the widest, m. */
   bore: number;
   /** Gas flow along the way the line is drawn, standard m³/s, and pressure, Pa. */
   flow: number;
@@ -76,10 +76,19 @@ const LENGTH = 13;
 /** Room to work beside the pipe, each side. */
 const ROOM = 1.35;
 
-/** Half the length and half the width of the cut and its corners' radius, how deep it is, and the pitch between pipes side by side. */
-export function dig(inches: number, strands: number) {
-  const od = outside(inches), pitch = od + 0.9, pipes = Math.min(4, strands), deep = COVER + od + BED;
-  return { od, pitch, pipes, deep, long: LENGTH, round: rounded(deep), half: [LENGTH / 2, (pitch * (pipes - 1) + od) / 2 + ROOM] as [number, number] };
+/** Between the sides of two pipes, m. */
+const APART = 0.9;
+
+/** Half the length and half the width of the cut and its corners' radius, how deep it is, and how far across it and how wide each of up to
+ *  four pipes lies, the widest of them nearest to the visitor. */
+export function dig(pipes: readonly number[]) {
+  const ods = pipes.slice(0, 4).map(outside).reverse(), od = ods.at(-1)!, deep = COVER + od + BED, wide = ods.reduce((sum, d) => sum + d, 0) + APART * (ods.length - 1);
+  let z = -wide / 2;
+  const lies = ods.map((d) => {
+    z += d + APART;
+    return { od: d, z: z - APART - d / 2 };
+  });
+  return { od, lies, deep, long: LENGTH, round: rounded(deep), half: [LENGTH / 2, wide / 2 + ROOM] as [number, number] };
 }
 
 /** Outside diameter in metres of a nominal size: pipe of 14 inches and more is as wide as its name, smaller is wider. */
@@ -93,7 +102,7 @@ function frame(spot: Spot) {
   return { lon, lat, plane, local, turn: Math.atan2(dz, dx) };
 }
 
-/** The floor of the cut and the middle of the pipe above it, along the line. Both keep the slope of the ground there. */
+/** The floor of the cut and the middle of its widest pipe above it, along the line. Both keep the slope of the ground there. */
 export function lie({ od, deep, half }: Pick<ReturnType<typeof dig>, "od" | "deep" | "half">, top: (x: number, z: number) => number) {
   const [a, b] = [top(-half[0], 0), top(half[0], 0)], grade = (b - a) / (2 * half[0]);
   const floor = (x: number) => (a + b) / 2 - deep + grade * x;
@@ -101,7 +110,7 @@ export function lie({ od, deep, half }: Pick<ReturnType<typeof dig>, "od" | "dee
 }
 /** The open cut with the pipe lying in it. */
 function trench(spot: Spot, land: Ground, turn: number, spoil: Heap) {
-  const hole = dig(spot.inches, spot.strands), { od, pitch, pipes, deep, long, round, half } = hole;
+  const hole = dig(spot.pipes), { od, lies, deep, long, round, half } = hole;
   const group = new THREE.Group();
   group.rotation.y = -turn;
   const top = (x: number, z: number) => land.height(x * Math.cos(turn) - z * Math.sin(turn), x * Math.sin(turn) + z * Math.cos(turn));
@@ -112,14 +121,15 @@ function trench(spot: Spot, land: Ground, turn: number, spoil: Heap) {
   const pipe = new THREE.Group(), y = axis(0), window_ = 5.5, end = (long - window_) / 2;
   const earth = new THREE.Color(0.243, 0.149, 0.088).multiply(soilTint.value);
   const seen = clear(spot.layer, od, spot.bore, window_, long, { half, turn, rise: deep - BED - od / 2 }, earth);
-  const add = (geometry: THREE.BufferGeometry, x: number, z: number) => {
+  const add = (geometry: THREE.BufferGeometry, x: number, z: number, up = 0) => {
     const mesh = new THREE.Mesh(geometry, seen.coat);
-    mesh.position.set(x, 0, z);
+    mesh.position.set(x, up, z);
     mesh.receiveShadow = mesh.castShadow = true;
     pipe.add(mesh);
   };
-  const lines: number[] = Array.from({ length: pipes }, (_, i) => (i - (pipes - 1) / 2) * pitch), near = lines[pipes - 1]!;
-  for (const z of lines.slice(0, -1)) add(shell(od / 2, long), 0, z);
+  // They all lie on the one floor, so a thinner one's middle is lower.
+  const near = lies.at(-1)!.z;
+  for (const p of lies.slice(0, -1)) add(shell(p.od / 2, long), 0, p.z, (p.od - od) / 2);
   for (const s of [-1, 1]) add(shell(od / 2, end), (s * (window_ + end)) / 2, near);
   seen.group.position.z = near;
   pipe.add(seen.group);
@@ -201,7 +211,7 @@ export async function open(spot: Spot): Promise<void> {
   box.setAttribute("aria-label", `${visit?.name ?? spot.owner} in 3D`);
   const canvas = document.createElement("canvas"), stage = new Stage({ place: "day", clouds: await (sky ??= clouds()), detail: 2048, haze: 0.000028 }, canvas);
   const { renderer, scene, camera } = stage;
-  const hole = dig(spot.inches, spot.strands), { half, round } = hole, spoil = heap(hole, hole.pipes, hole.od), own = visit ? undefined : spot.lines.find((l) => l.link === spot.link);
+  const hole = dig(spot.pipes), { half, round } = hole, spoil = heap(hole, hole.lies.map((p) => p.od)), own = visit ? undefined : spot.lines.find((l) => l.link === spot.link);
   // Cut nowhere, if nothing is dug up.
   const none: [number, number] = [-1e5, -1e5], cut: Cut = { turn, half: visit ? none : half, round };
   let land: Ground;
@@ -245,7 +255,7 @@ export async function open(spot: Spot): Promise<void> {
   const gone = new AbortController();
   /* Speed of what is in the pipe, along the way the line is drawn. */
   const gas = spot.layer === "gas";
-  const pace = gas ? (spot.pressure && spot.flow ? speed(spot.flow, spot.pressure, spot.inches, spot.strands, spot.gas) * Math.sign(spot.flow) : 0) : (spot.oil?.speed ?? 0);
+  const pace = gas ? (spot.pressure && spot.flow ? speed(spot.flow, spot.pressure, spot.pipes, spot.gas) * Math.sign(spot.flow) : 0) : (spot.oil?.speed ?? 0);
   const stream = pace && !bare ? new Stream(dug.window, spot.bore, pace, PRODUCT[spot.layer].colour, spot.layer) : undefined;
   if (stream) {
     stream.mesh.position.set(0, 0, dug.z);
@@ -258,7 +268,7 @@ export async function open(spot: Spot): Promise<void> {
   if (gas && pace) rows.push(["Gas speed", `${fmt(Math.abs(pace) * 2.23694, 1)} mph`, "modelled", "Simulated"]);
   if (spot.oil) rows.push(["In the company’s average pipe", `${fmt(spot.oil.barrels)} barrels a day`, "reported", "Reported"], ["Average speed", stroll(spot.oil.speed), "modelled", "Worked out"]);
   if (spot.loss) rows.push(["Lost to friction", drag(spot.loss), "modelled", "Simulated"]);
-  rows.push([basis(spot.known), `${spot.inches} inches${spot.strands > 1 ? `, ${spot.strands} side by side` : ""}`, ...sizeTag(spot.known)], ...(afloat ? [] : ([["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]] as [string, string, string, string][])));
+  rows.push([basis(spot.known), sized(spot.pipes), ...sizeTag(spot.known)], ...(afloat ? [] : ([["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]] as [string, string, string, string][])));
   if (visit) rows = [...visit.rows, ...rows.filter(([name]) => name === "Ground here")];
   const usgs = [land.aerial && "real photographs", land.shored && (land.aerial ? "shores" : "real shores")].filter(Boolean).join(" and ");
   box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${visit?.colour ?? PRODUCT[spot.layer].colour}"><i></i>${visit?.kind ?? PRODUCT[spot.layer].name}</p><h2>${esc(visit?.name ?? spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>

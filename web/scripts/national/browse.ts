@@ -459,6 +459,24 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.keyboard.press("Escape");
     await page.waitForSelector(".nat-stand", { state: "detached" });
 
+    // Gas Transmission Northwest in Oregon: a 36-inch line with a 42-inch one laid beside it later, and no other line within 48 km.
+    await come();
+    await fresh(page, "-121.6888,42.6486,300");
+    await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
+    await page.locator(".nat-map").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector('[data-slot="side"]:not([hidden]) [data-do="stand"]', { timeout: 5000 });
+    const pair = (await readings('[data-slot="side"]')).Pipe;
+    need(`a line with pipes of two sizes reads ${pair}`, /^42 and 36 inches, side by side/.test(pair ?? "") && /Gas Transmission/.test(await text("side")));
+    await page.click('[data-do="stand"]');
+    await page.waitForSelector(".nat-stand [data-view=pipe]", { timeout: 60_000 });
+    await page.waitForTimeout(3000);
+    await shot("7-pair");
+    const dug = (await readings(".nat-stand")).Pipe;
+    need(`beside its dig it reads ${dug}`, dug === pair);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".nat-stand", { state: "detached" });
+
     // Sunoco's crude line in Tennessee, with no other line within 40 km, and no plant's mark on it here.
     await fresh(page, "-88.260,35.748,300");
     await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
