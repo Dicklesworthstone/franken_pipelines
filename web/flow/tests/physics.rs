@@ -416,7 +416,7 @@ fn a_long_run_with_several_supposed_stations_settles_when_its_supply_falls() {
     assert!(n.pack() < pack, "{} against {pack}", n.pack());
     // Behind the valve the supply packs its own pipe, up to the pressure at which it can push no more. Past it, nothing does.
     let (behind, past) = n.pressure.split_at(1);
-    assert!(behind[0] > 1.02 * TOP && behind[0] < 1.12 * TOP, "{}", behind[0] / PSI);
+    assert!(behind[0] > 1.02 * TOP && behind[0] <= 1.03 * TOP * (1.0 + 1e-9), "{}", behind[0] / PSI);
     assert!(past.iter().all(|p| *p > 0.0 && *p <= TOP * (1.0 + 1e-9)), "{past:?}");
 }
 
@@ -706,6 +706,49 @@ fn where_gas_parts_a_supposed_station_gives_enough_for_every_way() {
     close(n.pressure[1].powi(2), BOTTOM.powi(2) + n.runs[1].head(&GAS, 280.0).0, 1e-5);
     close(n.pressure[2], TOP, 1e-9);
     assert!(n.supposed > 1 && n.pressure[4] >= BOTTOM * (1.0 - 1e-6));
+}
+
+#[test]
+fn a_supply_eases_off_from_the_very_limit_and_gives_all_it_has_below_it() {
+    let mut n = trunk(&[2, 4, 6, 8]);
+    let all = n.put[0];
+    n.shut(3, true);
+    let mut gave = 1.0;
+    for _ in 0..48 {
+        goes_on(&mut n, 1_800.0, 1, "a line shut");
+        // Over a step it gives what the pressure at its end calls for: all of it up to the limit, none 3% over, and between them as much as is left of the way.
+        let calls = ((1.03 - n.pressure[0] / TOP) / 0.03).clamp(0.0, 1.0);
+        assert!((n.served[0] - calls).abs() < 1e-6, "it gives {} where {calls} is called for", n.served[0]);
+        assert!(n.served[0] <= gave + 1e-9, "it gives {} of {all} after {gave}", n.served[0]);
+        gave = n.served[0];
+    }
+    assert!(gave < 0.02, "a day after the line was shut it still gives {gave}");
+}
+
+#[test]
+fn a_supply_at_its_very_limit_gives_all_it_has_while_nothing_is_shut() {
+    let mut n = trunk(&[2, 4, 6, 8]);
+    close(n.pressure[0], TOP, 1e-9);
+    let (pressure, flow) = (n.pressure.clone(), n.flow.clone());
+    goes_on(&mut n, 1_800.0, 48, "nothing shut");
+    close(n.served[0], 1.0, 1e-6);
+    for (now, was) in n.pressure.iter().zip(&pressure).chain(n.flow.iter().zip(&flow)) {
+        close(*now, *was, 1e-6);
+    }
+}
+
+#[test]
+fn a_regulator_holds_its_side_when_the_friction_before_it_goes() {
+    // A thin line takes nearly all of the pressure off by friction, so its regulator has next to nothing to do, until nobody takes the gas.
+    let pipes = [(0, 1, 5.0, 0.9), (1, 2, 30.0, 0.3), (2, 3, 1.0, 0.6), (3, 4, 20.0, 0.6)];
+    let mut n = limited(&pipes, &[40.0, 0.0, 0.0, 0.0, -40.0], &[1_000.0, 1_000.0, 500.0, 500.0, 500.0], &[0.0; 5]);
+    n.shut(3, true);
+    let mut most: f64 = 0.0;
+    for _ in 0..24 {
+        goes_on(&mut n, 1_800.0, 1, "nobody takes the gas");
+        most = most.max(n.pressure[2] / (500.0 * PSI));
+    }
+    assert!(most > 1.0 && most < 1.03, "its side went to {most} of what it may hold");
 }
 
 /// A line that may hold 1,440 lb/in² for 70 miles, and then one that may hold 800 for 70 more.

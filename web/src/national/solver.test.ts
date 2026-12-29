@@ -15,6 +15,7 @@ const facts: Facts = JSON.parse(readFileSync(join(import.meta.dir, "../../data/n
 const net = await FlowNet.open(read("flow/dist/flow.wasm"), file);
 const start = { flows: net.flows(), pressures: net.pressures(), ...net.totals() };
 const HOUR = 3600;
+const TEN = ["Transcontinental Gas", "Tennessee Gas", "Texas Eastern", "Rockies Express", "El Paso Natural", "Florida Gas", "Northern Border", "ANR Pipeline", "Gas Transmission", "Columbia Gas Tr"];
 
 /** How far these flows are from the data build's, as a part of all that flows. */
 const apart = (flows: Float64Array) => {
@@ -162,7 +163,7 @@ test("whatever is shut, every cubic foot is accounted for", () => {
   for (const r of busy.slice(0, 20)) net.shut(r, true);
   expect(made(12)).toBeLessThan(1e-4);
   net.pressures().forEach((p, i) => {
-    if (!(p > 0 && p < 1.13 * file.arrays.top![i]! * PSI)) throw Error(`${p / PSI} psi at place ${i}`);
+    if (!(p > 0 && p < 1.05 * file.arrays.top![i]! * PSI)) throw Error(`${p / PSI} psi at place ${i}`);
   });
   net.reset();
   net.need(1.5);
@@ -194,9 +195,8 @@ test("left alone it doesn't drift, and a shut trunk line empties what lies beyon
 
 test("shutting the busiest line of any of ten companies takes few rounds, and no step many", () => {
   const map = lines(unpack(Bun.gunzipSync(read("data/national/lines.bin.gz")))), busiest = new Map<string, number>();
-  const ten = ["Transcontinental Gas", "Tennessee Gas", "Texas Eastern", "Rockies Express", "El Paso Natural", "Florida Gas", "Northern Border", "ANR Pipeline", "Gas Transmission", "Columbia Gas Tr"];
   for (let i = 0; i < file.links; i++) {
-    const r = file.run[i]! - 1, who = ten.find((name) => facts.companies[map.company[i]!]!.name.startsWith(name));
+    const r = file.run[i]! - 1, who = TEN.find((name) => facts.companies[map.company[i]!]!.name.startsWith(name));
     if (r >= 0 && who && !(Math.abs(start.flows[r]!) <= Math.abs(start.flows[busiest.get(who)!]!))) busiest.set(who, r);
   }
   expect(busiest.size).toBe(10);
@@ -212,6 +212,32 @@ test("shutting the busiest line of any of ten companies takes few rounds, and no
   net.reset();
   expect(all).toBeLessThanOrEqual(143);
 }, 300_000);
+
+test("behind a shut line gas stops within 5% of what each line may hold", () => {
+  // The ten companies' busiest lines, and the twenty busiest of all, each shut for twelve hours by the half hour that the page steps.
+  const most = file.arrays.top!, map = lines(unpack(Bun.gunzipSync(read("data/national/lines.bin.gz")))), flows = start.flows, shut = new Set<number>();
+  for (const name of TEN) {
+    let best = -1;
+    for (let i = 0; i < file.links; i++) {
+      const r = file.run[i]! - 1;
+      if (r >= 0 && facts.companies[map.company[i]!]!.name.startsWith(name) && (best < 0 || Math.abs(flows[r]!) > Math.abs(flows[best]!))) best = r;
+    }
+    shut.add(best);
+  }
+  for (const r of [...flows.keys()].sort((x, y) => Math.abs(flows[y]!) - Math.abs(flows[x]!)).slice(0, 20)) shut.add(r);
+  for (const r of shut) {
+    net.reset();
+    net.shut(r, true);
+    let rounds = 0;
+    for (let i = 1; i <= 24; i++) {
+      rounds += net.step(HOUR / 2);
+      const now = net.pressures();
+      for (let p = 0; p < file.places; p++) if (now[p]! > 1.05 * most[p]! * PSI) throw Error(`with run ${r} shut for ${i / 2} hours place ${p} holds ${Math.round(now[p]! / PSI)} psi of ${most[p]}`);
+    }
+    expect(rounds).toBeLessThanOrEqual(240);
+  }
+  net.reset();
+}, 1_800_000);
 
 test("a cold day draws the pipes down", () => {
   net.need(1.25);

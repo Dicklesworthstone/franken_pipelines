@@ -43,10 +43,18 @@ pub const BOTTOM: f64 = TOP / RATIO;
 /// less by as much.
 const FULL: f64 = 300.0 * PSI;
 const NONE: f64 = 150.0 * PSI;
-/// Wells and terminals push gas in freely up to the first pressure and not at all at the second, as shares of the most
-/// that their place may hold.
-const FREE: f64 = 1.02;
-const HELD: f64 = 1.12;
+/// Wells and terminals push gas in freely up to the most that their place may hold, ever less over it, and not at all at this
+/// share of it. A real line's supply is throttled at its limit, and its relief valves open within a tenth of it.
+const HELD: f64 = 1.03;
+/// How far into the pressures between those two a round may go in one move, as a share of the way. The answer is all in there:
+/// outside of them a straight line sees none of it.
+const EASE: f64 = 0.1;
+/// Where a step takes the place after a regulator over its limit by more than twice this share of it, and by more than once this
+/// share in that step alone, it is taken again. A real regulator settles in seconds. These correct the most of their error in a step
+/// and the rest in the next ones, which is too slow for one whose line falls still: it has to take off at once what friction did.
+const LEAPS: f64 = 0.01;
+/// How many times over, at most.
+const AGAIN: usize = 2;
 /// Where a station lifts gas from a lower line, gas that comes along its own line goes by it, if its squared pressure is
 /// short by no more than this share. Otherwise two stations close together would each work to undo the other's friction,
 /// with a check valve between them that no flow settles.
@@ -66,6 +74,9 @@ const SAG: f64 = 0.05;
 /// for. With nothing to share the load by, gas went round and round through a small station near Beaumont on a day of high demand, in by
 /// one of its lines and out by the next, and no step settled.
 const SHARING: f64 = 0.5;
+/// The most that such a station's sag may let its place rise when nothing flows, as a share of its squared limit and before
+/// [`GAIN`] takes its part: 4% of the pressure. At 0.25, two such stations a few miles apart went round in circles.
+const RISES: f64 = 0.4;
 /// How fast gas moves at full flow through a metering run, m/s.
 const BRISK: f64 = 10.0;
 /// Pipe that carries less than this share of all the gas moving carries none: the balance is no surer of a flow than this.
@@ -1078,8 +1089,9 @@ impl Net {
             if apart || (self.station[to] && into[to].len() > 1) {
                 let area = std::f64::consts::PI / 4.0 * r.bore * r.bore * r.pipes;
                 let full = BRISK * area * self.top[to].min(self.top[from]) / (self.gas.zrt * self.gas.rho);
-                let sag = if apart { SAG } else { SHARING } * self.top[to].powi(2) / full;
-                (fit.sag, fit.usual) = (if apart { sag } else { (sag - slope).max(0.0) }, self.flow[i].abs());
+                let most = self.top[to].powi(2);
+                let sag = if apart { SAG } else { SHARING } * most / full;
+                (fit.sag, fit.usual) = (if apart { sag } else { (sag - slope).max(0.0).min(RISES * most / self.flow[i].abs()) }, self.flow[i].abs());
                 fit.tight = if apart { TIGHT / r.k } else { 0.0 };
             }
             if self.flow[i].abs() <= still {
@@ -1410,8 +1422,20 @@ impl Net {
             let (least, most) = (least * (1.0 - beyond), most * (1.0 + beyond));
             let most = if self.put[i] != 0.0 && rises { most.min(half) } else { most };
             let least = if self.put[i] != 0.0 && sinks { least.max(half) } else { least };
+            // What a supply gives is a straight line between two corners, so it is enough to come in over either.
+            let (first, last) = (low + EASE * (high - low), high - EASE * (high - low));
+            let most = if self.put[i] > 0.0 && p[i] < first && new[i] > first { most.min(first) } else { most };
+            let least = if self.put[i] > 0.0 && p[i] > high && new[i] < last { least.max(last) } else { least };
             new[i] = new[i].max(least).min(most);
         }
+    }
+
+    /// Whether the step from pressures `was` took the place after a regulator far past what it may hold.
+    fn leaps(&self, was: &[f64]) -> bool {
+        (0..self.fit.len()).filter(|&i| self.fit[i].regulates).any(|i| {
+            let (at, top) = (self.outlet(i), self.top[self.outlet(i)]);
+            self.pressure[at] > (1.0 + 2.0 * LEAPS) * top && self.pressure[at] > was[at] + LEAPS * top
+        })
     }
 
     /// How far run `i`'s flow goes on its way from `q` to `new`, when `push` is the squared pressure at work on it toward b and
@@ -1468,19 +1492,17 @@ impl Net {
     fn ramp(&self, i: usize) -> (f64, f64) {
         let top = self.top[i];
         let less = (top / TOP).min(1.0);
-        if self.put[i] < 0.0 { (NONE * less, FULL * less) } else { (FREE * top, HELD * top) }
+        if self.put[i] < 0.0 { (NONE * less, FULL * less) } else { (top, HELD * top) }
     }
 
     /// How much of its amount a place gets at pressure `p`, and the slope with pressure.
     fn share(&self, i: usize, p: f64) -> (f64, f64) {
-        let ramp = |x: f64| (x * x * (3.0 - 2.0 * x), 6.0 * x * (1.0 - x));
         let (low, high) = self.ramp(i);
         if self.put[i] < 0.0 {
-            let (v, s) = ramp(((p - low) / (high - low)).clamp(0.0, 1.0));
-            (v, s / (high - low))
+            let x = ((p - low) / (high - low)).clamp(0.0, 1.0);
+            (x * x * (3.0 - 2.0 * x), 6.0 * x * (1.0 - x) / (high - low))
         } else {
-            let (v, s) = ramp(((high - p) / (high - low)).clamp(0.0, 1.0));
-            (v, -s / (high - low))
+            (((high - p) / (high - low)).clamp(0.0, 1.0), if p > low && p < high { -1.0 / (high - low) } else { 0.0 })
         }
     }
 
@@ -1510,11 +1532,21 @@ impl Net {
     }
 
     /// A step, or where its rounds circle, two of half its length: they start nearer their ends, and lose nothing by it, for the
-    /// shorter a step the truer it is.
+    /// shorter a step the truer it is. Where a place after a regulator [`leaps`](Net::leaps), the same step is taken again, and the
+    /// regulators start it with what they learned.
     fn halved(&mut self, dt: f64, more: u32) -> Result<Report, Refused> {
-        let fit = self.fit.clone();
-        if let Some(report) = self.whole(dt)? {
-            return Ok(report);
+        let (fit, stood) = (self.fit.clone(), (self.pressure.clone(), self.flow.clone(), self.served.clone()));
+        let (mut done, mut spent) = (self.whole(dt, &[])?, 0);
+        for _ in 0..AGAIN {
+            let Some(report) = done.filter(|_| self.leaps(&stood.0)) else { break };
+            spent += report.rounds;
+            let learned: Vec<f64> = self.fit.iter().map(|f| f.now).collect();
+            (self.pressure, self.flow, self.served) = stood.clone();
+            self.fit.clone_from(&fit);
+            done = self.whole(dt, &learned)?;
+        }
+        if let Some(report) = done {
+            return Ok(Report { rounds: spent + report.rounds, ..report });
         }
         self.fit = fit;
         if more == 0 {
@@ -1526,17 +1558,22 @@ impl Net {
         for (now, before) in self.served.iter_mut().zip(served) {
             *now = 0.5 * (*now + before); // over the whole of the step
         }
-        Ok(Report { rounds: ROUNDS + first.rounds + second.rounds, imbalance: first.imbalance.max(second.imbalance) })
+        Ok(Report { rounds: spent + ROUNDS + first.rounds + second.rounds, imbalance: first.imbalance.max(second.imbalance) })
     }
 
-    /// One step of `dt` seconds. None, with nothing moved, where it hasn't settled in [`ROUNDS`].
-    fn whole(&mut self, dt: f64) -> Result<Option<Report>, Refused> {
+    /// One step of `dt` seconds. None, with nothing moved, where it hasn't settled in [`ROUNDS`]. `learned` is what each run's stations
+    /// ended this same step with when it was taken before, if it was, and its regulators start from that.
+    fn whole(&mut self, dt: f64, learned: &[f64]) -> Result<Option<Report>, Refused> {
         let n = self.height.len();
         let floor = 0.01 * PSI; // only so that no root or division meets a zero
         let mut p = self.pressure.clone();
         let held = self.stored(&p).0;
         for f in self.fit.iter_mut().filter(|f| f.off || f.shut) {
             f.now = f.way * (f.way * f.now).min(0.0); // the gas on the two sides of a stopped station meets, and of a shut regulator doesn't
+        }
+        // Only now that the gas is counted: what a run holds goes by what its regulator takes off.
+        for (f, now) in self.fit.iter_mut().zip(learned).filter(|(f, _)| f.regulates && !f.shut) {
+            f.now = *now;
         }
         let began: Vec<f64> = self.fit.iter().map(|f| f.way * f.now).collect();
         let mut q = self.flow.clone();

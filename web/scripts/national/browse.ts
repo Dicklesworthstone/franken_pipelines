@@ -369,6 +369,10 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     const held = await share();
     need(`deliveries read ${held}%`, held > 50 && held <= 100);
     await shot("4-shut");
+    // Gas goes on coming from Canada until the pipe before the shut valve holds what it may, and no more than a twentieth over it.
+    const eight = await page.waitForFunction(() => parseFloat(document.querySelector('[data-slot="hours"]')?.textContent ?? "") >= 8, undefined, { timeout: 180_000 }).then(() => true, () => false);
+    const [, holds, may] = (await text("side")).replaceAll(",", "").match(/Pressure\s+(\d+) psi[^]*?The most it may hold\s+(\d+) psi/) ?? [];
+    need(`Northern Border holds ${holds} psi of ${may} after ${await text("hours")} shut`, eight && Number(holds) > 0 && Number(holds) <= 1.05 * Number(may));
     // Windows between a phone's and a desk's, and low ones, with every card out and the widest key.
     if (!phone) {
       await page.click('[data-colour="flow"]');
