@@ -24,10 +24,10 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
 
+from model import USUAL
 from names import alike, key
 from network import MILE, albers
 
-USUAL = 1000  # lb/in²: what a line without a published limit is held to
 LARGE = 20  # inches. Smaller pipe differs too much from one branch to the next for one report to speak for another.
 REACH = 5 * MILE  # how far from its company's line a report may lie: EIA's drawing is kilometres off in places
 NEAR = 100  # miles along the line within which the two nearest reports speak for a pipe that isn't between two

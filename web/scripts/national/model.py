@@ -503,14 +503,18 @@ RATED = ((1000 * PSI) ** 2 - (750 * PSI) ** 2) / 70
 DAY = 28316.846592 / 86400  # a million cubic feet a day, in standard cubic metres a second
 
 
+USUAL = 1000  # lb/in²: what a line without a published limit is held to
+
+
 def capacity(inches, strands):
     """What a link can carry at the rated drop in pressure, in million cubic feet a day."""
     return np.sqrt(RATED / resistance(np.ones(len(inches)), inches, strands)) / DAY
 
 
-def room(inches, strands, factor):
-    """The most that a link can carry, with stations as close as they come, in standard cubic metres a second."""
-    return np.sqrt(CLOSEST / RATED) * capacity(inches, strands) * factor * DAY
+def room(inches, strands, factor, limit=USUAL):
+    """The most that a link can carry, with stations as close as they come, in standard cubic metres a second. That goes by its `limit`
+    in lb/in², since gas at twice the pressure is twice as dense."""
+    return np.sqrt(CLOSEST / RATED) * capacity(inches, strands) * factor * (limit / USUAL) * DAY
 
 
 def overrun(q, most, guessed):
@@ -518,12 +522,13 @@ def overrun(q, most, guessed):
     return guessed & (q > most)
 
 
-def designed(a, b, a_state, b_state, operator, miles_long, q, listed):
+def designed(a, b, a_state, b_state, operator, miles_long, q, listed, k=None):
     """What each link was built to carry, in million cubic feet a day: the capacity EIA lists for its operator over each border,
     taken through the operator's own lines in the states on both sides. A trunk line stands out this way even in a year when
     it is quiet. A state that takes in more than it passes on delivers the rest at the operator's line ends there.
 
     listed  {(operator, from state, to state): capacity}. Zero for an operator with nothing listed.
+    k       how hard each link's pipe resists, once its size is known. Until then only its length counts.
     """
     crossing, touching = defaultdict(list), defaultdict(dict)
     for i, (name, m, n, s, t) in enumerate(zip(operator, a, b, a_state, b_state)):
@@ -563,7 +568,7 @@ def designed(a, b, a_state, b_state, operator, miles_long, q, listed):
     some = np.bincount(piece, ends) > 0
     left = np.where(some[piece], ends, True)
     gas -= left * (np.bincount(piece, gas) / np.bincount(piece, left))[piece]
-    flow, _, _ = flows(count, m, n, np.maximum(miles_long[inside], SHORTEST), gas, tolerance=1e-4)
+    flow, _, _ = flows(count, m, n, np.maximum(miles_long, SHORTEST)[inside] if k is None else k[inside], gas, tolerance=1e-4)
     out[inside] = np.abs(flow)
     return out
 
@@ -580,13 +585,13 @@ def losing(miles_long, limit, guessed):
     return np.where(guessed, CLOSEST * (limit / 1000) ** 2 * np.maximum(miles_long, 0.05), np.inf)
 
 
-def fitted(q, inches, strands, factor, miles_long, owner, stocked):
+def fitted(q, inches, strands, factor, miles_long, owner, stocked, limit=USUAL):
     """Real sizes for the capacity each link should have: its estimate times `factor` (see `border_factors`), or more where
-    its flow `q` needs more. Sizes come from the stock it draws on, side by side where one isn't enough. They only
+    its flow `q` needs more at its `limit`. Sizes come from the stock it draws on, side by side where one isn't enough. They only
     ever grow: a pipe can be held under what it could carry, never over it. A link takes a size only if its stock has as much
     of it as the link is long. Returns sizes, pipes side by side, and what is
     left for `factor` to make up."""
-    short = np.sqrt(resistance(np.ones(len(q)), inches, strands) / factor**2 * q**2 / CLOSEST)
+    short = np.sqrt(resistance(np.ones(len(q)), inches, strands) / factor**2 * q**2 / CLOSEST) / (limit / USUAL)
     want = capacity(inches, strands) * factor * np.maximum(1, short)
     small = want > capacity(inches, strands) * (1 + 1e-9)
     inches, strands = inches.copy(), strands.copy()
@@ -604,6 +609,14 @@ def fitted(q, inches, strands, factor, miles_long, owner, stocked):
         inches[mine] = stock[pick]
         strands[mine] = np.maximum(strands[mine], np.rint(want[mine] / each[pick]))
     return inches, strands, want / capacity(inches, strands)
+
+
+def factors(a, b, a_state, b_state, operator, inches, strands, reported, limit, built):
+    """What to multiply each link's capacity by. Its pipe is what its company reports, and that is taken for too little only where the link was
+    `built` to carry more (see `designed`) than such a pipe can at its own `limit` in lb/in², with stations as close as they come. A company
+    whose pipe can carry more over its borders than EIA reports is held under that (see `border_factors`)."""
+    held = np.minimum(border_factors(a, b, a_state, b_state, operator, inches, strands, reported), 1)
+    return np.maximum(built * DAY / room(inches, strands, 1, limit), held)
 
 
 def border_factors(a, b, a_state, b_state, operator, inches, strands, reported):

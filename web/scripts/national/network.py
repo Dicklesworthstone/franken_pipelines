@@ -35,6 +35,10 @@ ADDED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../data/nat
 # owner, Tallgrass, reports 1,042 miles of crude line to PHMSA and none of gas, EIA's own capacity table has no gas on it, and
 # the crude layer draws the same pipe under the owner's name.
 CONVERTED = {("gas", "Pony Express Pipeline")}
+# And those that carried it for part of the years that `years.py` scores: {(product, operator): the last full year}. Trailblazer reported
+# 464 miles of gas line to PHMSA for 2024 and 89 for 2025, and to EIA next to no gas over its borders in 2025. FERC let it give up its gas
+# line in 2023, and Rockies Express took on its customers. Since the autumn of 2025 it has moved carbon dioxide from ethanol plants to Wyoming.
+UNTIL = {("gas", "Trailblazer Pipeline Co"): 2024}
 TOUCH = 1.0
 REACH = 60.0
 EXCHANGE = 1.0
@@ -80,13 +84,15 @@ def miles(a, b):
 
 class Line:
     """One drawn part of one feature: its operator, its lon/lat points and the same points on the map. `system` and `since` are the
-    name and the first full year of one that EIA hasn't drawn, `route` whose route it is, and `inches` its size where that comes with it."""
+    name and the first full year of one that EIA hasn't drawn, `route` whose route it is, and `inches` its size where that comes with it.
+    `until` is the last full year in which it carried its product."""
 
-    __slots__ = ("layer", "feature", "part", "operator", "label", "geo", "xy", "system", "since", "inches", "route")
+    __slots__ = ("layer", "feature", "part", "operator", "label", "geo", "xy", "system", "since", "until", "inches", "route")
 
     def __init__(self, layer, feature, part, operator, label, geo, system="", since=0, inches=0, route=""):
         self.layer, self.feature, self.part, self.operator, self.label = layer, feature, part, operator, label
         self.system, self.since, self.inches, self.route = system, since, inches, route
+        self.until = UNTIL.get((layer, operator), float("inf"))
         self.geo = [tuple(p) for p in geo]
         self.xy = [albers(*p) for p in self.geo]
 
@@ -135,12 +141,12 @@ def shapeless(path):
     return every - drawn
 
 
-def converted(path):
-    """How many drawn features `load` leaves out because the line carries something else now."""
+def converted(path, year):
+    """How many drawn features the map of a year leaves out because the line carried something else by then."""
     db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
     drawn = db.execute("SELECT DISTINCT f.layer, f.feature, f.operator FROM features f JOIN line_parts p ON p.layer = f.layer AND p.feature = f.feature WHERE json_array_length(p.coordinates) > 1").fetchall()
     db.close()
-    return sum((layer, operator) in CONVERTED for layer, _, operator in drawn)
+    return sum((layer, operator) in CONVERTED or year > UNTIL.get((layer, operator), year) for layer, _, operator in drawn)
 
 
 def nearest(p, a, b):

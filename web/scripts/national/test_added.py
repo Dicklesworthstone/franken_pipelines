@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import unittest
 from collections import defaultdict
+from math import inf
 from types import SimpleNamespace
 
 import numpy as np
@@ -106,15 +107,15 @@ class WithEiasLines(unittest.TestCase):
 
 
 class InTheYear(unittest.TestCase):
-    def test_a_line_is_there_from_its_first_full_year(self):
-        lines = [SimpleNamespace(since=0), SimpleNamespace(since=2022), SimpleNamespace(since=2025)]
-        links = [(0, 0, 1, []), (2, 1, 2, []), (1, 2, 3, []), (2, 3, 4, [])]
-        for year, there in ((2021, [1, 0, 0, 0]), (2022, [1, 0, 1, 0]), (2024, [1, 0, 1, 0]), (2025, [1, 1, 1, 1])):
+    def test_a_line_is_there_from_its_first_full_year_to_its_last(self):
+        lines = [SimpleNamespace(since=s, until=u) for s, u in ((0, inf), (2022, inf), (2025, inf), (0, 2024))]
+        links = [(0, 0, 1, []), (2, 1, 2, []), (1, 2, 3, []), (2, 3, 4, []), (3, 4, 5, [])]
+        for year, there in ((2021, [1, 0, 0, 0, 1]), (2022, [1, 0, 1, 0, 1]), (2024, [1, 0, 1, 0, 1]), (2025, [1, 1, 1, 1, 0])):
             self.assertEqual(gasnet.there(lines, links, year).astype(int).tolist(), there, year)
 
     def test_a_line_that_isnt_there_leaves_no_cut_in_another(self):
         # Two lines run north to south. One that opens later crosses both, twice the first, and an old one crosses the first.
-        lines = [SimpleNamespace(since=s) for s in (0, 0, 2025, 0)]
+        lines = [SimpleNamespace(since=s, until=inf) for s in (0, 0, 2025, 0)]
         drawn = [[(-90.0, 40.0), (-90.0, 41.0)], [(-89.0, 40.0), (-89.0, 41.0)], [(-90.5, 40.2), (-88.5, 40.2), (-90.5, 40.9)], [(-90.5, 40.4), (-89.5, 40.4)]]
         for one, points in zip(lines, drawn):
             one.geo = points
