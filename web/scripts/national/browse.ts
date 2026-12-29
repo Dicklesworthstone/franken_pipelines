@@ -544,7 +544,7 @@ async function corners(browser: Browser, name: string) {
       .catch(async () => failed.push(`what was typed before the plants came is answered with ${await page.locator("#nat-found").innerText()}`));
     await page.unroute("**/sites.json.gz*");
     await come();
-    // Selma on Southern Natural Gas gives all it is listed with. With it stopped, Elmore on the same line works harder until it does too, and the panel says which it is.
+    // Selma on Southern Natural Gas does most of its line's work. With it stopped, Elmore on the same line works harder until it gives all it is listed with, and the panel says so of a station that does and of no other.
     await page.goto(`${server.url.href}map/#at=-86.93091,32.52638,120`);
     await page.waitForSelector(settled, { timeout: 90_000 });
     await page.locator(".nat-map").focus();
@@ -554,16 +554,17 @@ async function corners(browser: Browser, name: string) {
     if (!/Compressor station Selma .* In Alabama, run by Southern Natural Gas.* Can give 33,320 hp from 3 compressors .* HIFLD compressor stations, with the power that EPA lists, 2023\./i.test(station)) failed.push(`Selma reads ${station.slice(0, 300)}`);
     const low = await page.locator(`${panel} [data-do="stop"]`).boundingBox(), box = await page.locator(panel).boundingBox();
     if (!low || !box || low.y + low.height > box.y + box.height) failed.push("a station's own stop button is out of sight on a desk's screen");
-    const works = number(/Power it takes now\s+([\d,]+) hp, all it has/.exec(await page.locator(panel).innerText())?.[1]);
-    if (works < 5000) failed.push(`a large station takes ${works} hp, or isn't said to give all it has`);
+    const [, takes, all] = /Power it takes now\s+([\d,]+) hp(, all it has)?/.exec(await page.locator(panel).innerText()) ?? [], works = number(takes);
+    if (works < 5000 || works > 33_320 || !all !== works < 0.999 * 33_320) failed.push(`a large station of 33,320 hp takes ${works}${all ?? ""}`);
     const comes = number(/ Pressure ([\d,]+) psi/.exec(station)?.[1]), leaves = number(/Sends the gas on at ([\d,]+) psi/.exec(station)?.[1]);
-    if (!(comes > 100 && leaves > 1.05 * comes)) failed.push(`a station that gives all it has takes gas in at ${comes} psi and sends it on at ${leaves}`);
+    if (!(comes > 100 && leaves > 1.05 * comes)) failed.push(`a large station takes gas in at ${comes} psi and sends it on at ${leaves}`);
     await page.click(`${panel} [data-do="stop"]`);
     const load = await page.waitForFunction((where) => /Taking up its load\s+(.+), ([\d,]+) hp more, all it has/.exec(document.querySelector<HTMLElement>(where)?.innerText ?? ""), panel, { timeout: 60_000 })
       .then((found) => found.jsonValue(), () => null);
     if (!/Elmore/.test(load?.[1] ?? "") || number(load?.[2]) < 5000 || number(load?.[2]) > works) failed.push(`with Selma stopped, ${load?.[0] ?? "no station takes up its load with all it has"}`);
-    // Two that opened since the older list: EPA's Devils River on Gulf Coast Express, and Bradshaw on Mountain Valley, whose permit gives its power.
+    // Tarrant, near Birmingham on the same line, gives all it is listed with. Then two that opened since the older list: EPA's Devils River on Gulf Coast Express, and Bradshaw on Mountain Valley, whose permit gives its power.
     for (const [at, says] of [
+      ["-86.76751,33.59361,120", /Compressor station Tarrant .* In Alabama, run by Southern Natural Gas.* Can give 12,050 hp from 8 compressors .* Power it takes now 12,050 hp, all it has /i],
       ["-100.80219,29.82835,120", /Compressor station Devils River .* In Texas, run by Gulf Coast Express.* Can give 55,400 hp from 2 compressors .* EPA’s greenhouse gas reports, 2023\./i],
       ["-80.53420,39.53208,120", /Compressor station Bradshaw .* In West Virginia, run by Mountain Valley Pipeline.* Can give 89,600 hp .* FERC’s permit for the line, 2017\./i],
     ] as const) {
