@@ -8,6 +8,7 @@ import numpy as np
 import facts
 import model
 import network
+import pressures
 import ties
 from names import FILED_BY, key
 
@@ -30,8 +31,8 @@ def joined(twin):
 
 
 def there(lines, links, year):
-    """Which links were there all through a year. EIA doesn't say when a line of its own was built."""
-    return np.array([lines[l[0]].since <= year for l in links])
+    """Which links carried gas all through a year. EIA doesn't say when a line of its own was built."""
+    return np.array([lines[l[0]].since <= year <= lines[l[0]].until for l in links])
 
 
 def build(twin, sources):
@@ -110,6 +111,11 @@ def build(twin, sources):
     notes["listed too small"] = int((alone > MISLISTED * room_for).sum())
     sized &= alone <= MISLISTED * room_for
 
+    def pressed(inches):
+        """The most pressure each line may hold, in lb/in². Which documents speak for it depends on how wide it is."""
+        limit, *_ = pressures.limits(links, a, b, miles, inches, operator, sources)
+        return np.where(limit, limit, model.USUAL)
+
     def given(stocked):
         """The listed pipe that is left, and what it leaves each company for its other lines."""
         lone, many, part = np.where(sized, real, 0), np.where(sized, side, 1), np.where(sized, over, 1.0)
@@ -133,15 +139,17 @@ def build(twin, sources):
             guess, real, side, over, stocked = given(everything)
             busy = np.abs(q) / model.DAY + model.designed(a, b, a_state, b_state, operator, miles, q, listed)
             inches[guess], strands[guess] = model.diameters(busy[guess], a[guess], b[guess], miles[guess], owner[guess], stocked)
-            factor = np.where(sized, over, model.border_factors(a, b, a_state, b_state, operator, inches, strands, room))
-            inches[guess], strands[guess], factor[guess] = model.fitted(np.abs(q)[guess], inches[guess], strands[guess], factor[guess], miles[guess], owner[guess], stocked)
+            limit = pressed(inches)
+            built = model.designed(a, b, a_state, b_state, operator, miles, q, listed, model.resistance(miles, inches, strands, joints))
+            factor = np.where(sized, over, model.factors(a, b, a_state, b_state, operator, inches, strands, room, limit, built))
+            inches[guess], strands[guess], factor[guess] = model.fitted(np.abs(q)[guess], inches[guess], strands[guess], factor[guess], miles[guess], owner[guess], stocked, limit[guess])
     # A store gives back in winter what it took in over the summer, so over a year its lines look idle and get small pipes. Where a
     # month's gas can't get through, they are opened up just enough. The others are left alone: there gas takes an easier way, and
     # a wider pipe would only draw it off the way it goes over the year.
-    need = model.squeezed(count, a, b, model.room(inches, strands, factor) * np.where(guess, 1, MISLISTED), guess, months)
+    need = model.squeezed(count, a, b, model.room(inches, strands, factor, limit) * np.where(guess, 1, MISLISTED), guess, months)
     one = need > 0
-    inches[one], strands[one], factor[one] = model.fitted(need[one], inches[one], strands[one], factor[one], miles[one], owner[one], stocked)
+    inches[one], strands[one], factor[one] = model.fitted(need[one], inches[one], strands[one], factor[one], miles[one], owner[one], stocked, limit[one])
     notes["opened for a busy month"] = int(one.sum())
     k = model.resistance(miles, inches, strands, joints) / factor**2
     q[moving], potential, solved = model.flows(count, a[moving], b[moving], k[moving], put, last)
-    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, met=met, ended=ended, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, room=room, kinds=kinds, notes=notes, months=months, year=year, stores=stores, stations=stations, made=made, known=np.where(sized, by, owner != ""), inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())
+    return SimpleNamespace(lines=lines, nodes=nodes, links=links, origin=np.array(longest), drawn=drawn, report=report, crossed=crossed, met=met, ended=ended, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, room=room, kinds=kinds, notes=notes, months=months, year=year, stores=stores, stations=stations, made=made, known=np.where(sized, by, owner != ""), inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())

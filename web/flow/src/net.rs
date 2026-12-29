@@ -60,6 +60,12 @@ const TIGHT: f64 = 1e18;
 /// squared pressure. Real regulators sag by 2 to 5% of their pressure when a pilot works them, and this is 2.5%. Two that stand
 /// side by side share their load by it: without it no split between them would be likelier than another.
 const SAG: f64 = 0.05;
+/// The same for a listed station that gas reaches by several lines, each with compressors of its own here where a real one has one hall
+/// for all. Long lines share the load by their friction, and short ones have next to none, so a line counts as sagging by as much of
+/// this as its friction lacks. A station soon makes up most of it, as [`GAIN`] says, and is left at most 5% under the pressure it aims
+/// for. With nothing to share the load by, gas went round and round through a small station near Beaumont on a day of high demand, in by
+/// one of its lines and out by the next, and no step settled.
+const SHARING: f64 = 0.5;
 /// How fast gas moves at full flow through a metering run, m/s.
 const BRISK: f64 = 10.0;
 /// Pipe that carries less than this share of all the gas moving carries none: the balance is no surer of a flow than this.
@@ -77,6 +83,9 @@ const HALVINGS: u32 = 6;
 const SETTLED: f64 = 1e-7;
 /// The most gas a solve may lose track of at any one place, as a share of all the gas moving. Past it there is no answer.
 const LOST: f64 = 1e-4;
+/// Or when every law holds this closely where a round has come to, by [`Net::astray`]. A round that asks for much may still get all the way,
+/// and the next would only say so. It would ask for a few times as much as this at most, which is well under [`SETTLED`].
+const SURE: f64 = 1e-8;
 /// How close what every station adds must come to what its pressures and flow call for, in squared pressure over that of
 /// [`TOP`], before a step has settled.
 const NEAR: f64 = 1e-6;
@@ -84,6 +93,8 @@ const NEAR: f64 = 1e-6;
 const STALL: usize = 6;
 /// The most a settled step may have mislaid of the gas passing any place, as a share of all the gas moving.
 const MISLAID: f64 = 1e-6;
+/// How far above the pressure that it reaches a station with no power to spare aims, in squared pressure.
+const HAIR: f64 = 1e-9;
 /// Set on a corner, a pressure is put this share of itself past it, so that the next round takes the law beyond.
 const PAST: f64 = 1e-12;
 /// The same once a round asks for no more than [`LATE`], as the corner still moves a little with the flow. It is well under [`SETTLED`], or
@@ -94,6 +105,9 @@ const BEYOND: f64 = 4e-8;
 const ABREAST: f64 = 1e-5;
 /// Until a round asks for less than this, as [`SETTLED`] counts it, what overshoots is held back.
 const LATE: f64 = 1e-3;
+/// Until it asks for less than this, a pressure or a flow that turns back goes only part of the way. A regulator right at its limit with next to
+/// nothing through it can go from open to holding to shut and round again.
+const TURNS: f64 = 1e-4;
 /// A flow that a round asks to fall to a half of itself, give or take this share, is dying away.
 const HALF: f64 = 0.1;
 /// The least share of itself that a dying flow is taken to in one round.
@@ -109,6 +123,8 @@ const SOFT: f64 = 0.01;
 /// Rounds of the balance that may go straight to where they point. Borders can hand the gas over to each other for ever, so from here
 /// on each round goes only as far as saves work.
 const STRAIGHT: usize = 12;
+/// Where a border is on its curve and what its lines carry agree once they are this close, as a share of its room.
+const PLACED: f64 = 1e-6;
 /// The most that it pushes back, which is more than the stations along any line add. Gas that has no other way goes over against it.
 const PUSH: f64 = 50.0 * TOP * TOP;
 
@@ -135,7 +151,8 @@ struct Fit {
     lift: f64,
     /// Whether a regulator stands at the end of the run too, for the place it leads to may hold less than the one it comes from.
     regulates: bool,
-    /// How much less squared pressure it holds for each m³/s beyond its usual flow, where it stands between two levels of pressure.
+    /// How much less squared pressure it holds for each m³/s beyond its usual flow, where it stands between two levels of pressure or
+    /// shares its place with others.
     sag: f64,
     /// The flow it carries in the base state, m³/s, whichever way.
     usual: f64,
@@ -155,6 +172,11 @@ struct Spans {
     count: u32,
     ratio: f64,
     left: f64,
+}
+
+/// The largest of these either way. One that is no number leaves no bound on it.
+fn worst(all: &[f64]) -> f64 {
+    all.iter().fold(0.0, |m: f64, v| if v.is_nan() { f64::INFINITY } else { m.max(v.abs()) })
 }
 
 /// The move to make where the last one was `was` and the next is asked to be `now`. One that asks to go back further than it just came
@@ -554,6 +576,23 @@ impl Net {
         self.curve(g, self.over(g, q))
     }
 
+    /// What the lines over each border carry at these flows, standard m³/s, signed forward.
+    fn carried(&self, q: &[f64]) -> Vec<f64> {
+        (0..self.borders.len()).map(|g| self.over(g, q)).collect()
+    }
+
+    /// The head that full borders take off each run where each border `stands` on its curve.
+    fn takes(&self, stands: &[f64]) -> Vec<f64> {
+        let mut takes = vec![0.0; self.runs.len()];
+        for (g, border) in self.borders.iter().enumerate() {
+            let (push, _) = self.curve(g, stands[g]);
+            for &(i, way) in &border.runs {
+                takes[i] += way * push;
+            }
+        }
+        takes
+    }
+
     /// The same where its lines carry `over` between them. Nothing until they are nearly full.
     fn curve(&self, g: usize, over: f64) -> (f64, f64) {
         let most = self.bound[g];
@@ -564,6 +603,15 @@ impl Net {
         let (by, rate) = if past < soft { (stiff * (past + soft).powi(2) / (4.0 * soft), stiff * (past + soft) / (2.0 * soft)) } else { (stiff * past, stiff) };
         let levels = (-by / PUSH).exp(); // it levels off, and its rate never quite ends, so that no round loses sight of it
         ((PUSH * (1.0 - levels)).copysign(over), rate * levels)
+    }
+
+    /// Where every border goes on its curve from where it `stands`, once a round has its lines carry `carried`, and how far that is from
+    /// either, as a share of its room.
+    fn moves(&self, stands: &[f64], carried: &[f64]) -> (Vec<f64>, f64) {
+        let next: Vec<f64> = (0..stands.len()).map(|g| self.goes(g, stands[g], carried[g])).collect();
+        let far = next.iter().zip(stands).zip(carried).zip(&self.bound).map(|(((next, was), over), most)| (next - over).abs().max((next - was).abs()) / most);
+        let most = far.fold(0.0, f64::max);
+        (next, most)
     }
 
     /// Where border `g` goes on its curve from `at`, once a round that took the curve for a straight line there has its lines carry `over`. The
@@ -761,16 +809,18 @@ impl Net {
         let mut report = Report::default();
         self.bound = self.borders.iter().map(|b| b.room).collect();
         let every: Vec<usize> = (0..self.borders.len()).collect();
-        let over = |net: &Net, q: &[f64]| -> Vec<f64> { every.iter().map(|&g| net.over(g, q)).collect() };
         // A network that was balanced before goes on from there. For a new one, no push is guessed from flows that may be far off.
-        let mut stands =
-            if self.stands.is_empty() { over(self, &q).iter().zip(&self.bound).map(|(v, most)| v.clamp(-most, *most)).collect() } else { self.stands.clone() };
+        let mut stands = if self.stands.is_empty() {
+            self.carried(&q).iter().zip(&self.bound).map(|(v, most)| v.clamp(-most, *most)).collect()
+        } else {
+            self.stands.clone()
+        };
         let mut asked = vec![0.0; q.len()]; // how far the last round wanted each run's flow to move
         let mut asks = 1.0; // and all of them together, as a share of all that flows
         for round in 1..=80 {
             let down = round > STRAIGHT && !every.is_empty();
             if down {
-                stands = over(self, &q);
+                stands = self.carried(&q);
             }
             let mut w = vec![0.0; q.len()];
             let mut spare = vec![0.0; q.len()];
@@ -809,7 +859,7 @@ impl Net {
                 self.shape.filled.solve(&self.runs, &straight, &vec![(1.0, 1.0); q.len()], &extra, &right)?
             };
             let new = straight.flows(&self.runs, &self.potential);
-            let carried = over(self, &new);
+            let carried = self.carried(&new);
             let by = if down && asks > 1e-6 {
                 let lines: f64 = (0..q.len()).map(|i| (new[i] - q[i]) * spare[i]).sum();
                 let borders: f64 = every.iter().map(|&g| self.push(g, &q).0 * (carried[g] - stands[g])).sum();
@@ -818,9 +868,8 @@ impl Net {
                 1.0
             };
             let pushes = every.iter().any(|&g| self.curve(g, stands[g]).0 != 0.0);
-            let next: Vec<f64> = every.iter().map(|&g| self.goes(g, stands[g], carried[g])).collect();
             // The flows can be right before the push that they need is.
-            let moves = every.iter().map(|&g| (next[g] - carried[g]).abs().max((next[g] - stands[g]).abs()) / self.bound[g]).fold(0.0, f64::max);
+            let (next, moves) = self.moves(&stands, &carried);
             stands = next;
             let (mut change, mut total) = (0.0, 0.0);
             for ((q, new), asked) in q.iter_mut().zip(new).zip(&mut asked) {
@@ -833,7 +882,7 @@ impl Net {
             report.rounds = round;
             // A full border is so stiff that rounding alone moves the flows by more than it does elsewhere.
             let enough = if pushes { 1e-7 } else { 1e-8 };
-            if asks <= enough && (down || moves < 1e-6) {
+            if asks <= enough && (down || moves < PLACED) {
                 break;
             }
             if round == 80 && asks > 1e-5 {
@@ -850,13 +899,37 @@ impl Net {
 
     /// The largest gap at any place as a share of `scale`, all the gas moving. More than [`LOST`] is refused.
     fn accounted(&self, q: &[f64], put: &[f64], scale: f64) -> Result<f64, Refused> {
-        let lost = self.gap(q, put, None) / scale;
+        let lost = self.gap(q, put) / scale;
         if lost > LOST { Err(format!("the solve lost track of {:.2}% of the gas", lost * 100.0)) } else { Ok(lost) }
     }
 
-    /// The largest gap at any place between flows and what is put in, less what the place stores. A flow that is no number
-    /// leaves no bound on it.
-    fn gap(&self, q: &[f64], put: &[f64], stored: Option<&[f64]>) -> f64 {
+    /// The largest gap at any place between flows and what is put in.
+    fn gap(&self, q: &[f64], put: &[f64]) -> f64 {
+        worst(&self.short(q, put, None))
+    }
+
+    /// How far flows `q` and pressures `p` are from the law of every run, and from every place keeping its gas, when each place is `short` of
+    /// so much and its store `grows` so fast with its squared pressure: what putting the worst of them right by itself would take, as
+    /// a share of all the gas moving or of [`TOP`].
+    fn astray(&self, p: &[f64], q: &[f64], began: &[f64], short: &[f64], grows: &[f64], dt: f64) -> f64 {
+        let (scale, takes) = (self.throughput(), self.takes(&self.carried(q)));
+        let (mut off, mut eases) = (vec![0.0; q.len()], vec![0.0; p.len()]);
+        for (i, r) in self.runs.iter().enumerate().filter(|(i, _)| !self.fit[*i].shut) {
+            let (f, (add, _, falls), (h, slope)) = (&self.fit[i], self.work(i, p[self.outlet(i)].powi(2), q[i], began[i]), self.law(i, q[i]));
+            let gives = 1.0 / (slope + falls);
+            off[i] = (p[r.a].powi(2) * (1.0 - f.tilt) - p[r.b].powi(2) * (1.0 + f.tilt) + f.way * add - takes[i] - h) * gives / scale;
+            eases[r.a] += gives;
+            eases[r.b] += gives;
+        }
+        let rises = (0..p.len()).map(|i| {
+            let bend = -self.wants(i) * self.share(i, p[i]).1 * 0.5 / p[i];
+            short[i] / (eases[i] + grows[i] / dt + bend) / (2.0 * p[i] * TOP)
+        });
+        worst(&off).max(worst(&rises.collect::<Vec<f64>>()))
+    }
+
+    /// What each place is short of: what is put in, less what flows on and what the place stores.
+    fn short(&self, q: &[f64], put: &[f64], stored: Option<&[f64]>) -> Vec<f64> {
         let mut left = put.to_vec();
         for (r, q) in self.runs.iter().zip(q) {
             left[r.a] -= q;
@@ -867,7 +940,7 @@ impl Net {
                 *l -= s;
             }
         }
-        left.iter().fold(0.0, |m: f64, v| if v.is_nan() { f64::INFINITY } else { m.max(v.abs()) })
+        left
     }
 
     /// Every place once, each after the places its gas comes from. Where gas is driven round in a circle there is no such
@@ -958,13 +1031,11 @@ impl Net {
                 self.aim[i] = most;
                 square[i] = if self.station[i] {
                     let near: Vec<usize> = into[i].iter().copied().filter(|&x| pass < AROUND || !late(x)).collect();
-                    let (at, stops) = self.reach(i, &near, (main, p), &square, ahead[i]).unwrap_or_else(|| {
+                    let (at, aim) = self.reach(i, &near, (main, p), &square, ahead[i]).unwrap_or_else(|| {
                         self.supposed += 1;
-                        (wanted, true)
+                        (wanted, wanted)
                     });
-                    if stops {
-                        self.aim[i] = at; // or the side streams would push on past what the main one can follow
-                    }
+                    self.aim[i] = aim; // the most would have the side streams push on past what the main one can follow
                     at
                 } else if round[i] || p < most / RATIO.powi(2) {
                     self.supposed += 1;
@@ -991,7 +1062,7 @@ impl Net {
             let shut = self.fit[i].shut;
             let tilt = (GRAVITY * (self.height[r.b] - self.height[r.a]) / self.gas.zrt).tanh();
             let both = square[r.a] + square[r.b];
-            let (h, _) = r.head(&self.gas, self.flow[i]);
+            let (h, slope) = r.head(&self.gas, self.flow[i]);
             let along = if self.flow[i] < 0.0 { -1.0 } else { 1.0 };
             let (from, to) = if along > 0.0 { (r.a, r.b) } else { (r.b, r.a) };
             let (up, down) = (square[from], square[to]);
@@ -1003,10 +1074,13 @@ impl Net {
             if regulates {
                 (fit.way, fit.count) = (along, 1.0);
             }
-            if self.top[to] != self.top[from] {
+            let apart = self.top[to] != self.top[from];
+            if apart || (self.station[to] && into[to].len() > 1) {
                 let area = std::f64::consts::PI / 4.0 * r.bore * r.bore * r.pipes;
                 let full = BRISK * area * self.top[to].min(self.top[from]) / (self.gas.zrt * self.gas.rho);
-                (fit.sag, fit.usual, fit.tight) = (SAG * self.top[to].powi(2) / full, self.flow[i].abs(), TIGHT / r.k);
+                let sag = if apart { SAG } else { SHARING } * self.top[to].powi(2) / full;
+                (fit.sag, fit.usual) = (if apart { sag } else { (sag - slope).max(0.0) }, self.flow[i].abs());
+                fit.tight = if apart { TIGHT / r.k } else { 0.0 };
             }
             if self.flow[i].abs() <= still {
                 fit.valve = 1e15; // nothing moves here: a closed valve between two pressures
@@ -1122,12 +1196,15 @@ impl Net {
         RATIO * (self.top[to] / self.top[from]).max(1.0)
     }
 
-    /// The squared pressure at which station `i` delivers what `runs` bring it with its listed horsepower, and whether it is held there with
-    /// power to spare. `main` is the largest stream and the squared pressure that it comes with, and `ahead` what gets the gas on from here.
+    /// The squared pressure at which station `i` delivers what `runs` bring it with its listed horsepower, and the one it aims for. That is the
+    /// same where it has power to spare, and the most that its place may hold where it needs others in a row with it and still falls short.
+    /// Where it has no power left by itself it is a hair more: were both the same, its two limits would meet right where the network starts,
+    /// and rounding would say which of them a step begins on. `main` is the largest stream and the squared pressure that it comes with, and
+    /// `ahead` what gets the gas on from here.
     /// What the station can do by itself comes first, and is enough if the gas gets on from it. If not, the run needs several stations in a
     /// row, and `i` is the last of them and works for itself alone. The others are only supposed, so they lift the gas no further than it
     /// needs. None if even the least that a line is let fall to asks for more than the station has: another must then stand beside it.
-    fn reach(&self, i: usize, runs: &[usize], main: (usize, f64), square: &[f64], ahead: (f64, bool)) -> Option<(f64, bool)> {
+    fn reach(&self, i: usize, runs: &[usize], main: (usize, f64), square: &[f64], ahead: (f64, bool)) -> Option<(f64, f64)> {
         let (most, least, listed) = (self.top[i].powi(2), self.top[i].powi(2) / RATIO.powi(2), self.listed[i]);
         let needs = |down: f64, single: bool| -> f64 {
             let each = runs.iter().map(|&x| {
@@ -1160,13 +1237,13 @@ impl Net {
         let alone = most.min(self.lift(self.runs[main.0].a + self.runs[main.0].b - i, i).powi(2) * main.1 * (1.0 - 1e-9));
         if alone >= enough && (listed <= 0.0 || needs(enough, true) <= listed) {
             let at = if listed > 0.0 { highest(enough, alone, true) } else { alone };
-            return Some((at, at < most));
+            return Some((at, if at < alone { (at * (1.0 + HAIR)).min(most) } else { at }));
         }
         let high = if ahead.1 { enough } else { most };
         if listed <= 0.0 || needs(high, false) <= listed {
-            return Some((high, high < most));
+            return Some((high, high));
         }
-        (needs(least, false) <= listed).then(|| (highest(least, high, false), false))
+        (needs(least, false) <= listed).then(|| (highest(least, high, false), most))
     }
 
     /// The place a run's stations deliver into; b for a plain pipe.
@@ -1274,6 +1351,21 @@ impl Net {
         if watts > 0.0 && part > 0.0 { watts / compression(&self.gas, 1.0, 1.0, (1.0 - part).powf(-0.5)) } else { f64::INFINITY }
     }
 
+    /// The same for one that sags. Under its usual flow it holds more the less comes, so its corner is looked for at the corner's own flow.
+    fn sagging(&self, i: usize, down: f64, began: f64) -> f64 {
+        let f = &self.fit[i];
+        let last = self.corner(i, down, began);
+        if f.sag <= 0.0 || last >= f.usual {
+            return last;
+        }
+        let (mut low, mut high) = (0.0, f.usual);
+        for _ in 0..50 {
+            let q = 0.5 * (low + high);
+            if q < self.corner(i, down, began + f.sag * (f.usual - q)) { low = q } else { high = q }
+        }
+        high
+    }
+
     /// Stops each pressure on its way from `p` to `new` at the first corner beyond which its place answers more steeply: where
     /// a station there begins to hold, coming from either side, and halfway up the ramp of what the place takes or gives. A
     /// straight line drawn from one side of a corner says nothing of the other, and rounds that leap it can leap back for ever.
@@ -1340,7 +1432,9 @@ impl Net {
         }
         let (from, to) = corners;
         let (was, now) = (f.way * q, f.way * new);
-        let leaps = (was < from * (1.0 - 1e-9) && now > to) || (was > from * (1.0 + 1e-9) && now < to);
+        // One that sags can have a corner on either side of its usual flow, and going from one to the other is no leap over either.
+        let same = f.sag <= 0.0 || (from < f.usual) == (to < f.usual);
+        let leaps = same && ((was < from * (1.0 - 1e-9) && now > to) || (was > from * (1.0 + 1e-9) && now < to));
         if from.is_finite() && to.is_finite() && leaps { f.way * to } else { new }
     }
 
@@ -1449,6 +1543,9 @@ impl Net {
         let scale = self.throughput();
         let (mut stride, mut least, mut stalled): (f64, f64, usize) = (1.0, f64::INFINITY, 0);
         let (mut went, mut ran) = (vec![0.0; n], vec![0.0; q.len()]); // how the last round moved each pressure and each flow
+        // Where each border is on its curve. Taken from the flows of every round, one that fills in a step went from no push to far too much
+        // and back, for ever.
+        let mut stands = self.carried(&q);
         for round in 1..=ROUNDS {
             let (mut gives, mut spare, mut feels) = (vec![0.0; q.len()], vec![0.0; q.len()], vec![(0.0, 0.0); q.len()]);
             let mut felt = vec![(1.0, 1.0); q.len()]; // how much of a change in a run's flow each of its ends feels
@@ -1472,7 +1569,6 @@ impl Net {
                 stays[i] = self.swells(i, down.sqrt(), falls) / dt;
                 felt[i] = if f.way > 0.0 { (1.0, 1.0 - stays[i]) } else { (1.0 + stays[i], 1.0) };
             }
-            let stands: Vec<f64> = (0..self.borders.len()).map(|g| self.over(g, &q)).collect();
             let straight = self.straight(&q, &gives, &spare, &feels, &stands);
             for (i, (r, still)) in self.runs.iter().zip(&straight.still).enumerate().filter(|(i, _)| !self.fit[*i].shut) {
                 right[r.a] -= still;
@@ -1489,13 +1585,9 @@ impl Net {
             }
             let square = self.shape.filled.solve(&self.runs, &straight, &felt, &extra, &right)?;
             let flows = straight.flows(&self.runs, &square);
-            let mut takes = vec![0.0; if self.borders.is_empty() { 0 } else { q.len() }]; // the head that full borders take off each run
-            for (g, border) in self.borders.iter().enumerate() {
-                let (push, _) = self.push(g, &flows);
-                for &(i, way) in &border.runs {
-                    takes[i] += way * push;
-                }
-            }
+            let (next, moves) = self.moves(&stands, &self.carried(&flows));
+            stands = next;
+            let takes = self.takes(&stands);
             let mut new: Vec<f64> = square.iter().map(|s| s.max(floor * floor).sqrt()).collect();
             // What this round asks for, the whole of it. When several rounds running ask for no less, they are going round in a
             // circle, and shorter strides end it. Strides lengthen again while rounds close in.
@@ -1508,7 +1600,7 @@ impl Net {
             } else {
                 (least, stalled, stride) = (asks, 0, (0.5 * stride).max(1.0 / 16.0));
             }
-            let goes = |was: f64, now: f64| stride * if asks > LATE { turned(was, now) } else { now };
+            let goes = |was: f64, now: f64| stride * if asks > TURNS { turned(was, now) } else { now };
             for ((new, p), went) in new.iter_mut().zip(&p).zip(&went) {
                 *new = p + goes(*went, *new - p);
             }
@@ -1518,10 +1610,8 @@ impl Net {
             }
             for (i, r) in self.runs.iter().enumerate().filter(|(i, _)| !self.fit[*i].shut) {
                 let (f, to) = (&self.fit[i], self.outlet(i));
-                let push = square[r.a] * (1.0 - f.tilt) - square[r.b] * (1.0 + f.tilt) + f.way * self.kept(i, adds[i] + f.part * square[to])
-                    - takes.get(i).unwrap_or(&0.0);
-                let holds = began[i] + (f.sag * (f.usual - f.way * q[i])).max(0.0);
-                let corners = (self.corner(i, p[to] * p[to], holds), self.corner(i, new[to] * new[to], holds));
+                let push = square[r.a] * (1.0 - f.tilt) - square[r.b] * (1.0 + f.tilt) + f.way * self.kept(i, adds[i] + f.part * square[to]) - takes[i];
+                let corners = (self.sagging(i, p[to] * p[to], began[i]), self.sagging(i, new[to] * new[to], began[i]));
                 // Where a station adds more the higher its delivery, the push isn't settled yet and the square says nothing.
                 let asked = if f.part > 0.0 { flows[i] - q[i] } else { fades(ran[i], flows[i] - q[i], q[i]) };
                 let next = self.halt(i, q[i], q[i] + goes(ran[i], asked), push, corners);
@@ -1536,14 +1626,16 @@ impl Net {
                 self.fit[i].now = self.fit[i].way * now;
             }
             // What is asked for, and not what was done of it: a run held at a corner may stand still with far to go.
-            if asks >= SETTLED || off >= NEAR * TOP * TOP {
+            if asks > LATE || off >= NEAR * TOP * TOP || moves > PLACED {
                 continue;
             }
             let served: Vec<f64> = (0..n).map(|i| self.share(i, p[i]).0).collect();
             let put: Vec<f64> = (0..n).map(|i| self.wants(i) * served[i]).collect();
-            let stored: Vec<f64> = self.stored(&p).0.iter().zip(&held).map(|(now, was)| (now - was) / dt).collect();
-            let imbalance = self.gap(&q, &put, Some(&stored)) / scale;
-            if imbalance < MISLAID {
+            let (gas, grows) = self.stored(&p);
+            let stored: Vec<f64> = gas.iter().zip(&held).map(|(now, was)| (now - was) / dt).collect();
+            let short = self.short(&q, &put, Some(&stored));
+            let imbalance = worst(&short) / scale;
+            if (asks < SETTLED && imbalance < MISLAID) || (imbalance < SURE && self.astray(&p, &q, &began, &short, &grows, dt) < SURE) {
                 (self.pressure, self.flow, self.served) = (p, q, served);
                 return Ok(Some(Report { rounds: round, imbalance }));
             }

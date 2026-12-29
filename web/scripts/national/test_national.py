@@ -22,6 +22,7 @@ import canada
 import check
 import facts
 import fit
+import gasnet
 import model
 import names
 import network
@@ -99,7 +100,7 @@ class Joining(unittest.TestCase):
         return len(components(len(nodes), links)[0]), nodes, links, report
 
     def test_a_line_that_now_carries_oil_is_not_read_as_gas(self):
-        rows = [("gas", 1, "Pony Express Pipeline"), ("gas", 2, "Rockies Express Pipeline"), ("crude", 1, "Tallgrass Energy")]
+        rows = [("gas", 1, "Pony Express Pipeline"), ("gas", 2, "Rockies Express Pipeline"), ("crude", 1, "Tallgrass Energy"), ("gas", 3, "Trailblazer Pipeline Co")]
         with tempfile.TemporaryDirectory() as folder:
             db = sqlite3.connect(os.path.join(folder, "map.sqlite"))
             db.execute("CREATE TABLE features (layer, feature, operator, label)")
@@ -110,8 +111,10 @@ class Joining(unittest.TestCase):
             db.commit()
             db.close()
             got = network.load(os.path.join(folder, "map.sqlite"))
-            self.assertEqual(network.converted(os.path.join(folder, "map.sqlite")), 1)
-        self.assertEqual([(layer, x.operator) for layer in network.LAYERS for x in got[layer]], [("gas", "Rockies Express Pipeline"), ("crude", "Tallgrass Energy")])
+            # Trailblazer's has carried carbon dioxide since 2025, so the years before it still have it.
+            self.assertEqual([network.converted(os.path.join(folder, "map.sqlite"), year) for year in (2024, 2025)], [1, 2])
+        self.assertEqual([(layer, x.operator) for layer in network.LAYERS for x in got[layer]], [("gas", "Rockies Express Pipeline"), ("gas", "Trailblazer Pipeline Co"), ("crude", "Tallgrass Energy")])
+        self.assertEqual([x.until for x in got["gas"]], [np.inf, 2024])
 
     def test_a_branch_that_stops_just_short_is_joined(self):
         # Its nearest point on the main line isn't a vertex, so the main line must be cut there.
@@ -802,6 +805,58 @@ class ByState(unittest.TestCase):
         own = model.capacity(inches, strands)
         room = {("ALPHA", "CO", "KS"): 2 * own[1], ("BRAVO", "CO", "KS"): 0.5 * own[2], ("CHARLIE", "CO", "KS"): 9.0}
         np.testing.assert_allclose(model.border_factors(a, b, s, t, operator, inches, strands, room), [2, 2, 0.5, 1])
+
+    def test_a_yard_of_small_pipe_at_a_border_widens_no_other(self):
+        # Alpha's 36-inch trunk runs through Kansas and Colorado, and its last yards into Utah were given its 12-inch pipe.
+        a, b, operator = np.arange(3), np.arange(1, 4), np.array(["ALPHA"] * 3)
+        s, t = np.array(["KS", "CO", "CO"]), np.array(["CO", "CO", "UT"])
+        inches, strands, miles, limit = np.array([36.0, 36.0, 12.0]), np.ones(3), np.array([100.0, 100.0, 0.01]), np.full(3, 1000.0)
+        reported = {("ALPHA", "CO", "KS"): 1000.0, ("ALPHA", "CO", "UT"): 1000.0}
+        built = model.designed(a, b, s, t, operator, miles, np.ones(3), {("ALPHA", "KS", "CO"): 1000.0, ("ALPHA", "CO", "UT"): 1000.0}, model.resistance(miles, inches, strands))
+        np.testing.assert_allclose(built, 1000, rtol=1e-6)
+        self.assertGreater(model.border_factors(a, b, s, t, operator, inches, strands, reported)[1], 3)
+        got = model.factors(a, b, s, t, operator, inches, strands, reported, limit, built)
+        self.assertLess(got[0], 1)
+        self.assertEqual(got[1], 1)
+        self.assertAlmostEqual(got[2] * model.room(inches, strands, 1)[2] / model.DAY, 1000, 6)
+
+    def test_a_line_at_a_higher_pressure_needs_less_pipe_for_the_same_gas(self):
+        # 3,000 million cubic feet a day are too much for one 36-inch pipe at 1,000 lb/in², however close the stations, and not at 2,000.
+        a, b, s, t = np.array([0]), np.array([1]), np.array(["KS"]), np.array(["CO"])
+        alone = lambda limit: model.factors(a, b, s, t, np.array(["ALPHA"]), np.array([36.0]), np.ones(1), {}, np.array([limit]), np.array([3000.0]))[0]
+        self.assertAlmostEqual(alone(1000.0), 3000 * model.DAY / model.room(np.array([36.0]), 1, 1)[0], 9)
+        self.assertGreater(alone(1000.0), 1.5)
+        self.assertEqual(alone(2000.0), 1)
+        # The same for what comes down the line, which is what `fitted` sees to.
+        stocked, flow = {"x": {36: 1000.0}}, np.array([3000 * model.DAY])
+        pipes = [model.fitted(flow, np.array([36.0]), np.ones(1, int), np.ones(1), np.array([40.0]), np.array(["x"]), stocked, np.array([limit]))[1][0] for limit in (1000.0, 2000.0)]
+        self.assertEqual(pipes, [2, 1])
+
+    @unittest.skipUnless(os.environ.get("NATIONAL_TWIN"), "NATIONAL_TWIN is not set")
+    def test_no_company_has_far_more_gas_pipe_on_the_map_than_it_reports(self):
+        # Until 28 December 2026 a listed capacity widened a company's pipe all over a state, and the map had 17,276 miles too many.
+        data = os.path.join(os.path.dirname(network.ADDED))
+        lines, l, _ = fit.unpack(f"{data}/lines.bin.gz")
+        with open(f"{data}/facts.json") as f:
+            who = [names.key(c["name"]) for c in json.load(f)["companies"]]
+        states = facts.States(os.environ["NATIONAL_TWIN"])
+        reported = {k: v for (layer, k), v in facts.sizes(os.environ["NATIONAL_TWIN"], states.names).items() if layer == "gas"}
+        # A line over a border is tagged with the state it starts in, and counts here for the one its middle is in: Kern River's from Primm in
+        # Nevada runs on for 98 miles in California.
+        nodes, inner, starts = (l[k].astype(int) for k in ("nodes", "inner", "istart"))
+        middle = [(inner[(first + last) // 2 * 2 :][:2] if last > first else (nodes[2 * a : 2 * a + 2] + nodes[2 * b : 2 * b + 2]) / 2) * lines["unit"] for a, b, first, last in zip(l["a"][: lines["gas"]].astype(int), l["b"].astype(int), starts, starts[1:])]
+        lies = states.of([network.lonlat(*xy) for xy in middle])
+        has, drawn = Counter(), Counter()
+        for c, s, by, m, n in zip(l["company"][: lines["gas"]], l["state"], lies, l["miles"] / 1000, l["strands"]):
+            where = gasnet.FILED_BY.get(who[c], who[c]), by or lines["states"][s]
+            has[where] += m * n
+            drawn[where] += m
+        told = {(o, s): sum(sizes.values()) for o, by in reported.items() for s, sizes in by.items() if (o, s) in has}
+        over = {w: has[w] - max(told[w], drawn[w]) for w in told}
+        self.assertLess(sum(v for v in over.values() if v > 0), 0.05 * sum(told.values()))
+        # Alliance has one pipe, and moves its gas at 1,935 lb/in². Gas Transmission Northwest has two through Oregon, and Kern River two through Nevada.
+        for where in (("ALLIANCE", "ND"), ("ALLIANCE", "IA"), ("GAS TRANSMISSION NORTHWEST", "OR"), ("KERN RIVER", "NV")):
+            self.assertLess(over[where], 0.1 * told[where], where)
 
     def test_a_trunk_stands_out_by_its_listed_capacity_even_when_quiet(self):
         # Kansas (0) to Colorado (1), on through Colorado to 2, then into Utah (3). At 1 a branch of 50 miles leads off to 4.

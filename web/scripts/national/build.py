@@ -239,6 +239,11 @@ def on_line(beside, at, lines, reach, alone=True, watts=0, carries=None):
     return max(about, key=lambda f: (min(1, DOUBLING * abs(carries[f[1]]) / watts) * math.exp((near[0][0][0] - f[0]) / ASTRAY), -f[0]))
 
 
+def away(n, link, at):
+    """How far a point is from a link, metres."""
+    return Beside([0], [n.links[link][3]]).nearest([0], albers(*at))[0]
+
+
 def stood(n, standing):
     """Finds where each station stands on its own company's line, and cuts the line there. By now the gas is shared out and every pipe has
     its size, and a cut changes neither: it only lets the pressure be raised where it really is. Returns {station: (metres off, link, node)}
@@ -279,8 +284,10 @@ def stood(n, standing):
         parent += [link] * (len(n.links) - were)
         pieces[link] = link, *range(were, len(n.links))
         spots |= {i: (spots[i][0], link, where[first]) for i, first in whose.items()}
-    # Each is on the piece that its place is an end of, one that was at the line's end before it was cut among them.
-    spots = {i: (metres, next(j for j in pieces.get(link, (link,)) if node in n.links[j][1:3]), node) for i, (metres, link, node) in spots.items()}
+    # Each is on the piece that its place is an end of, one that was at the line's end before it was cut among them, and that it stands by.
+    for i, (metres, link, node) in spots.items():
+        ends = [j for j in pieces.get(link, (link,)) if node in n.links[j][1:3]]
+        spots[i] = metres, min(ends, key=lambda j: away(n, j, standing[i]["at"])) if len(ends) > 1 else ends[0], node
     made = len(n.nodes) - nodes
     n.state = np.concatenate([n.state, n.states.of([p[:2] for p in n.nodes[nodes:]])]) if made else n.state
     n.group = np.concatenate([n.group, n.count + np.arange(made)])
@@ -378,14 +385,24 @@ def placed(put, places, cut):
     return out
 
 
-def lifted(n, places, runs, run, cut, g, link):
-    """The level of a cut place that a compressor station pushes gas into, which is the highest that its own company's pipe is on, and
-    the link it belongs to there: the one it stands by, or if that is on a lower level, one of the company's that isn't."""
+def lifted(n, places, runs, run, cut, g, link, watts=0, off=lambda link: 0):
+    """The level of a cut place that a compressor station pushes gas into, and the link it belongs to there: the one it stands by, or if that
+    is on another level, the one of its company's that is the least `off`. It is the highest level that the company's own pipe is on, but not
+    one with next to no gas for the station: there the gas could take half as much of its power as on any other, or more."""
     ours = np.flatnonzero((run >= 0) & ((n.a == g) | (n.b == g)) & (n.operator == n.operator[link]))
-    ends = [(end, int(i)) for i in ours for end in runs[run[i]][:2] if places[end] == g]
-    level = max([end for end, _ in ends] or cut, key=cut.index)
-    on = [i for end, i in ends if end == level]
-    return level, link if link in on or not on else on[0]
+    on = defaultdict(list)
+    for i in ours:
+        for end in runs[run[i]][:2]:
+            if places[end] == g:
+                on[end].append(int(i))
+    if not on:
+        return max(cut, key=cut.index), link
+    # What passes a level is what its lines bring or what they take away, whichever is more.
+    into = {end: [n.q[i] * (1 if n.b[i] == g else -1) for i in links] for end, links in on.items()} if watts else {}
+    passes = {end: max(sum(max(v, 0) for v in q), sum(max(-v, 0) for v in q)) for end, q in into.items()}
+    takes = {end: min(1, DOUBLING * passes[end] / watts) if watts else 1 for end in on}
+    level = max((end for end in on if takes[end] >= max(takes.values()) / 2), key=cut.index)
+    return level, link if link in on[level] else min(on[level], key=off)
 
 
 def calendar(n, places, cut, path):
@@ -524,7 +541,7 @@ def main(twin, sources, out):
 
     lay("gas", n.lines, n.nodes, n.links, n.miles, n.inches, n.strands, n.known, [n.state[a] or n.state[b] for _, a, b, _ in n.links])
     gas_links = len(n.links)
-    totals["gas"] = {"features": len({l.feature for l in n.lines if not l.system}), "miles": float(n.miles.sum()), "sized": float(n.miles[n.known > 0].sum()), "listed": float(n.miles[facts.on_list(n.known)].sum()), "limited": float(n.miles[limit > 0].sum())}
+    totals["gas"] = {"features": len({n.lines[l[0]].feature for l in n.links if not n.lines[l[0]].system}), "miles": float(n.miles.sum()), "sized": float(n.miles[n.known > 0].sum()), "listed": float(n.miles[facts.on_list(n.known)].sum()), "limited": float(n.miles[limit > 0].sum())}
     for layer in LAYERS[1:]:
         layer_nodes, links, joins, miles, operator, inches, strands, known, moved, state = liquid(twin, layer, drawn[layer], n.states, sizes, barrels)
         lay(layer, drawn[layer], layer_nodes, links, miles, inches, strands, known, state)
@@ -567,7 +584,10 @@ def main(twin, sources, out):
         steps = cut.get(number[g])
         k = number[g]
         if steps:
-            k, listed[i]["link"] = lifted(n, places, runs, run, steps, g, listed[i]["link"])
+            off = lambda link: away(n, link, standing[i]["at"])
+            k, link = lifted(n, places, runs, run, steps, g, listed[i]["link"], (standing[i]["hp"] or 0) * HP, off)
+            if link != listed[i]["link"]:
+                listed[i] |= {"link": link, "metres": round(off(link))}
         listed[i]["place"] = k
         power[k] = power.get(k, 0) + (standing[i]["hp"] or 0)
     first = np.zeros(n.count, int)
@@ -610,9 +630,12 @@ def main(twin, sources, out):
     p.add("istart", "I", starts, 1)
     p.add("inner", "i", np.array(inner).ravel(), 2)
     p.add("nodes", "i", np.array(nodes).ravel(), 2)
+    # The drawing has lines that carry no gas now, so its links have other numbers: from each first link here on, they count up from the second.
+    ahead = [0, *(np.flatnonzero(np.diff(n.origin) != 1) + 1)]
+    origin = [[int(i), int(n.origin[i])] for i in ahead]
     # The box of the lower 48: everything but Alaska's lines.
     xy = np.array(nodes)[[a for a, s in zip(columns["a"], columns["state"]) if codes[s] != "AK"]] * UNIT
-    line_bytes = p.write(f"{out}/lines.bin.gz", {"links": len(columns["a"]), "nodes": len(nodes), "gas": gas_links, "cut": parent, "unit": UNIT, "layers": LAYERS, "states": codes, "lower48": [int(v) for v in (*xy.min(0), *xy.max(0))]})
+    line_bytes = p.write(f"{out}/lines.bin.gz", {"links": len(columns["a"]), "nodes": len(nodes), "gas": gas_links, "drawn": origin, "cut": parent, "unit": UNIT, "layers": LAYERS, "states": codes, "lower48": [int(v) for v in (*xy.min(0), *xy.max(0))]})
 
     got = check.between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.group_state)
     truth, room, lost = check.reported(twin, n.states.names, n.account)
@@ -646,7 +669,7 @@ def main(twin, sources, out):
                   for layer in LAYERS for s, o, r in sorted({(l.system, l.operator, l.route) for l in drawn[layer] if l.system})],
         "checks": {
             "without_a_line": network.shapeless(f"{twin}/Geography.sqlite"),
-            "converted": network.converted(f"{twin}/Geography.sqlite"),
+            "converted": network.converted(f"{twin}/Geography.sqlite", facts.YEAR),
             "in_one_piece": round(one_piece(n), 4),
             "error": round(check.error(got, truth), 4),
             # EIA's state accounts and its border flows don't agree with each other, so no flow could score nothing.

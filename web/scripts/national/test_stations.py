@@ -147,6 +147,14 @@ class Standing(unittest.TestCase):
         self.assertEqual({spots[0][1], spots[3][1]}, {0, 2})
         self.assertGreater(n.miles.min(), 1)
 
+    def test_a_station_just_past_the_cut_for_another_is_on_the_piece_it_stands_by(self):
+        n = self.network()
+        rows = [self.station(0.25), self.station(0.255), self.station(0.5), self.station(0.505)]
+        spots, parent = build.stood(n, rows)
+        self.assertEqual((len(parent), spots[0][2] == spots[1][2], spots[2][2] == spots[3][2]), (2, True, True))
+        for i, (_, link, _) in spots.items():
+            self.assertLess(build.away(n, link, rows[i]["at"]), 40)
+
     def test_a_station_within_two_miles_of_a_joint_stands_at_it(self):
         def network_of(*ends):
             nodes = [(-100.0, 40.0, "end"), *((*p, "end") for p in ends)]
@@ -258,9 +266,12 @@ class Shipped(unittest.TestCase):
         cut, called = self.head["cut"], finer.names(DATA)
         with gzip.open(f"{DATA}/listed.json.gz") as f:
             said = json.load(f)
-        self.assertEqual(self.head["gas"], said["gas"]["links"] + len(cut))
+        # Lines that carry no gas now are on the drawing and not here.
+        count = self.head["gas"] - len(cut)
+        self.assertGreater(count, 0.99 * said["gas"]["links"])
+        self.assertLess(count, said["gas"]["links"])
         for i, whole in enumerate(cut):
-            i += said["gas"]["links"]
+            i += count
             self.assertEqual(called.get(i), called.get(whole))
             self.assertEqual([self.lines[c][i] for c in ("company", "inches", "known", "feature")], [self.lines[c][whole] for c in ("company", "inches", "known", "feature")])
         # The other products come after the gas, and their names with them.
@@ -269,6 +280,10 @@ class Shipped(unittest.TestCase):
             self.assertEqual({i: n for i, n in called.items() if first <= i < first + said[layer]["links"]}, {first + i: n for i, n in said[layer]["called"]})
             first += said[layer]["links"]
         self.assertEqual(first, self.head["links"])
+        # A name stays with its own line, though others before it on the drawing are gone.
+        named = {i: n for i, n in called.items() if i < self.head["gas"]}
+        self.assertGreaterEqual(len(named), len(said["gas"]["called"]))
+        self.assertEqual([(n, self.company[self.lines["company"][i]]) for i, n in named.items() if not self.company[self.lines["company"][i]].startswith(n)], [])
 
     @unittest.skipUnless(SOURCES, "NATIONAL_SOURCES is not set")
     def test_every_station_of_both_lists_is_there_once_and_no_address_is(self):

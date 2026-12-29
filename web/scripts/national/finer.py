@@ -530,17 +530,19 @@ def national(data):
 
 
 def names(data):
-    """The national map's links that are known by a name, as `laid.py` found them: {link: name}."""
-    out, first = {}, 0
-    cut = unpack(f"{data}/lines.bin.gz")[0]["cut"]  # each link that a compressor station cut off a gas line, by the one it was part of
+    """The national map's links that are known by a name, as `laid.py` found them on the drawing: {link: name}."""
+    head = unpack(f"{data}/lines.bin.gz")[0]
+    cut = head["cut"]  # each link that a compressor station cut off a gas line, by the one it was part of
     with gzip.open(f"{data}/listed.json.gz") as f:
         said = json.load(f)
-    for layer in network.LAYERS:
+    whole, named = head["gas"] - len(cut), dict(said["gas"]["called"])
+    ends = [i for i, _ in head["drawn"][1:]] + [whole]
+    out = {i: named[one + i - at] for (at, one), end in zip(head["drawn"], ends) for i in range(at, end) if one + i - at in named}
+    out.update({whole + i: out[of] for i, of in enumerate(cut) if of in out})
+    first = head["gas"]
+    for layer in network.LAYERS[1:]:
         out.update({first + i: name for i, name in said[layer]["called"]})
         first += said[layer]["links"]
-        if layer == "gas":
-            out.update({first + i: out[whole] for i, whole in enumerate(cut) if whole in out})
-            first += len(cut)
     return out
 
 

@@ -196,11 +196,23 @@ class Levels(unittest.TestCase):
         # One by its company's lower line belongs to the higher one, which it works for, and one by the higher stays there.
         n.operator = np.array(["A", "A", "C"])
         self.assertEqual([build.lifted(n, places, runs, run, cut[0], 10, link) for link in range(3)], [(5, 0), (5, 0), (4, 2)])
+        # But not where the higher line has next to no gas for its machines, which then work for the line they stand by.
+        n.q = np.array([1.0, 80.0, 0.0])
+        self.assertEqual([build.lifted(n, places, runs, run, cut[0], 10, 1, watts) for watts in (0, 1e5, 5e6)], [(5, 0), (5, 0), (0, 1)])
+        n.q = np.array([45.0, 80.0, 0.0])
+        self.assertEqual(build.lifted(n, places, runs, run, cut[0], 10, 1, 5e6), (5, 0))
         # One whose company has no line there works for the highest of all.
         n.operator = np.array(["A", "B", "C"])
         run = run.copy()
         run[1] = -1
         self.assertEqual(build.lifted(n, places, runs, run, cut[0], 10, 1), (5, 1))
+
+    def test_a_station_that_works_for_another_level_is_on_the_nearest_line_there(self):
+        n, places, runs, run = joint([1440, 800, 1440], [5.0, -3.0, -2.0])
+        places, runs, _, cut = build.levels(n, places, runs, run)
+        n.a, n.b, n.operator = n.a + 10, n.b + 10, np.array(["A"] * 3)
+        for near in (0, 2):
+            self.assertEqual(build.lifted(n, places, runs, run, cut[0], 10, 1, off=lambda link: link != near)[1], near)
 
     def test_a_place_between_two_limits_is_kept_when_plain_joints_go(self):
         def places(limits):

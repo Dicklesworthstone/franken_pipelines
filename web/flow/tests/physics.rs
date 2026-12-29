@@ -513,6 +513,23 @@ fn limited(pipes: &[(usize, usize, f64, f64)], put: &[f64], top: &[f64], listed:
     n
 }
 #[test]
+fn a_station_shares_what_a_busier_day_brings_between_its_lines_by_their_size() {
+    // Two lines of half a mile bring a listed station its gas, one much the wider. They are too short for friction to say which carries what.
+    let pipes = [(0, 1, 40.0, 0.9), (1, 2, 0.5, 0.8), (1, 2, 0.5, 0.5), (2, 3, 60.0, 0.9)];
+    let mut n = limited(&pipes, &[300.0, 0.0, 0.0, -300.0], &[1_000.0; 4], &[0.0, 0.0, 60_000.0 * 745.699_87, 0.0]);
+    let was = n.flow.clone();
+    (n.need, n.put[0]) = (1.25, 375.0);
+    for _ in 0..48 {
+        let rounds = n.step(1800.0).unwrap().rounds;
+        assert!(rounds <= 8, "{rounds} rounds");
+    }
+    close(n.flow[1] + n.flow[2], 375.0, 1e-3);
+    // Each takes as much more for its size as the other. The wider one took a third more than that before the station shared it out.
+    let more = |run: usize, bore: f64| (n.flow[run] - was[run]) / (bore * bore);
+    close(more(1, 0.8), more(2, 0.5), 0.02);
+    assert!(n.pressure[2] > 0.95 * TOP && n.pressure[2] < TOP, "{} psi", n.pressure[2] / PSI);
+}
+#[test]
 fn a_supposed_station_takes_gas_no_further_than_the_next_listed_one_needs() {
     let line = |next: f64, horses: f64| {
         let pipes = [(0, 1, 92.0, 0.85), (1, 2, next, 0.85), (2, 3, 40.0, 0.85)];
@@ -861,7 +878,9 @@ fn with_1000_everywhere_it_says_what_it_said_before_there_were_limits() {
     n.shut(6, true);
     n.need = 1.2;
     for _ in 0..2 {
-        assert_eq!(n.step(1_800.0).unwrap().rounds, 4);
+        // It took four each before a step could end as soon as every law holds. Now it may take fewer, for the same answer.
+        let rounds = n.step(1_800.0).unwrap().rounds;
+        assert!(rounds <= 4, "{rounds} rounds");
     }
     says(
         &n,
@@ -1248,6 +1267,21 @@ fn a_shut_line_puts_no_more_over_a_border_than_it_has_room_for() {
     assert!(most < 204.0, "{most} m³/s over a border with room for 200");
     // No gas is made or lost by it.
     assert!((held.pack() - was - came).abs() < 1e-6 * 12.0 * 3600.0 * 300.0, "{} against {came}", held.pack() - was);
+}
+
+#[test]
+fn a_border_that_fills_as_demand_rises_settles_at_once() {
+    // Two towns get their gas over a border that has some room to spare, and by another line. On a colder day the border is full.
+    let pipes = [(0, 1, 40.0, 0.9), (1, 2, 60.0, 0.7), (1, 3, 90.0, 0.7), (3, 2, 20.0, 0.5), (2, 4, 30.0, 0.9)];
+    let mut n = bounded(&pipes, &[200.0, 0.0, 0.0, -60.0, -140.0], &[(&[(1, 1.0)], 125.0)]);
+    assert!((110.0..122.0).contains(&n.over(0, &n.flow)), "{:?}", n.flow);
+    n.need = 1.8;
+    for hour in 0..4 {
+        // The first hour took 18 rounds when each of them guessed the border's push from the flows of the one before.
+        let r = n.step(3600.0).unwrap();
+        assert!(r.rounds <= 8 && r.imbalance < 1e-6, "hour {hour}: {r:?}");
+        assert!((123.0..126.0).contains(&n.over(0, &n.flow)), "hour {hour}: {:?}", n.flow);
+    }
 }
 
 #[test]

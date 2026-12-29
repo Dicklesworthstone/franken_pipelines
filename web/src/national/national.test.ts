@@ -18,8 +18,9 @@ const now = painted(flow, flow.flow);
 
 test("the map holds the miles the federal files give for each product, and those of the lines they leave out", () => {
   // Miles from the source database itself, summed there on 23 December 2026. Pony Express's 14 features, 716.1 miles by the same
-  // sum, come off the gas: that pipe carries crude now, and the crude miles already have it.
-  const source: Record<Layer, number> = { gas: 226_442.7 - 716.1, crude: 45_443.9, products: 44_348.7, hgl: 35_862.7 };
+  // sum, come off the gas: that pipe carries crude now, and the crude miles already have it. So do Trailblazer's 39, which carry
+  // carbon dioxide.
+  const source: Record<Layer, number> = { gas: 226_442.7 - 716.1 - 436.8, crude: 45_443.9, products: 44_348.7, hgl: 35_862.7 };
   const got: Record<string, number> = {};
   for (let i = 0; i < net.links; i++) got[LAYERS[net.layer[i]!]!] = (got[LAYERS[net.layer[i]!]!] ?? 0) + net.miles[i]! / 1000;
   // Five more come from Texas's list, on 26 December 2026.
@@ -141,14 +142,20 @@ test("a station raises the pressure at its own place in the solver, with the pow
   const pumping = flow.arrays.pumping!;
   for (let p = 0; p < flow.places; p++) if (pumping[p]! !== (power.has(p) ? power.get(p)! + 1 : 0)) throw Error(`place ${p} has ${pumping[p]} and not ${power.get(p)}`);
   // Where it stands on the drawn line is where the line was cut for it, or an end within half a mile. One with no line cut for it would be miles away.
-  let far = 0;
+  // Where lines meet, the end may be two miles off: stations are built there, and EIA draws the lines no closer than that (`AT_JOINT` in build.py).
+  const meet = new Uint16Array(flow.places);
+  for (let r = 0; r < flow.runs; r++) for (const p of [flow.a[r]!, flow.b[r]!]) meet[p]!++;
+  let far = 0, lone = 0;
   for (const s of facts.stations) {
     if (s.link === undefined) continue;
     const [x, y] = [s.x * net.unit, s.y * net.unit], n = nearestOn(net.points.subarray(net.starts[s.link]! * 2, net.starts[s.link + 1]! * 2), x, y);
     const ends = [net.starts[s.link]!, net.starts[s.link + 1]! - 1].map((k) => Math.hypot(net.points[k * 2]! - n.x, net.points[k * 2 + 1]! - n.y));
-    far = Math.max(far, Math.min(...ends));
+    const end = Math.min(...ends);
+    far = Math.max(far, end);
+    if (end >= 1000 && meet[s.place!]! < 3) lone++;
   }
-  expect(far).toBeLessThan(1000);
+  expect(far).toBeLessThan(3300);
+  expect(lone).toBeLessThan(6); // some of the lines that meet at a joint are too short to be in the solver
 });
 
 test("drawn shapes are as long as the links say", () => {
@@ -314,12 +321,14 @@ test("two pipes side by side carry twice as much, no faster", () => {
   expect(speed(2)).toBeCloseTo(speed(1), 9);
 });
 
-test("a line that was turned over to oil is drawn as oil, and every line EIA draws is accounted for", () => {
+test("a line that was turned over to something else is no gas line, and every line EIA draws is accounted for", () => {
   // Tallgrass has run Pony Express as a crude line since 2014. EIA's gas layer still shows it.
   expect(facts.companies.filter((c) => /pony express/i.test(c.name))).toEqual([]);
+  // Trailblazer reported 464 miles of gas line for 2024 and 89 for 2025, when it began to move carbon dioxide.
+  expect(facts.companies.filter((c) => /trailblazer/i.test(c.name))).toEqual([]);
   expect(Object.keys(facts.companies.find((c) => c.name === "Tallgrass Energy")!.miles)).toEqual(["crude"]);
   const drawn = LAYERS.reduce((n, l) => n + facts.totals[l].features, 0);
-  expect([drawn, facts.checks.converted, facts.checks.without_a_line]).toEqual([33_593, 14, 52]);
+  expect([drawn, facts.checks.converted, facts.checks.without_a_line]).toEqual([33_554, 53, 52]);
 });
 
 test("a report that no pipe could match is left out, and only those", () => {
