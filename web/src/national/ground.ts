@@ -301,9 +301,10 @@ export class Heights {
   ) {}
   static async over(z: number, u0: number, v0: number, u1: number, v1: number) {
     const n = 2 ** z, x0 = Math.floor(u0 * n - 0.01), y0 = Math.floor(v0 * n - 0.01), w = Math.floor(u1 * n + 0.01) - x0 + 1, h = Math.floor(v1 * n + 0.01) - y0 + 1;
-    const { pen, bare } = await mosaic((x, y) => `${HEIGHTS}/${z}/${x}/${y}.png`, x0, y0, w, h);
-    if (bare) throw Error("Some of the ground’s heights didn’t download.");
-    const { data } = pen.getImageData(0, 0, w * 256, h * 256), out = new Float32Array(w * h * 65536);
+    const got = await mosaic((x, y) => `${HEIGHTS}/${z}/${x}/${y}.png`, x0, y0, w, h).catch(() => undefined);
+    // A tile that is missing would lie as a pit in the ground.
+    if (!got || got.bare) throw Error("The ground’s heights didn’t download.");
+    const { data } = got.pen.getImageData(0, 0, w * 256, h * 256), out = new Float32Array(w * h * 65536);
     for (let i = 0; i < out.length; i++) out[i] = data[i * 4]! * 256 + data[i * 4 + 1]! + data[i * 4 + 2]! / 256 - 32768;
     return new Heights(z, x0, y0, w * 256, h * 256, out);
   }
