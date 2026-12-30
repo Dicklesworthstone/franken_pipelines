@@ -1,7 +1,7 @@
 /** The water of the 3D view: what is asked of the National Map, and what is made of its answer. */
 import { expect, test } from "bun:test";
 import { mercator, unmercator } from "./ground";
-import { address, ashore, SIDE, Water, type Square } from "./water";
+import { address, ashore, filled, share, SIDE, tiles, Water, type Square } from "./water";
 
 /** The square of the web's map, `tiles` tiles wide at a zoom, about a place. */
 const about = (lon: number, lat: number, zoom: number, tiles: number): Square => {
@@ -22,11 +22,67 @@ test("the picture asked for is of the right place, right way up, and drawn from 
     // The scale as the service reckons it. Its large-scale layers stop at 1:73,220.
     const dots = Number(ask.get("dpi")), scale = (east - west) / ((SIDE / dots) * 0.0254);
     expect(scale).toBeLessThan(73_220);
-    const layers = JSON.parse(ask.get("dynamicLayers")!) as { definitionExpression: string }[];
+    const layers = JSON.parse(ask.get("dynamicLayers")!) as { definitionExpression: string; drawingInfo: { renderer: { symbol: { color: number[] } } } }[];
+    const paint = layers.map((l) => ({ what: l.definitionExpression, colour: l.drawingInfo.renderer.symbol.color.join() }));
     // Marsh (466), playa (361), dry wash (484) and beds dry for part of the year are not water to stand by.
-    for (const { definitionExpression: d } of layers) expect(d).not.toMatch(/466|361|484/);
-    expect(layers.map((l) => l.definitionExpression).join()).toMatch(/46003.*39001/);
+    for (const { what, colour } of paint) if (colour === "0,0,255,255") expect(what).not.toMatch(/466|361|484/);
+    expect(paint.map((l) => l.what).join()).toMatch(/46003.*39001/);
+    // Marsh is laid as land over the estuary it is part of, and under the ponds and creeks in it.
+    const place = (code: string) => paint.findIndex((l) => l.what.includes(code)), marsh = place("466");
+    expect(paint[marsh]!.colour).toBe("255,0,0,255");
+    for (const code of ["460", "390"]) expect(place(code)).toBeLessThan(marsh);
+    expect(place("493")).toBeGreaterThan(marsh);
+    expect(paint.filter((l) => l.what.includes("493")).length).toBe(1);
   }
+});
+
+test("only water counts as water in the service's picture, also where it mixes colours at an edge", () => {
+  // Water, marsh, clear ground, marsh half over clear ground, marsh a quarter over water, and water half over clear ground.
+  const seen = share(new Uint8ClampedArray([[0, 0, 255, 255], [255, 0, 0, 255], [0, 0, 0, 0], [255, 137, 137, 255], [64, 0, 191, 255], [127, 127, 255, 255]].flat()));
+  expect([...seen]).toEqual([255, 0, 0, 0, 191, 128]);
+});
+
+/** A picture like the ready-made tiles', from a rule that says what is drawn at a pixel. */
+const drawing = (side: number, at: (x: number, y: number) => "water" | "line" | "name" | "") => {
+  const colours = { water: [203, 230, 255, 255], line: [120, 176, 240, 255], name: [36, 51, 92, 255], "": [0, 0, 0, 0] };
+  return new Uint8ClampedArray(Array.from({ length: side * side }, (_, i) => colours[at(i % side, Math.floor(i / side))]).flat());
+};
+
+test("water is read off a ready-made tile under a name, a stream and its own edge, and not where those are on land", () => {
+  // West of 512 is a lake with a name and a stream across it. East of it are a stream and a name on dry land.
+  const image = drawing(SIDE, (x, y) => (y >= 300 && y < 303 ? "line" : x > 200 && x < 800 && y > 600 && y < 640 && (x + y) % 9 < 3 ? "name" : x < 511 ? "water" : x === 511 ? "line" : ""));
+  const water = new Water([0, 0, 1, 1], filled(image, SIDE)), at = (x: number, y: number) => water.at((x + 0.5) / SIDE, (y + 0.5) / SIDE);
+  for (const [x, y] of [[0, 0], [100, 300], [100, 301], [100, 302], [510, 700], [0, SIDE - 1]] as const) expect(at(x, y)).toBe(true);
+  for (const [x, y] of [[512, 0], [900, 301], [SIDE - 1, SIDE - 1]] as const) expect(at(x, y)).toBe(false);
+  // Every pixel of the name is water over the lake, and none is over land.
+  for (let y = 601; y < 640; y++) for (let x = 201; x < 800; x++) if (x < 508 || x > 515) expect(at(x, y)).toBe(x < 511);
+});
+
+test("a picture of another size is brought to the same one, without its shores moving", () => {
+  for (const side of [320, 1280]) {
+    const water = new Water([0, 0, 1, 1], filled(drawing(side, (x, y) => (x < side / 4 && y < side / 2 ? "water" : "")), side));
+    for (const [u, v, wet] of [[0.247, 0.1, true], [0.253, 0.1, false], [0.1, 0.497, true], [0.1, 0.503, false], [0.9, 0.9, false]] as const) expect(water.at(u, v)).toBe(wet);
+    expect(water.mask.length).toBe(SIDE * SIDE);
+  }
+});
+
+test("the ready-made tiles take in the whole square, at the usual zoom and two further out", () => {
+  for (const [lon, lat, zoom] of [[-90.09, 35.1, 14], [-122.4, 47.6, 11]] as const)
+    for (const out of [0, 2]) {
+      const box = about(lon, lat, zoom, 5), { side, all } = tiles(box, out), n = 2 ** (zoom - out);
+      expect(side).toBe(out ? 320 : 1280);
+      if (!out) expect(all.length).toBe(25);
+      const covered = new Set<string>();
+      for (const { url, x, y } of all) {
+        const [z, row, column] = url.split("/").slice(-3).map(Number) as [number, number, number];
+        expect(z).toBe(zoom - out);
+        // Each lies where the web map has it, reckoned from the square's own corner.
+        expect(x / side).toBeCloseTo((column / n - box[0]) / (box[2] - box[0]), 9);
+        expect(y / side).toBeCloseTo((row / n - box[1]) / (box[3] - box[1]), 9);
+        for (let i = Math.max(0, x); i < Math.min(side, x + 256); i += 32) for (let j = Math.max(0, y); j < Math.min(side, y + 256); j += 32) covered.add(`${i},${j}`);
+      }
+      expect(covered.size).toBe((side / 32) ** 2);
+    }
 });
 
 test("water is found where the picture has it, and nowhere past its edge", () => {

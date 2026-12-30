@@ -1,25 +1,32 @@
 /**
  * The water round a place in the 3D view: the lakes, rivers, canals and sea that hold water all year in the USGS National
- * Hydrography Dataset, as a plain picture that the reader's own browser asks the National Map to draw.
+ * Hydrography Dataset, as a plain picture that the reader's own browser asks the National Map to draw. Some hours the service
+ * that draws it is slow or down. Then the water is read off the tiles that the National Map keeps ready.
  */
 import * as THREE from "three";
 import { noiseTexture } from "../scene/material";
 import { WAVES } from "../scene/waves";
 
 const SERVICE = "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer/export";
+/** The same water drawn beforehand, with names and streams over it, on the server that the photographs come from. */
+const READY = "https://basemap.nationalmap.gov/arcgis/rest/services/USGSHydroCached/MapServer/tile";
 /** Metres from the middle of the web's square map to its edge. */
 const HALF = 20037508.342789244;
 export const SIDE = 1024;
 /** West, north, east and south, as shares of the web's square map. */
 export type Square = readonly [number, number, number, number];
 
-const white = { type: "simple", symbol: { type: "esriSFS", style: "esriSFSSolid", color: [255, 255, 255, 255] } };
-const layer = (id: number, definitionExpression: string) => ({ id, source: { type: "mapLayer", mapLayerId: id }, definitionExpression, drawingInfo: { renderer: white, showLabels: false } });
+const BLUE = [0, 0, 255, 255], RED = [255, 0, 0, 255];
+const layer = (id: number, definitionExpression: string, color: number[]) => ({ id, source: { type: "mapLayer", mapLayerId: id }, definitionExpression, drawingInfo: { renderer: { type: "simple", symbol: { type: "esriSFS", style: "esriSFSSolid", color } }, showLabels: false } });
+/** Water is blue. The first of these lies on top. */
 const LAYERS = JSON.stringify([
   // Bays, canals, locks, rapids, sea and rivers, but not a bed that is dry for part of the year.
-  layer(9, "FTYPE IN (312,336,398,431,445,460) AND FCODE <> 46003"),
-  // Lakes, reservoirs and estuaries, in the same way. Marsh, playa and ice are left out.
-  layer(12, "FTYPE IN (390,436,493) AND FCODE NOT IN (39001,39005,39006)"),
+  layer(9, "FTYPE IN (312,336,398,431,445,460) AND FCODE <> 46003", BLUE),
+  // Lakes and reservoirs, in the same way. Playa and ice are left out.
+  layer(12, "FTYPE IN (390,436) AND FCODE NOT IN (39001,39005,39006)", BLUE),
+  // An estuary is one shape with all its marshes in it. They have shapes of their own, and are land.
+  layer(12, "FTYPE = 466", RED),
+  layer(12, "FTYPE = 493", BLUE),
 ]);
 
 /** Where the picture of a square's water is asked for. */
@@ -31,35 +38,99 @@ export function address([u0, v0, u1, v1]: Square): string {
   return `${SERVICE}?${new URLSearchParams(ask)}`;
 }
 
+/**
+ * How much of each pixel is water in the service's picture, 0 to 255. At an edge it mixes a colour with what lies behind. Red
+ * has no green or blue in it and the clear ground counts as white, so blue is ahead of green by just as much as there is water.
+ */
+export const share = (rgba: Uint8ClampedArray) => Uint8Array.from({ length: rgba.length / 4 }, (_, i) => Math.max(0, rgba[i * 4 + 2]! - rgba[i * 4 + 1]!));
+
+/** The colour of water in the ready-made tiles, how many of them go across a square, and pixels to a side of one. */
+const FILL = [203, 230, 255] as const, ACROSS = 5, TILE = 256;
+/** The tiles that a square takes in, `out` zooms out from the usual one, and the corner of each in a picture `side` pixels wide. */
+export function tiles([u0, v0, u1, v1]: Square, out = 0) {
+  const zoom = Math.round(Math.log2(ACROSS / (u1 - u0))) - out, n = 2 ** zoom, all: { url: string; x: number; y: number }[] = [];
+  for (let y = Math.floor(v0 * n); y < v1 * n; y++) for (let x = Math.floor(u0 * n); x < u1 * n; x++) all.push({ url: `${READY}/${zoom}/${y}/${x}`, x: (x - u0 * n) * TILE, y: (y - v0 * n) * TILE });
+  return { side: Math.round((u1 - u0) * n * TILE), all };
+}
+/**
+ * The water in a picture of those tiles, `side` pixels wide, made `SIDE` wide: what has the colour of water, and what is drawn
+ * over water. That is a name, a stream or the water's own edge with more water than clear ground within three pixels.
+ */
+export function filled(rgba: Uint8ClampedArray, side: number): Uint8Array<ArrayBuffer> {
+  // Water counts 1 and clear ground -1. `sum` has the count of all that lies above and to the left.
+  const [red, green, blue] = FILL, wide = side + 1, kind = new Int8Array(side * side), sum = new Int32Array(wide * wide), wet = new Uint8Array(side * side), NEAR = 3;
+  for (let y = 0, i = 0; y < side; y++)
+    for (let x = 0, row = 0; x < side; x++, i++) {
+      const p = i * 4, clear = rgba[p + 3]!;
+      if (clear < 40) kind[i] = -1;
+      else if (clear === 255 && Math.abs(rgba[p]! - red) < 4 && Math.abs(rgba[p + 1]! - green) < 4 && Math.abs(rgba[p + 2]! - blue) < 4) kind[i] = 1;
+      sum[(y + 1) * wide + x + 1] = sum[y * wide + x + 1]! + (row += kind[i]!);
+    }
+  for (let y = 0, i = 0; y < side; y++) {
+    const top = Math.max(0, y - NEAR) * wide, foot = Math.min(side, y + NEAR + 1) * wide;
+    for (let x = 0; x < side; x++, i++) {
+      if (kind[i]! < 0) continue;
+      const west = Math.max(0, x - NEAR), east = Math.min(side, x + NEAR + 1);
+      if (kind[i] || sum[foot + east]! - sum[foot + west]! - sum[top + east]! + sum[top + west]! > 0) wet[i] = 255;
+    }
+  }
+  // Between four pixels of one picture lies one of the other.
+  const out = new Uint8Array(SIDE * SIDE), last = side - 1, at = Float64Array.from({ length: SIDE }, (_, i) => Math.max(0, Math.min(last, ((i + 0.5) * side) / SIDE - 0.5)));
+  for (let j = 0, i = 0; j < SIDE; j++) {
+    const b = Math.floor(at[j]!), t = at[j]! - b, upper = b * side, lower = Math.min(last, b + 1) * side;
+    for (let k = 0; k < SIDE; k++, i++) {
+      const a = Math.floor(at[k]!), s = at[k]! - a, c = Math.min(last, a + 1);
+      out[i] = (wet[upper + a]! * (1 - s) + wet[upper + c]! * s) * (1 - t) + (wet[lower + a]! * (1 - s) + wet[lower + c]! * s) * t;
+    }
+  }
+  return out;
+}
+
+/** Pictures side by side on one canvas, as the plain numbers of its pixels. None if there is no picture at one of the addresses. */
+async function drawn(all: { url: string; x: number; y: number }[], side: number, signal: AbortSignal) {
+  const pen = new OffscreenCanvas(side, side).getContext("2d", { willReadFrequently: true })!;
+  const ask = async (url: string) => {
+    const r = await fetch(url, { signal });
+    return r.status === 404 ? undefined : createImageBitmap(await r.blob(), { colorSpaceConversion: "none" });
+  };
+  const came = await Promise.all(all.map(async ({ url, x, y }) => {
+    const image = await (all.length > 1 ? ask(url).catch(() => ask(url)) : ask(url));
+    if (image) pen.drawImage(image, x, y);
+    image?.close();
+    return !!image;
+  }));
+  return came.every(Boolean) ? pen.getImageData(0, 0, side, side).data : undefined;
+}
+/** The water out of the ready-made tiles. Some places lack the finer zooms, but none the one two further out. */
+async function ready(box: Square, signal: AbortSignal) {
+  for (const out of [0, 2]) {
+    const { side, all } = tiles(box, out), image = await drawn(all, side, signal);
+    if (image) return filled(image, side);
+  }
+  throw new Error("the National Map has no tiles of water here");
+}
+
 /** The last few pictures that came. A dig moved along its line mostly needs the same two again. */
 const kept = new Map<string, Uint8Array<ArrayBuffer>>();
 
 /** Where water lies in a square: `SIDE` by `SIDE` from the north-west corner, 255 for water and 0 for land. */
 export class Water {
   constructor(readonly box: Square, readonly mask: Uint8Array<ArrayBuffer>) {}
-  /** None if the service doesn't answer in eight seconds, or fails twice. Then the ground is as the photograph shows it. */
+  /** None if neither the service nor the tiles come in eight seconds. Then the ground is as the photograph shows it. */
   static async over(box: Square): Promise<Water | undefined> {
-    const url = address(box), stop = new AbortController(), bell = setTimeout(() => stop.abort(), 8000);
-    const ask = async (cache: RequestCache) => {
-      const r = await fetch(url, { signal: stop.signal, cache });
-      const image = await createImageBitmap(await r.blob()), pen = new OffscreenCanvas(SIDE, SIDE).getContext("2d", { willReadFrequently: true })!;
-      pen.drawImage(image, 0, 0);
-      image.close();
-      const { data } = pen.getImageData(0, 0, SIDE, SIDE);
-      return Uint8Array.from({ length: SIDE * SIDE }, (_, i) => data[i * 4 + 3]!);
-    };
+    const url = address(box);
     let mask = kept.get(url);
     if (!mask) {
-      // Now and then an answer hangs while a fresh one comes in a second or two. So it is asked again after three seconds, or
-      // as soon as it fails, and the first to come is used. A browser would hold back a second request that may use its cache.
-      const first = ask("default"), late = new Promise((go) => setTimeout(go, 3000));
-      const second = Promise.race([first.catch(() => undefined), late]).then((came) => (came ? first : ask("no-store")));
+      const stop = new AbortController(), bell = setTimeout(() => stop.abort(), 8000);
+      // The service mostly answers within a second. Once it is late or has failed the tiles are asked for, and what comes first is used.
+      const first = drawn([{ url, x: 0, y: 0 }], SIDE, stop.signal).then((image) => (image ? share(image) : Promise.reject(new Error("no picture of the water")))), late = new Promise<undefined>((go) => setTimeout(go, 1500));
+      const second = Promise.race([first.catch(() => undefined), late]).then((came) => came ?? ready(box, stop.signal));
       mask = await Promise.any([first, second]).catch(() => undefined);
+      clearTimeout(bell);
+      stop.abort();
       if (mask) kept.set(url, mask);
       if (kept.size > 6) kept.delete(kept.keys().next().value!);
     }
-    clearTimeout(bell);
-    stop.abort();
     return mask && new Water(box, mask.slice());
   }
   /** Whether the picture takes in a place, its edges with it. */
