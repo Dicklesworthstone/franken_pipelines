@@ -111,7 +111,7 @@ The storage tanks stand where OpenStreetMap's volunteers drew them and as wide a
 
 Never read the names in PHMSA's storage reports: Part D lists people, and Part C has wells called after them (`PARTC_INDICATOR_WELL_TEXT`).
 
-The ground under the map and in the 3D view loads in the reader's browser from Terrain Tiles on AWS and the USGS National Map. So do the lakes, rivers and shores in the 3D view, which the National Map draws from the National Hydrography Dataset.
+The ground under the map and in the 3D view loads in the reader's browser from Terrain Tiles on AWS and the USGS National Map. So do the lakes, rivers and shores in the 3D view, which the National Map draws from the National Hydrography Dataset. The dataset has one shape for a whole estuary, so its marshes are laid over that as land. Some hours the service that draws them is slow or down, and then `src/national/water.ts` reads the same water off the National Map's ready-made tiles.
 
 ## Pictures
 
