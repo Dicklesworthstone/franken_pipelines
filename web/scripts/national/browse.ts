@@ -538,6 +538,23 @@ async function corners(browser: Browser, name: string) {
     await plain.close();
 
     const page = await context.newPage(), come = downloads(page), drawn = await stripes(page);
+    // Every graphics context that the page makes is kept here, to be asked whether it is still alive. The map has one.
+    await page.addInitScript(() => {
+      const made = new Set<WebGL2RenderingContext>(), get = HTMLCanvasElement.prototype.getContext as (...a: unknown[]) => unknown;
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...a: unknown[]) {
+        const got = get.apply(this, a);
+        if (got && a[0] === "webgl2") made.add(got as WebGL2RenderingContext);
+        return got;
+      } as typeof HTMLCanvasElement.prototype.getContext;
+      Object.assign(window, { alive: () => [...made].filter((gl) => !gl.isContextLost()).length });
+    });
+    // A view that is closed lets its trees arrive before it gives its context back.
+    const freed = async (what: string) => {
+      const alive = () => (window as unknown as { alive: () => number }).alive();
+      const alone = page.waitForFunction(() => (window as unknown as { alive: () => number }).alive() === 1, undefined, { timeout: 10_000 });
+      if (!(await alone.then(() => true, () => false)))
+        failed.push(`${what} left ${await page.evaluate(alive)} graphics contexts alive, where the map has one`);
+    };
     // The sharper photograph is refused once, refused for good, or never answered. `asks` counts what this visit asked for.
     let way: "comes" | "late" | "refused" | "silent" = "comes", asks = 0;
     await page.route(SHARPER, (route) => {
@@ -696,17 +713,16 @@ async function corners(browser: Browser, name: string) {
     await page.waitForSelector('[data-do="stand"]:not([aria-busy])', { timeout: 60_000 });
     const missing = await page.locator(word).innerText();
     if (!/The 3D view didn’t open: The ground’s heights didn’t download/.test(missing)) failed.push(`with no heights for the ground the page says ${missing || "nothing"}`);
+    await freed("a 3D view that failed to open");
     await page.unroute("**/elevation-tiles-prod/**");
     // Browsers keep about sixteen WebGL contexts and drop the oldest, the map's own, when a page leaks them.
     for (let i = 0; i < 17; i++) {
       await page.click('[data-do="stand"]');
       await page.waitForSelector(".nat-stand [data-view=pipe]", { timeout: 60_000 });
-      const graphics = await page.evaluateHandle(() => (document.querySelector(".nat-stand canvas") as HTMLCanvasElement).getContext("webgl2")!);
       await page.keyboard.press("Escape");
       await page.waitForSelector(".nat-stand", { state: "detached" });
       await page.waitForSelector('[data-do="stand"]:not([aria-busy])');
-      if (!(await graphics.evaluate((gl) => gl.isContextLost()))) failed.push(`the 3D view kept its graphics memory after visit ${i + 1}`);
-      await graphics.dispose();
+      await freed(`visit ${i + 1} to the 3D view`);
     }
     for (way of ["late", "refused", "silent"] as const) {
       asks = 0;

@@ -202,6 +202,11 @@ function posts(spot: Spot, land: Ground, local: (x: number, y: number) => [numbe
 }
 
 let sky: Promise<THREE.Texture> | undefined;
+/** A sky that didn't come is asked for afresh by the next view. */
+const again = (e: unknown) => {
+  sky = undefined;
+  throw e;
+};
 /** Resolves once the view is closed. */
 export async function open(spot: Spot): Promise<void> {
   let { lon, lat, plane, local, turn } = frame(spot), moved = 0, afloat = false;
@@ -209,8 +214,13 @@ export async function open(spot: Spot): Promise<void> {
   box.className = "nat-stand";
   const visit = spot.visit;
   box.setAttribute("aria-label", `${visit?.name ?? spot.owner} in 3D`);
-  const canvas = document.createElement("canvas"), stage = new Stage({ place: "day", clouds: await (sky ??= clouds()), detail: 2048, haze: 0.000028 }, canvas);
+  const canvas = document.createElement("canvas"), stage = new Stage({ place: "day", clouds: await (sky ??= clouds().catch(again)), detail: 2048, haze: 0.000028 }, canvas);
   const { renderer, scene, camera } = stage;
+  // A browser keeps about sixteen of these at once and then drops the oldest, which is the map's own.
+  const free = () => {
+    renderer.dispose();
+    renderer.forceContextLoss();
+  };
   const hole = dig(spot.pipes), { half, round } = hole, spoil = heap(hole, hole.lies.map((p) => p.od)), own = visit ? undefined : spot.lines.find((l) => l.link === spot.link);
   // Cut nowhere, if nothing is dug up.
   const none: [number, number] = [-1e5, -1e5], cut: Cut = { turn, half: visit ? none : half, round };
@@ -237,7 +247,7 @@ export async function open(spot: Spot): Promise<void> {
     }
     land = there ?? (await here);
   } catch (e) {
-    renderer.dispose();
+    free();
     throw e;
   }
   scene.add(land.group);
@@ -482,8 +492,5 @@ export async function open(spot: Spot): Promise<void> {
   scene.environment?.dispose();
   box.remove();
   // The trees may still be on their way to the graphics card, and three.js goes on asking the renderer whether they are there.
-  void growing.then(() => {
-    renderer.dispose();
-    renderer.forceContextLoss();
-  });
+  void growing.then(free);
 }
