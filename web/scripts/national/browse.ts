@@ -72,7 +72,10 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
   const failed: string[] = [], phone = width < 600;
   const page = await (await browser.newContext({ viewport: { width, height }, hasTouch: phone })).newPage();
   const come = downloads(page);
-  page.on("pageerror", (e) => failed.push(`page error: ${e.message}`));
+  // Safari now and then refuses a blob that the site never asked for. Playwright cuts such a message at its first colon.
+  let since = Date.now();
+  page.on("framenavigated", () => (since = Date.now()));
+  page.on("pageerror", (e) => failed.push(`page error ${Date.now() - since} ms after coming to ${page.url()}: ${e.name}: ${e.message} ${(e.stack ?? "").split("\n").slice(1, 4).join(" ")}`));
   page.on("console", (m) => {
     if (m.type() === "error") failed.push(`console: ${m.text().slice(0, 200)} ${m.location().url.slice(0, 200)}`);
   });
