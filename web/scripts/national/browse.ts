@@ -631,23 +631,27 @@ async function corners(browser: Browser, name: string) {
       await page.waitForSelector(".nat-stand", { state: "detached" });
       return { foot, digs };
     };
-    // The page waits eight seconds for the USGS to draw the water, and some days that isn't enough. So its real pictures are
-    // fetched on a first look, with a minute to come, and the page is then given those: it is the page that is tested here.
-    const pictures = new Map<string, Promise<Buffer | undefined>>(), tries = new Map<string, number>();
-    let water: "given" | "at the second ask" | "never" = "given";
+    // Some hours the USGS takes long to draw the water. So its real pictures are fetched on a first look, with a minute to
+    // come, and the page is then given those: it is the page that is tested here.
+    const pictures = new Map<string, Promise<Buffer | undefined>>(), tries = new Set<string>();
+    let water: "given" | "cut off" | "all cut off" = "given", ready = 0;
     const picture = (url: string) => {
       if (!pictures.has(url)) pictures.set(url, page.request.get(url, { timeout: 60_000 }).then((r) => (r.ok() ? r.body() : undefined)).catch(() => undefined));
       return pictures.get(url)!;
     };
     await page.route("**/hydro.nationalmap.gov/**", async (route) => {
-      const url = route.request().url(), times = (tries.get(url) ?? 0) + 1;
-      tries.set(url, times);
-      if (water === "never") return route.abort();
-      // Of the first requests one fails and the next is never answered.
-      if (water === "at the second ask" && times === 1) return [...tries.keys()].indexOf(url) % 2 ? undefined : route.abort();
+      const url = route.request().url();
+      tries.add(url);
+      // One picture fails and the next is never answered.
+      if (water !== "given") return [...tries].indexOf(url) % 2 ? undefined : route.abort();
       const body = await picture(url);
       // By now the page may have given up on it.
       await (body ? route.fulfill({ body, contentType: "image/png", headers: { "access-control-allow-origin": "*" } }) : route.abort()).catch(() => undefined);
+    });
+    // The same water in ready-made tiles, which the page turns to when the service lets it down.
+    await page.route("**/USGSHydroCached/**", (route) => {
+      ready++;
+      return water === "all cut off" ? route.abort() : route.continue();
     });
     const look = async (at: string) => {
       water = "given";
@@ -661,20 +665,26 @@ async function corners(browser: Browser, name: string) {
       const came = await Promise.all(pictures.values());
       if (!came.length || came.includes(undefined)) failed.push(`the USGS did not draw the water at ${at} in a minute, so what the page makes of it was not checked`);
       tries.clear();
+      ready = 0;
     };
     await look("-93.1996,28.9129,60");
     const sea = await wet("-93.1996,28.9129,60", "sea");
     if (!/No aerial photograph covers this place/.test(sea.foot)) failed.push("the view does not say that no aerial photograph shows the open sea");
     if (!/on the bottom, under open water/.test(sea.foot) || sea.digs) failed.push(`a line under the open sea is shown with a trench: ${sea.foot.slice(-200)}`);
     await look("-90.0927,35.0987,20");
-    water = "at the second ask";
+    water = "cut off";
     const river = await wet("-90.0927,35.0987,20", "river");
-    if (tries.size < 2 || [...tries.values()].some((times) => times < 2)) failed.push(`pictures of the water that failed were asked for ${[...tries.values()].join(" and ")} times`);
-    water = "never";
+    if (tries.size < 2 || ready < 50) failed.push(`with ${tries.size} pictures of the water cut off, ${ready} tiles were asked for in their place`);
+    water = "all cut off";
     const unknown = await wet("-90.0927,35.0987,20", "unknown");
+    // In the marsh south of Houma the USGS has one shape for all of Terrebonne's estuary. The marshes in it are land.
+    await look("-90.6902,29.3625,20");
+    const marsh = await wet("-90.6902,29.3625,20", "marsh");
     await page.unroute("**/hydro.nationalmap.gov/**");
+    await page.unroute("**/USGSHydroCached/**");
+    if (!/nearest dry ground on it, \d+ feet along/.test(marsh.foot) || !marsh.digs) failed.push(`a line through a marsh in Louisiana has no dig on the marsh: ${marsh.foot.slice(-500)}`);
     if (!/The shores didn’t come this time/.test(unknown.foot) || /and shores from/.test(unknown.foot)) failed.push(`the view does not say that the shores are missing: ${unknown.foot.slice(-500)}`);
-    if (/shores didn’t come/.test(river.foot) || !/and shores from/.test(river.foot)) failed.push(`shores that came at the second ask are not shown: ${river.foot.slice(-300)}`);
+    if (/shores didn’t come/.test(river.foot) || !/and shores from/.test(river.foot)) failed.push(`shores from the ready-made tiles are not shown: ${river.foot.slice(-300)}`);
     if (/No aerial photograph/.test(river.foot)) failed.push("the view says that Memphis has no aerial photograph");
     if (!/nearest dry ground on it, \d+ feet along/.test(river.foot) || !river.digs) failed.push(`a dig under a river did not move to its bank: ${river.foot.slice(-400, -200)}`);
     await come();
