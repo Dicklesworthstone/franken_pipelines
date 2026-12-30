@@ -119,12 +119,17 @@ test("every station on a line says how far from it the station stands", () => {
       expect(s.metres).toBeUndefined();
       continue;
     }
-    // Two miles, or 25 for one that EPA lists, whose name or owner says which line it is on: EIA draws some lines that far from where they run.
-    if (s.link >= net.gas || !(s.metres! >= 0 && s.metres! <= (s.from === "both" || s.from === "EPA" ? 40_234 : 3000))) throw Error(`${s.name}: link ${s.link} at ${s.metres} m`);
+    // Five miles, or 25 for one that EPA lists, whose name or owner says which line it is on: EIA draws some lines that far from where they run.
+    if (s.link >= net.gas || !(s.metres! >= 0 && s.metres! <= (s.from === "both" || s.from === "EPA" ? 40_234 : 8047))) throw Error(`${s.name}: link ${s.link} at ${s.metres} m`);
     // The build measures to the line as its source has it. The drawn line leaves out corners, by up to 60 m, and rounds to 10.
     const [x, y] = [s.x * net.unit, s.y * net.unit], n = nearestOn(net.points.subarray(net.starts[s.link]! * 2, net.starts[s.link + 1]! * 2), x, y);
     if (Math.hypot(n.x - x, n.y - y) > s.metres! + 80) throw Error(`${s.name} stands ${Math.round(Math.hypot(n.x - x, n.y - y))} m from its line, not ${s.metres}`);
   }
+  // Those are the farthest. Of the stations whose list names the line's company half stand within a mile of it, and nine in ten within three.
+  const off = placed.filter((s) => s.from !== "both" && s.from !== "EPA").map((s) => s.metres!).sort((a, b) => a - b);
+  expect(off.length).toBeGreaterThan(700);
+  expect(off[off.length >> 1]!).toBeLessThan(1609);
+  expect(off[Math.floor(0.9 * off.length)]!).toBeLessThan(4828);
 });
 
 test("a station raises the pressure at its own place in the solver, with the power it is listed with", () => {

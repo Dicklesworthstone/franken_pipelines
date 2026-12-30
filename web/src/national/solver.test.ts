@@ -189,8 +189,10 @@ test("left alone it doesn't drift, and a shut trunk line empties what lies beyon
   expect(now[down]!).toBeLessThan(start.pressures[down]!);
 
   net.reset();
-  expect(net.totals().pack).toBeCloseTo(start.pack, -2);
-  expect(net.flows()[run]).toBeCloseTo(start.flows[run]!, 6);
+  // Put back, it is as it was opened, to the last bit.
+  expect(net.totals().pack).toBe(start.pack);
+  expect(net.flows()).toEqual(start.flows);
+  expect(net.pressures()).toEqual(start.pressures);
 }, 60_000);
 
 test("shutting the busiest line of any of ten companies takes few rounds, and no step many", () => {

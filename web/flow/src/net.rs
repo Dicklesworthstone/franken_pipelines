@@ -1683,12 +1683,14 @@ impl Net {
         Ok(None)
     }
 
-    /// Back to the base state, with everything open and running and every delivery at its average.
+    /// Back to the base state, with everything open and running and every delivery at its average. It takes the very steps that opened
+    /// the network: a flow that ends one part in ten million elsewhere can call for a station that the base state doesn't have.
     pub fn reset(&mut self) -> Result<Report, Refused> {
         self.fit.fill(Fit::default());
         self.served.fill(1.0);
         self.need = 1.0;
         self.flow.copy_from_slice(&self.began);
+        self.stands.clear();
         let r = self.balance()?;
         self.pressurise()?;
         Ok(r)

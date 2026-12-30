@@ -452,6 +452,21 @@ fn putting_it_back_ends_exactly_where_it_began() {
 }
 
 #[test]
+fn putting_it_back_ends_exactly_where_it_began_at_a_full_border_too() {
+    let mut n = bounded(&TWO_WAYS, &[300.0, 0.0, 0.0, -300.0], &[(&PAIR, 120.0)]);
+    let (flow, pressure) = (n.flow.clone(), n.pressure.clone());
+    n.shut(3, true);
+    n.need = 1.3;
+    for _ in 0..6 {
+        n.step(3_600.0).unwrap();
+    }
+    assert!(n.pressure != pressure && n.flow != flow);
+    n.reset().unwrap();
+    assert_eq!(n.flow, flow);
+    assert_eq!(n.pressure, pressure);
+}
+
+#[test]
 fn a_station_never_lets_gas_run_back() {
     let mut n = trunk(&[2, 4, 6, 8]);
     // Take the feed away: beyond the stations gas would fall back toward the empty end if they let it.
@@ -1235,7 +1250,8 @@ fn a_full_border_sends_the_rest_of_the_gas_another_way() {
 fn a_border_that_is_not_full_changes_nothing() {
     let put = [300.0, 0.0, 0.0, -300.0];
     let (mut free, mut roomy) = (bounded(&TWO_WAYS, &put, &[]), bounded(&TWO_WAYS, &put, &[(&PAIR, 1_000.0)]));
-    for hour in 0..8 {
+    // Wells push no harder than their line's limit, so it takes the gas ten hours to find its way.
+    for hour in 0..12 {
         for (f, r) in [(&free.flow, &roomy.flow), (&free.pressure, &roomy.pressure)] {
             for (f, r) in f.iter().zip(r) {
                 assert!((r - f).abs() <= 1e-6 * f.abs().max(1.0), "{r} against {f} in hour {hour}");
