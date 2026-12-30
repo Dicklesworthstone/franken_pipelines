@@ -104,6 +104,8 @@ const NEAR: f64 = 1e-6;
 const STALL: usize = 6;
 /// The most a settled step may have mislaid of the gas passing any place, as a share of all the gas moving.
 const MISLAID: f64 = 1e-6;
+/// Streams into a place within this share of the largest are as large as it is.
+const EQUAL: f64 = 1e-6;
 /// How far above the pressure that it reaches a station with no power to spare aims, in squared pressure.
 const HAIR: f64 = 1e-9;
 /// Set on a corner, a pressure is put this share of itself past it, so that the next round takes the law beyond.
@@ -1009,8 +1011,7 @@ impl Net {
             turn[i] = k;
         }
         // The largest stream into each place sets its pressure; the others are brought to it.
-        let largest = |runs: &Vec<usize>| runs.iter().copied().max_by(|&x, &y| self.flow[x].abs().total_cmp(&self.flow[y].abs()));
-        let mains: Vec<Option<usize>> = into.iter().map(largest).collect();
+        let mains: Vec<Option<usize>> = into.iter().map(|runs| self.main(runs)).collect();
         let round = self.round(&mains);
         let ahead = self.ahead(&order, &into, &round);
         let mut square: Vec<f64> = self.top.iter().map(|t| t * t).collect();
@@ -1137,6 +1138,16 @@ impl Net {
             }
         }
         Ok(())
+    }
+
+    /// The largest of the streams `runs` into a place, the one that sets its pressure. Where several are as large, each would bring the
+    /// gas at a pressure of its own, and rounding would say which. The one that loses the most on its way is taken, so that the others
+    /// need holding back, and no station that nobody has listed.
+    fn main(&self, runs: &[usize]) -> Option<usize> {
+        let most = runs.iter().map(|&x| self.flow[x].abs()).fold(0.0, f64::max);
+        let loses = |x: usize| self.runs[x].head(&self.gas, self.flow[x]).0.abs();
+        let equal = runs.iter().copied().filter(|&x| self.flow[x].abs() >= most * (1.0 - EQUAL));
+        equal.max_by(|&x, &y| loses(x).total_cmp(&loses(y)))
     }
 
     /// Gas loses pressure all the way round a loop, so where the largest streams go round one with no station on it there must be one.

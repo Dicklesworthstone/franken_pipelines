@@ -432,6 +432,23 @@ fn when_a_station_stops_the_gas_on_its_two_sides_meets_and_none_is_lost() {
 }
 
 #[test]
+fn rounding_does_not_say_which_of_two_equal_streams_sets_a_pressure() {
+    // Two supplies send 100 each to place 2, from 20 miles off and from 40.
+    let opened = |by: f64| {
+        let runs = [(0, 2, 20.0, 0.5), (1, 2, 40.0, 0.5), (2, 3, 5.0, 0.9)].map(|(a, b, miles, bore)| Run::pipe(&GAS, a, b, miles * MILE, bore, 1.0));
+        let mut n = net(runs.to_vec(), &[100.0 + by, 100.0 - by, 0.0, -200.0]);
+        n.balance().unwrap();
+        n.pressurise().unwrap();
+        n
+    };
+    let (more, less) = (opened(1e-9), opened(-1e-9));
+    close(more.pressure[2], less.pressure[2], 1e-9);
+    // The longer line comes with less, and the other is held back to it, so nothing has to be pumped.
+    close(more.pressure[2].powi(2), TOP * TOP - more.runs[1].head(&GAS, more.flow[1]).0, 1e-9);
+    assert_eq!((more.supposed, less.supposed), (0, 0));
+}
+
+#[test]
 fn putting_it_back_ends_exactly_where_it_began() {
     let mut n = trunk(&[2, 4, 6, 8]);
     let (flow, pressure, power) = (n.flow.clone(), n.pressure.clone(), n.power(5));
