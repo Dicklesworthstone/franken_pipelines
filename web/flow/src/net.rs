@@ -27,7 +27,7 @@
 //! step's are lopsided, since a station answers the pressure it delivers at and moves gas at both its ends. They are
 //! eliminated here, in the same order, on a pattern that has room for everything the elimination fills in.
 
-use crate::pipe::{GRAVITY, Gas, Run, compression, ratio, ratio_falls};
+use crate::pipe::{Drag, GRAVITY, Gas, Run, compression, ratio, ratio_falls};
 use fs_sparse::Csr;
 use fs_sparse::direct::{DirectOrdering, LdltOptions, SymbolicLdlt};
 
@@ -234,6 +234,8 @@ struct Filled {
     cols: Vec<usize>,
     /// Where each row's own column stands.
     middle: Vec<usize>,
+    /// How many rows from each on, itself the first and four at most, meet the same places to their right but for one another.
+    alike: Vec<usize>,
     /// For each run from a to b, where row a meets column b, and where row b meets column a.
     beside: Vec<(usize, usize)>,
 }
@@ -273,8 +275,15 @@ impl Filled {
             cols.extend_from_slice(right);
             rows.push(cols.len());
         }
+        // A row hands all it meets to the next that it meets, so where that one meets just one fewer they are the same.
+        let mut alike = vec![1; n];
+        for k in (1..n).rev() {
+            if right[k - 1].first() == Some(&k) && right[k - 1].len() == right[k].len() + 1 {
+                alike[k - 1] = 4.min(alike[k] + 1);
+            }
+        }
         let beside = runs.iter().map(|r| (find(&rows, &cols, row[r.a], row[r.b]), find(&rows, &cols, row[r.b], row[r.a]))).collect();
-        Filled { row, rows, cols, middle, beside }
+        Filled { row, rows, cols, middle, alike, beside }
     }
 
     /// Solves for one number a place. The flow in run i is `across[i].0` times the number at its a, plus `across[i].1`
@@ -305,28 +314,62 @@ impl Filled {
         }
         // `fs-sparse` has an LU that would do this, but it fuses every multiplication with its addition. wasm32 has no
         // instruction for that, and doing it in software takes most of a round.
-        let mut slot = vec![0; n]; // where this row keeps each column
+        let mut slot = vec![0; n]; // where this row keeps each column, counted from its first
         for i in 0..n {
-            for at in self.rows[i]..self.rows[i + 1] {
-                slot[self.cols[at]] = at;
+            let (first, cols) = (self.rows[i], &self.cols[self.rows[i]..self.rows[i + 1]]);
+            for (at, &k) in cols.iter().enumerate() {
+                slot[k] = at;
             }
-            for at in self.rows[i]..self.middle[i] {
-                let k = self.cols[at];
-                let times = values[at] / values[self.middle[k]];
-                for from in self.middle[k] + 1..self.rows[k + 1] {
-                    values[slot[self.cols[from]]] -= times * values[from];
-                }
-                x[i] -= times * x[k];
+            let (above, row) = values.split_at_mut(first);
+            let left = &cols[..self.middle[i] - first];
+            let mut at = 0;
+            while at < left.len() {
+                // Rows alike stand next to one another, here too, as far as they come before this one.
+                let k = left[at];
+                at += match self.alike[k].min(left.len() - at) {
+                    4 => self.takes_off::<4>(k, at, above, row, &slot, &mut x, i),
+                    2 | 3 => self.takes_off::<2>(k, at, above, row, &slot, &mut x, i),
+                    _ => self.takes_off::<1>(k, at, above, row, &slot, &mut x, i),
+                };
             }
         }
         for i in (0..n).rev() {
-            let rest: f64 = (self.middle[i] + 1..self.rows[i + 1]).map(|at| values[at] * x[self.cols[at]]).sum();
-            x[i] = (x[i] - rest) / values[self.middle[i]];
+            let (middle, end) = (self.middle[i], self.rows[i + 1]);
+            let rest: f64 = values[middle + 1..end].iter().zip(&self.cols[middle + 1..end]).map(|(v, &col)| v * x[col]).sum();
+            x[i] = (x[i] - rest) / values[middle];
         }
         if x.iter().any(|v| !v.is_finite()) {
             return Err("the step's equations have no finite answer".into());
         }
         Ok(self.row.iter().map(|&k| x[k]).collect())
+    }
+}
+
+impl Filled {
+    /// Takes the `N` rows alike from `k` on, finished and held in `above`, off `row`, which is row `i` and keeps column `k` at `at`. Each
+    /// number goes through what it would if they were taken off one after another, and in that order, but is fetched and put back
+    /// once. Returns `N`.
+    #[allow(clippy::too_many_arguments)]
+    fn takes_off<const N: usize>(&self, k: usize, at: usize, above: &[f64], row: &mut [f64], slot: &[usize], x: &mut [f64], i: usize) -> usize {
+        let mut times = [0.0; N];
+        for a in 0..N {
+            let own = self.middle[k + a];
+            times[a] = row[at + a] / above[own];
+            for b in a + 1..N {
+                row[at + b] -= times[a] * above[own + b - a];
+            }
+            x[i] -= times[a] * x[k + a];
+        }
+        // The rest of their columns are the last one's.
+        let (from, end) = (self.middle[k + N - 1] + 1, self.rows[k + N]);
+        let rests: [&[f64]; N] = std::array::from_fn(|a| &above[self.rows[k + a + 1] - (end - from)..self.rows[k + a + 1]]);
+        for (j, &col) in self.cols[from..end].iter().enumerate() {
+            let v = &mut row[slot[col]];
+            for (times, rest) in times.iter().zip(&rests) {
+                *v -= times * rest[j];
+            }
+        }
+        N
     }
 }
 
@@ -422,6 +465,8 @@ fn find(rows: &[usize], cols: &[usize], i: usize, j: usize) -> usize {
 pub struct Net {
     pub gas: Gas,
     pub runs: Vec<Run>,
+    /// The friction of each, which every round asks for. Worked out once, as no run changes once the network is made.
+    drags: Vec<Drag>,
     pub height: Vec<f64>,
     pub put: Vec<f64>,
     pub station: Vec<bool>,
@@ -470,8 +515,11 @@ impl Fit {
     /// a regulator there is more, and the share is over 1.
     fn before(&self, p: f64) -> (Option<f64>, f64) {
         let left = 1.0 - self.way * self.now / (p * p);
-        let least = 0.9 * self.lift.recip().powf(2.0 * self.count); // a little under what the highest ratio at each would leave
-        ((left > least).then_some(left), left.max(least).powf(0.5 / self.count))
+        // A little under what the highest ratio at each would leave. Most runs have one station or none, and a root for one is quicker.
+        let one = self.count == 1.0;
+        let least = 0.9 * if one { self.lift.powi(-2) } else { self.lift.recip().powf(2.0 * self.count) };
+        let share = left.max(least);
+        ((left > least).then_some(left), if one { share.sqrt() } else { share.powf(0.5 / self.count) })
     }
 }
 
@@ -548,6 +596,7 @@ impl Net {
             top: vec![TOP; n],
             aim: vec![TOP * TOP; n],
             gas,
+            drags: runs.iter().map(|r| r.drag(&gas)).collect(),
             runs,
             height,
             put,
@@ -766,7 +815,7 @@ impl Net {
         let slope = |t: f64| -> f64 {
             let at: Vec<f64> = q.iter().zip(to).map(|(q, to)| q + t * (to - q)).collect();
             let open = (0..q.len()).filter(|&i| !self.fit[i].shut);
-            let lines: f64 = open.map(|i| (to[i] - q[i]) * (self.runs[i].head(&self.gas, at[i]).0 - self.drive[i])).sum();
+            let lines: f64 = open.map(|i| (to[i] - q[i]) * (self.drags[i].head(at[i]).0 - self.drive[i])).sum();
             lines + (0..self.borders.len()).map(|g| self.push(g, &at).0 * (self.over(g, to) - self.over(g, q))).sum::<f64>()
         };
         if falls <= 0.0 {
@@ -838,14 +887,14 @@ impl Net {
             let mut w = vec![0.0; q.len()];
             let mut spare = vec![0.0; q.len()];
             let mut right = put.clone();
-            for (i, r) in self.runs.iter().enumerate() {
+            for i in 0..q.len() {
                 if self.fit[i].shut {
                     continue;
                 }
-                let (h, mut slope) = r.head(&self.gas, q[i]);
+                let (h, mut slope) = self.drags[i].head(q[i]);
                 if down && 0.5 * asked[i] > q[i].abs() {
                     // Next to no flow has next to no friction to hold it back, and would be sent far past where it belongs.
-                    slope = r.head(&self.gas, 0.5 * asked[i]).1;
+                    slope = self.drags[i].head(0.5 * asked[i]).1;
                 }
                 (w[i], spare[i]) = (1.0 / slope, self.drive[i] - h);
             }
@@ -1022,7 +1071,7 @@ impl Net {
             let (up, down) = if net.flow[i] > 0.0 { (r.a, r.b) } else { (r.b, r.a) };
             // Exact for gas at rest: (1 − tanh x) / (1 + tanh x) is e^−2x, the barometric law in squared pressure.
             let half = (GRAVITY * (net.height[down] - net.height[up]) / net.gas.zrt).tanh();
-            (square[up] * (1.0 - half) - r.head(&net.gas, net.flow[i]).0.abs()) / (1.0 + half)
+            (square[up] * (1.0 - half) - net.drags[i].head(net.flow[i]).0.abs()) / (1.0 + half)
         };
         // Gas that comes round to where it was meets places whose own pressure isn't worked out yet. So all of it is gone over again from
         // the pressures just found, until none of them moves.
@@ -1074,7 +1123,7 @@ impl Net {
             let shut = self.fit[i].shut;
             let tilt = (GRAVITY * (self.height[r.b] - self.height[r.a]) / self.gas.zrt).tanh();
             let both = square[r.a] + square[r.b];
-            let (h, slope) = r.head(&self.gas, self.flow[i]);
+            let (h, slope) = self.drags[i].head(self.flow[i]);
             let along = if self.flow[i] < 0.0 { -1.0 } else { 1.0 };
             let (from, to) = if along > 0.0 { (r.a, r.b) } else { (r.b, r.a) };
             let (up, down) = (square[from], square[to]);
@@ -1145,7 +1194,7 @@ impl Net {
     /// need holding back, and no station that nobody has listed.
     fn main(&self, runs: &[usize]) -> Option<usize> {
         let most = runs.iter().map(|&x| self.flow[x].abs()).fold(0.0, f64::max);
-        let loses = |x: usize| self.runs[x].head(&self.gas, self.flow[x]).0.abs();
+        let loses = |x: usize| self.drags[x].head(self.flow[x]).0.abs();
         let equal = runs.iter().copied().filter(|&x| self.flow[x].abs() >= most * (1.0 - EQUAL));
         equal.max_by(|&x, &y| loses(x).total_cmp(&loses(y)))
     }
@@ -1198,7 +1247,7 @@ impl Net {
                         least[to]
                     };
                     let half = (GRAVITY * (self.height[to] - self.height[i]) / self.gas.zrt).tanh();
-                    let from = (arrive * (1.0 + half) + r.head(&self.gas, self.flow[x]).0.abs()) / (1.0 - half);
+                    let from = (arrive * (1.0 + half) + self.drags[x].head(self.flow[x]).0.abs()) / (1.0 - half);
                     if from <= self.top[i].powi(2) {
                         least[i] = least[i].max(from);
                         listed[i] |= self.station[to] || listed[to];
@@ -1236,7 +1285,7 @@ impl Net {
                 let from = if q < 0.0 { r.b } else { r.a };
                 let up = square[from];
                 let tilt = (GRAVITY * (self.height[r.b] - self.height[r.a]) / self.gas.zrt).tanh();
-                let fall = (r.head(&self.gas, q).0 + tilt * (up + down)) * along;
+                let fall = (self.drags[x].head(q).0 + tilt * (up + down)) * along;
                 if down - up + fall <= 1e-9 * TOP * TOP {
                     return 0.0;
                 }
@@ -1277,7 +1326,7 @@ impl Net {
     /// The driving fall a run needs for flow `q`, with its valve and check valve, and the slope.
     fn law(&self, i: usize, q: f64) -> (f64, f64) {
         let f = &self.fit[i];
-        let (h, s) = self.runs[i].head(&self.gas, q);
+        let (h, s) = self.drags[i].head(q);
         let m = (1.0 + f.valve) * if f.way * q < 0.0 { CHECK.max(f.tight) } else { 1.0 };
         (h * m, s * m)
     }
@@ -1309,7 +1358,7 @@ impl Net {
         let (limit, part, falls) = if f.watts > 0.0 {
             // Gas that runs back takes no work, so there the horsepower sets no limit, and the ratio alone does.
             let r = ratio(&self.gas, (f.way * q).max(0.0), f.watts);
-            let part = self.most(i, q);
+            let part = 1.0 - r.min(f.lift).powi(-2);
             (part * down, part, if r < f.lift { 2.0 * r.powi(-3) * ratio_falls(r, q) * down } else { 0.0 })
         } else if f.keep * down > f.boost.abs() * (1.0 - 1e-12) {
             (f.boost.abs(), 0.0, 0.0) // squaring a root loses the last digit, and a base state should stay where it is
@@ -1492,9 +1541,12 @@ impl Net {
     /// How fast the gas in the half of run `i` before its stations grows with its flow, when what they add falls this fast with
     /// it. A station at full power adds more to less, and draws the pipe before it down to do so.
     fn swells(&self, i: usize, p: f64, falls: f64) -> f64 {
+        if falls <= 0.0 {
+            return 0.0; // as in nearly every run, and what stands before a station is long to work out
+        }
         let (f, half) = (&self.fit[i], self.runs[i].volume / (self.gas.zrt * self.gas.rho) / 2.0);
         match f.before(p) {
-            (Some(left), share) if falls > 0.0 => f.way * falls * half * share / (2.0 * f.count * left * p),
+            (Some(left), share) => f.way * falls * half * share / (2.0 * f.count * left * p),
             _ => 0.0,
         }
     }
@@ -1594,6 +1646,10 @@ impl Net {
         // Where each border is on its curve. Taken from the flows of every round, one that fills in a step went from no push to far too much
         // and back, for ever.
         let mut stands = self.carried(&q);
+        // What each run's stations add at `p` and `q`, and the flow at which they come to their corner. A round works both out at its end,
+        // and the next starts from there.
+        let mut does: Vec<(f64, f64, f64)> = (0..q.len()).map(|i| self.work(i, p[self.outlet(i)].powi(2), q[i], began[i])).collect();
+        let mut turns: Vec<f64> = (0..q.len()).map(|i| self.sagging(i, p[self.outlet(i)].powi(2), began[i])).collect();
         for round in 1..=ROUNDS {
             let (mut gives, mut spare, mut feels) = (vec![0.0; q.len()], vec![0.0; q.len()], vec![(0.0, 0.0); q.len()]);
             let mut felt = vec![(1.0, 1.0); q.len()]; // how much of a change in a run's flow each of its ends feels
@@ -1603,7 +1659,7 @@ impl Net {
             let mut extra = vec![0.0; n];
             for i in 0..q.len() {
                 let down = p[self.outlet(i)].powi(2);
-                let (add, part, falls) = self.work(i, down, q[i], began[i]);
+                let (add, part, falls) = does[i];
                 (self.fit[i].part, self.fit[i].now) = (part, self.fit[i].way * add);
                 adds[i] = add - part * down;
                 if self.fit[i].shut {
@@ -1659,7 +1715,8 @@ impl Net {
             for (i, r) in self.runs.iter().enumerate().filter(|(i, _)| !self.fit[*i].shut) {
                 let (f, to) = (&self.fit[i], self.outlet(i));
                 let push = square[r.a] * (1.0 - f.tilt) - square[r.b] * (1.0 + f.tilt) + f.way * self.kept(i, adds[i] + f.part * square[to]) - takes[i];
-                let corners = (self.sagging(i, p[to] * p[to], began[i]), self.sagging(i, new[to] * new[to], began[i]));
+                let corners = (turns[i], self.sagging(i, new[to] * new[to], began[i]));
+                turns[i] = corners.1;
                 // Where a station adds more the higher its delivery, the push isn't settled yet and the square says nothing.
                 let asked = if f.part > 0.0 { flows[i] - q[i] } else { fades(ran[i], flows[i] - q[i], q[i]) };
                 let next = self.halt(i, q[i], q[i] + goes(ran[i], asked), push, corners);
@@ -1670,7 +1727,8 @@ impl Net {
             let mut off: f64 = 0.0;
             for i in 0..q.len() {
                 let down = p[self.outlet(i)].powi(2);
-                let calls = self.work(i, down, q[i], began[i]).0;
+                does[i] = self.work(i, down, q[i], began[i]);
+                let calls = does[i].0;
                 off = off.max((calls - self.kept(i, adds[i] + self.fit[i].part * down)).abs());
                 self.fit[i].now = self.fit[i].way * calls;
             }

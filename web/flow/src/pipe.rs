@@ -17,13 +17,16 @@ pub const GRAVITY: f64 = 9.806_65;
 
 /// Darcy's friction factor for any Reynolds number and its slope d(ln f)/d(ln Re). Churchill (1977), Chemical
 /// Engineering 84(24): one formula through laminar, transitional and turbulent flow. `rough` is roughness over diameter.
+///
+/// Every round works this out for every run, and a power takes wasm many times as long as a root. So Churchill's
+/// (A + B)^(−3/2) is worked out with one root, and the twelfth root of it, (A + B)^(−1/8), with three.
 #[must_use]
 pub fn friction(re: f64, rough: f64) -> (f64, f64) {
     if re < 1.0 {
         return (64.0 / re.max(1e-12), -1.0);
     }
     let lam = (8.0 / re).powi(12);
-    let sevenths = (7.0 / re).powf(0.9);
+    let sevenths = (0.9 * (7.0 / re).ln()).exp();
     let g = sevenths + 0.27 * rough;
     let l = -2.457 * g.ln();
     let dl = 2.457 * 0.9 * sevenths / g;
@@ -31,10 +34,12 @@ pub fn friction(re: f64, rough: f64) -> (f64, f64) {
     let da = 16.0 * l.powi(15) * dl;
     let b = (37530.0 / re).powi(16);
     let s = a + b;
-    let w = s.powf(-1.5);
+    let w = 1.0 / (s * s.sqrt());
     let dw = -1.5 * w / s * (da - 16.0 * b);
-    let sum = lam + w;
-    (8.0 * sum.powf(1.0 / 12.0), (dw - 12.0 * lam) / (12.0 * sum))
+    // What laminar flow adds is less than the last digit in all but the slowest lines.
+    let more = lam / w;
+    let more = if more > 1e-17 { (1.0 + more).powf(1.0 / 12.0) } else { 1.0 };
+    (8.0 * more / s.sqrt().sqrt().sqrt(), (dw - 12.0 * lam) / (12.0 * (lam + w)))
 }
 
 /// The friction factor once roughness alone decides it (the limit of [`friction`] at high Reynolds number).
@@ -73,20 +78,41 @@ impl Run {
         4.0 * gas.rho * q.abs() / (std::f64::consts::PI * self.bore * gas.mu * self.pipes)
     }
 
+    /// [`Drag::head`] for one flow.
+    #[must_use]
+    pub fn head(&self, gas: &Gas, q: f64) -> (f64, f64) {
+        self.drag(gas).head(q)
+    }
+
+    /// All of this run's friction that doesn't go by the flow.
+    #[must_use]
+    pub fn drag(&self, gas: &Gas) -> Drag {
+        let rough = gas.rough / self.bore;
+        Drag { rough, rate: self.reynolds(gas, 1.0), base: self.k / fully_rough(rough) }
+    }
+}
+
+/// What one run's friction goes by, but for the flow: roughness over diameter, Reynolds number at a flow of 1, and [`Run::k`] at a
+/// friction factor of 1.
+#[derive(Clone, Copy, Debug)]
+pub struct Drag {
+    rough: f64,
+    rate: f64,
+    base: f64,
+}
+
+impl Drag {
     /// The fall in squared pressure from a to b that drives `q`, and its slope with q. Both rise with q for every q, so a
     /// network of these has one solution.
     #[must_use]
-    pub fn head(&self, gas: &Gas, q: f64) -> (f64, f64) {
-        let rough = gas.rough / self.bore;
-        let rate = self.reynolds(gas, 1.0);
-        let re = rate * q.abs();
-        let base = self.k / fully_rough(rough);
+    pub fn head(&self, q: f64) -> (f64, f64) {
+        let re = self.rate * q.abs();
         if re < 1.0 {
-            let slope = base * 64.0 / rate;
+            let slope = self.base * 64.0 / self.rate;
             return (slope * q, slope);
         }
-        let (f, bend) = friction(re, rough);
-        let h = base * f * q * q.abs();
+        let (f, bend) = friction(re, self.rough);
+        let h = self.base * f * q * q.abs();
         (h, h / q * (2.0 + bend))
     }
 }

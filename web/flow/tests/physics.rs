@@ -14,6 +14,20 @@ fn close(a: f64, b: f64, within: f64) {
 }
 
 #[test]
+fn friction_is_churchills_to_the_last_digits() {
+    // His formula as he gives it, at every speed and roughness of a pipeline.
+    for k in 0..=900 {
+        let re = 10f64.powf(0.01 * f64::from(k));
+        for rough in [1.4e-5, 4e-5, 4.5e-4] {
+            let a = (2.457 * (1.0 / ((7.0 / re).powf(0.9) + 0.27 * rough)).ln()).powi(16);
+            let b = (37_530.0 / re).powi(16);
+            let plain = 8.0 * ((8.0 / re).powi(12) + (a + b).powf(-1.5)).powf(1.0 / 12.0);
+            close(friction(re, rough).0, plain, 1e-14);
+        }
+    }
+}
+
+#[test]
 fn friction_is_poiseuille_when_slow_and_colebrook_when_fast() {
     for re in [0.01, 1.0, 100.0, 1_500.0] {
         close(friction(re, 1e-5).0, 64.0 / re, 1e-3);
