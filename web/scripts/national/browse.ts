@@ -671,7 +671,6 @@ async function corners(browser: Browser, name: string) {
     const sea = await wet("-93.1996,28.9129,60", "sea");
     if (!/No aerial photograph covers this place/.test(sea.foot)) failed.push("the view does not say that no aerial photograph shows the open sea");
     if (!/on the bottom, under open water/.test(sea.foot) || sea.digs) failed.push(`a line under the open sea is shown with a trench: ${sea.foot.slice(-200)}`);
-    await look("-90.0927,35.0987,20");
     water = "cut off";
     const river = await wet("-90.0927,35.0987,20", "river");
     if (tries.size < 2 || ready < 50) failed.push(`with ${tries.size} pictures of the water cut off, ${ready} tiles were asked for in their place`);

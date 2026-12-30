@@ -1,7 +1,7 @@
 /** The water of the 3D view: what is asked of the National Map, and what is made of its answer. */
 import { expect, test } from "bun:test";
 import { mercator, unmercator } from "./ground";
-import { address, ashore, filled, share, SIDE, tiles, Water, type Square } from "./water";
+import { address, ashore, filled, share, SIDE, tiles, Water, type Square, whole } from "./water";
 
 /** The square of the web's map, `tiles` tiles wide at a zoom, about a place. */
 const about = (lon: number, lat: number, zoom: number, tiles: number): Square => {
@@ -67,10 +67,20 @@ test("a picture of another size is brought to the same one, without its shores m
 });
 
 test("the ready-made tiles take in the whole square, at the usual zoom and two further out", () => {
-  for (const [lon, lat, zoom] of [[-90.09, 35.1, 14], [-122.4, 47.6, 11]] as const)
+  // At Memphis and where the Mississippi ends the wide square lies over the edge of two blocks of tiles, at column 512.
+  for (const [lon, lat, zoom] of [[-90.09, 35.1, 14], [-122.4, 47.6, 11], [-90.09, 35.1, 11], [-89.9, 29.6, 11]] as const)
     for (const out of [0, 2]) {
-      const box = about(lon, lat, zoom, 5), { side, all } = tiles(box, out), n = 2 ** (zoom - out);
+      const box = about(lon, lat, zoom, 5), { side, all, held } = tiles(box, out), n = 2 ** (zoom - out);
       expect(side).toBe(out ? 320 : 1280);
+      // The questions which tiles there are name just these, by the zoom, the first row and column and how many of each. None goes over the edge of a block.
+      const asked = held.flatMap(({ url, count }) => {
+        const [z, top, left, wide, high] = url.split("/tilemap/")[1]!.split("?")[0]!.split("/").map(Number) as [number, number, number, number, number];
+        expect(count).toBe(wide * high);
+        expect([Math.floor(top / 128), Math.floor(left / 128)]).toEqual([Math.floor((top + high - 1) / 128), Math.floor((left + wide - 1) / 128)]);
+        return Array.from({ length: count }, (_, i) => `/tile/${z}/${top + Math.floor(i / wide)}/${left + (i % wide)}`);
+      });
+      expect(asked.sort()).toEqual(all.map((t) => t.url.slice(t.url.indexOf("/tile/"))).sort());
+      expect(held.length).toBe(zoom === 11 && lon > -100 ? 2 : 1);
       if (!out) expect(all.length).toBe(25);
       const covered = new Set<string>();
       for (const { url, x, y } of all) {
@@ -108,6 +118,15 @@ test("the sea goes on past the last shapes and photographs, but not onto land no
   expect(water.at(0.75, 0.75)).toBe(false);
   // Below the sea but photographed as land, as in the Imperial Valley.
   expect(water.at(0.25, 0.25)).toBe(false);
+});
+
+test("tiles are only asked for where the National Map says it has every one of them", () => {
+  // Its answers for Louisiana and for North Dakota at the finer zoom, and one for a square that is held in part.
+  expect(whole({ data: Array(25).fill(1) }, 25)).toBe(true);
+  expect(whole({ error: { code: 422, message: "Tiles not present" } } as object, 25)).toBe(false);
+  expect(whole({ data: [...Array(24).fill(1), 0] }, 25)).toBe(false);
+  // What it says when asked over the edge of a block: only what the first one has.
+  expect(whole({ data: Array(15).fill(1) }, 25)).toBe(false);
 });
 
 test("a dig chosen in a river moves along the line to the nearer bank, with room to stand", () => {

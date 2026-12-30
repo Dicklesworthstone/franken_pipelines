@@ -9,7 +9,7 @@ import { WAVES } from "../scene/waves";
 
 const SERVICE = "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer/export";
 /** The same water drawn beforehand, with names and streams over it, on the server that the photographs come from. */
-const READY = "https://basemap.nationalmap.gov/arcgis/rest/services/USGSHydroCached/MapServer/tile";
+const READY = "https://basemap.nationalmap.gov/arcgis/rest/services/USGSHydroCached/MapServer";
 /** Metres from the middle of the web's square map to its edge. */
 const HALF = 20037508.342789244;
 export const SIDE = 1024;
@@ -46,12 +46,26 @@ export const share = (rgba: Uint8ClampedArray) => Uint8Array.from({ length: rgba
 
 /** The colour of water in the ready-made tiles, how many of them go across a square, and pixels to a side of one. */
 const FILL = [203, 230, 255] as const, ACROSS = 5, TILE = 256;
-/** The tiles that a square takes in, `out` zooms out from the usual one, and the corner of each in a picture `side` pixels wide. */
+/** The National Map keeps its tiles in blocks this many to a side, and says of only one block at a time what is in it. */
+const BLOCK = 128;
+/**
+ * The tiles that a square takes in, `out` zooms out from the usual one, and the corner of each in a picture `side` pixels wide.
+ * `held` is where the National Map says which of them it has, and of how many each address tells.
+ */
 export function tiles([u0, v0, u1, v1]: Square, out = 0) {
   const zoom = Math.round(Math.log2(ACROSS / (u1 - u0))) - out, n = 2 ** zoom, all: { url: string; x: number; y: number }[] = [];
-  for (let y = Math.floor(v0 * n); y < v1 * n; y++) for (let x = Math.floor(u0 * n); x < u1 * n; x++) all.push({ url: `${READY}/${zoom}/${y}/${x}`, x: (x - u0 * n) * TILE, y: (y - v0 * n) * TILE });
-  return { side: Math.round((u1 - u0) * n * TILE), all };
+  const [west, north, east, south] = [Math.floor(u0 * n), Math.floor(v0 * n), Math.ceil(u1 * n), Math.ceil(v1 * n)];
+  for (let y = north; y < south; y++) for (let x = west; x < east; x++) all.push({ url: `${READY}/tile/${zoom}/${y}/${x}`, x: (x - u0 * n) * TILE, y: (y - v0 * n) * TILE });
+  const held: { url: string; count: number }[] = [], next = (i: number, end: number) => Math.min(end, (Math.floor(i / BLOCK) + 1) * BLOCK);
+  for (let y = north; y < south; y = next(y, south))
+    for (let x = west; x < east; x = next(x, east)) {
+      const wide = next(x, east) - x, high = next(y, south) - y;
+      held.push({ url: `${READY}/tilemap/${zoom}/${y}/${x}/${wide}/${high}?f=json`, count: wide * high });
+    }
+  return { side: Math.round((u1 - u0) * n * TILE), all, held };
 }
+/** Whether the National Map's answer says that it has every one of `count` tiles. Where it has none it answers with an error instead. */
+export const whole = (answer: { data?: number[] }, count: number) => answer.data?.length === count && answer.data.every((v) => v === 1);
 /**
  * The water in a picture of those tiles, `side` pixels wide, made `SIDE` wide: what has the colour of water, and what is drawn
  * over water. That is a name, a stream or the water's own edge with more water than clear ground within three pixels.
@@ -86,26 +100,31 @@ export function filled(rgba: Uint8ClampedArray, side: number): Uint8Array<ArrayB
   return out;
 }
 
-/** Pictures side by side on one canvas, as the plain numbers of its pixels. None if there is no picture at one of the addresses. */
+/** What one of the National Map's servers sends, asked for a second time if it fails, as each does now and then. */
+const sent = async (url: string, signal: AbortSignal) => {
+  const ask = async () => {
+    const r = await fetch(url, { signal });
+    if (!r.ok) throw new Error(`${r.status} from ${url}`);
+    return r;
+  };
+  return ask().catch(ask);
+};
+/** Pictures side by side on one canvas, as the plain numbers of its pixels. */
 async function drawn(all: { url: string; x: number; y: number }[], side: number, signal: AbortSignal) {
   const pen = new OffscreenCanvas(side, side).getContext("2d", { willReadFrequently: true })!;
-  const ask = async (url: string) => {
-    const r = await fetch(url, { signal });
-    return r.status === 404 ? undefined : createImageBitmap(await r.blob(), { colorSpaceConversion: "none" });
-  };
-  const came = await Promise.all(all.map(async ({ url, x, y }) => {
-    const image = await (all.length > 1 ? ask(url).catch(() => ask(url)) : ask(url));
-    if (image) pen.drawImage(image, x, y);
-    image?.close();
-    return !!image;
+  await Promise.all(all.map(async ({ url, x, y }) => {
+    const image = await createImageBitmap(await (await sent(url, signal)).blob(), { colorSpaceConversion: "none" });
+    pen.drawImage(image, x, y);
+    image.close();
   }));
-  return came.every(Boolean) ? pen.getImageData(0, 0, side, side).data : undefined;
+  return pen.getImageData(0, 0, side, side).data;
 }
-/** The water out of the ready-made tiles. Some places lack the finer zooms, but none the one two further out. */
+/** The water out of the ready-made tiles. Some places lack the finer zooms, and there it comes from two zooms further out. */
 async function ready(box: Square, signal: AbortSignal) {
   for (const out of [0, 2]) {
-    const { side, all } = tiles(box, out), image = await drawn(all, side, signal);
-    if (image) return filled(image, side);
+    const { side, all, held } = tiles(box, out);
+    const has = await Promise.all(held.map(async ({ url, count }) => whole(await (await sent(url, signal)).json(), count)));
+    if (has.every(Boolean)) return filled(await drawn(all, side, signal), side);
   }
   throw new Error("the National Map has no tiles of water here");
 }
@@ -123,7 +142,7 @@ export class Water {
     if (!mask) {
       const stop = new AbortController(), bell = setTimeout(() => stop.abort(), 8000);
       // The service mostly answers within a second. Once it is late or has failed the tiles are asked for, and what comes first is used.
-      const first = drawn([{ url, x: 0, y: 0 }], SIDE, stop.signal).then((image) => (image ? share(image) : Promise.reject(new Error("no picture of the water")))), late = new Promise<undefined>((go) => setTimeout(go, 1500));
+      const first = drawn([{ url, x: 0, y: 0 }], SIDE, stop.signal).then(share), late = new Promise<undefined>((go) => setTimeout(go, 1500));
       const second = Promise.race([first.catch(() => undefined), late]).then((came) => came ?? ready(box, stop.signal));
       mask = await Promise.any([first, second]).catch(() => undefined);
       clearTimeout(bell);
