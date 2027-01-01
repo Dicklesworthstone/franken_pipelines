@@ -1,7 +1,7 @@
 //! The solver against answers known without it: closed forms, symmetry, conservation and refusals.
 
 use fpline_web_flow::net::{BOTTOM, Border, Net, PSI, RATIO, TOP};
-use fpline_web_flow::pipe::{GRAVITY, Gas, Run, compression, friction, fully_rough, liquid_loss, ratio, ratio_falls, speed};
+use fpline_web_flow::pipe::{GRAVITY, Gas, Run, compression, friction, fully_rough, liquid_loss, ratio, ratio_while_packing, speed};
 
 const GAS: Gas = Gas { zrt: 121_398.0, rho: 0.72, mu: 1.1e-5, rough: 1.8e-5 };
 const MILE: f64 = 1_609.344;
@@ -375,6 +375,34 @@ fn a_station_short_of_power_starts_at_the_pressure_it_can_reach_and_stays_there(
         close(*a, *b, 1e-6);
     }
     close(n.pack(), pack, 1e-6);
+}
+
+#[test]
+fn a_stations_horsepower_works_on_the_gas_that_goes_through_it() {
+    // Its customers ask for half as much again, which empties the pipe before it, and then for half, which fills it. In between it has too
+    // little power for the day. By the flow into the pipe it once worked up to a fifth over its listed power in the one and under it in the other.
+    let listed = 5e5;
+    let mut n = laid(&[(0, 1, 60.0, 0.6), (1, 2, 40.0, 0.6)], &[0.0; 3], &[60.0, 0.0, -60.0], &[0.0, listed, 0.0]);
+    let suction = |n: &Net| (n.pressure[0].powi(2) - n.runs[0].head(&GAS, n.flow[0]).0).sqrt();
+    let half = n.runs[0].volume / (GAS.zrt * GAS.rho) / 2.0;
+    let (mut stood, mut short) = (half * suction(&n), [0, 0]);
+    for (k, need) in [1.5, 0.5].into_iter().enumerate() {
+        n.need = need;
+        for _ in 0..6 {
+            n.step(900.0).unwrap();
+            let stands = half * suction(&n);
+            let (through, packs) = (n.flow[0] - (stands - stood) / 900.0, stands > stood);
+            let power = compression(&GAS, through, suction(&n), n.pressure[1]);
+            close(n.power(0) / listed, power / listed, 1e-6);
+            assert!(power < listed * (1.0 + 1e-6), "{power} W of {listed}");
+            if power > listed * (1.0 - 1e-6) {
+                assert_eq!(packs, k == 1);
+                short[k] += 1;
+            }
+            stood = stands;
+        }
+    }
+    assert!(short[0] > 2 && short[1] > 1, "{short:?} steps at full power");
 }
 
 #[test]
@@ -1081,14 +1109,24 @@ fn stations_side_by_side_do_not_take_a_round_each_to_begin_to_hold() {
 
 #[test]
 fn whatever_is_shut_stopped_or_asked_for_every_step_settles() {
-    let most = drawn(&[1_000.0]);
-    assert!(most <= 40, "{most} rounds"); // so none had to be taken in halves
+    for seed in seeds() {
+        let most = drawn(&[1_000.0], seed);
+        assert!(most <= 40, "seed {seed}: {most} rounds"); // so none had to be taken in halves
+    }
 }
 
 #[test]
 fn so_does_every_step_where_each_place_has_a_limit_of_its_own() {
-    let most = drawn(&[500.0, 750.0, 1_000.0, 1_000.0, 1_200.0, 1_440.0, 2_180.0]);
-    assert!(most <= 40, "{most} rounds");
+    for seed in seeds() {
+        let most = drawn(&[500.0, 750.0, 1_000.0, 1_000.0, 1_200.0, 1_440.0, 2_180.0], seed);
+        assert!(most <= 40, "seed {seed}: {most} rounds");
+    }
+}
+
+/// What the networks are drawn by. With the first alone this passed for a solver that circled on most of the others. It was mended on these
+/// and forty more, and then took no more than 38 rounds in any of 576,000 steps on networks drawn by forty that it had never met.
+fn seeds() -> impl Iterator<Item = u64> {
+    std::iter::once(20_261_225).chain(1..=20)
 }
 
 /// Cuts every place where pipes of unlike limits meet into one for each limit, as the map's build does: a metering run goes from
@@ -1139,8 +1177,8 @@ impl Cut {
 
 /// Networks drawn at random, with loops, hills and stations of every size, and random things done to them and undone. Each
 /// pipe's limit is one of `limits`, lb/in². Returns the most rounds that a step took.
-fn drawn(limits: &[f64]) -> usize {
-    let mut state: u64 = 20_261_225;
+fn drawn(limits: &[f64], seed: u64) -> usize {
+    let mut state = seed;
     let mut draw = |below: usize| {
         state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         ((state >> 33) as usize) % below
@@ -1188,16 +1226,27 @@ fn drawn(limits: &[f64]) -> usize {
         tried += 1;
         let (run, place, dt) = (draw(n.runs.len()), draw(n.put.len()), [900.0, 1_800.0, 3_600.0][draw(3)]);
         let (cut, off, need) = (draw(5) < 2, draw(5) < 2, [0.4, 0.6, 0.7, 1.0, 1.0, 1.25, 1.5][draw(7)]);
-        let what =
-            format!("network {tried}: {pipes:?} {height:?} {put:?} {listed:?} {top:?}, run {run} shut {cut}, place {place} stopped {off}, need {need}, {dt} s");
+        let what = format!(
+            "seed {seed} network {tried}: {pipes:?} {height:?} {put:?} {listed:?} {top:?}, run {run} shut {cut}, place {place} stopped {off}, need {need}, {dt} s"
+        );
         n.need = need;
         n.shut(run, cut);
         n.stop(place, off);
-        most = most.max(goes_on(&mut n, dt, 12, &what));
+        // Supplies stop at 3% over what their own place may hold. Lower down stands more, by the weight of the gas above.
+        let crest = height.iter().copied().fold(0.0, f64::max);
+        let holds: Vec<f64> = top.iter().zip(&height).map(|(t, h)| 1.031 * t * (GRAVITY * (crest - h) / GAS.zrt).exp()).collect();
+        let mut runs_on = |n: &mut Net| {
+            for i in 1..=12 {
+                most = most.max(goes_on(n, dt, 1, &format!("{what}, after {} of 12", i - 1)));
+                // Where limits differ, a regulator can let the place after it a little further over for a step or two.
+                assert!(limits.len() > 1 || n.pressure.iter().zip(&holds).all(|(p, most)| p <= most), "{what}: {:?} of {holds:?}", n.pressure);
+            }
+        };
+        runs_on(&mut n);
         n.need = 1.0;
         n.shut(run, false);
         n.stop(place, false);
-        most = most.max(goes_on(&mut n, dt, 12, &what));
+        runs_on(&mut n);
     }
     most
 }
@@ -1232,8 +1281,26 @@ fn power_gives_back_the_ratio_it_was_worked_out_from() {
     }
     assert_eq!(ratio(&GAS, 380.0, 0.0), 1.0);
     assert!(ratio(&GAS, 0.0, 1e6).is_infinite());
+}
+
+#[test]
+fn a_station_gets_no_more_gas_to_work_on_than_the_pipe_before_it_lets_through() {
+    // Where nothing stands in that pipe it is the plain ratio, and falls as fast as that does.
     let (r, e) = (|q: f64| ratio(&GAS, q, 1e7), 1e-3);
-    close(ratio_falls(r(380.0), 380.0), (r(380.0 - e) - r(380.0 + e)) / (2.0 * e), 1e-6);
+    let (plain, falls) = ratio_while_packing(&GAS, 1e7, 380.0, 0.0, RATIO);
+    close(plain, r(380.0), 1e-12);
+    close(1.0 / falls, (r(380.0 + e) - r(380.0 - e)) / (2.0 * e), 1e-6);
+    // Otherwise what goes through is what came less what stays at the pressure that the ratio leaves, and it takes just the power there is.
+    for (came, stays) in [(400.0, 150.0), (900.0, 700.0), (100.0, 20.0)] {
+        let (r, falls) = ratio_while_packing(&GAS, 5e6, came, stays, RATIO);
+        close(compression(&GAS, came - stays / r, 1.0, r), 5e6, 1e-9);
+        let comes = |r: f64| 5e6 / compression(&GAS, 1.0, 1.0, r) + stays / r;
+        close(falls, (comes(r + 1e-6) - comes(r - 1e-6)) / 2e-6, 1e-5);
+    }
+    // With power to spare it is the highest ratio, whatever comes.
+    for came in [10.0, 0.0, -5.0] {
+        assert_eq!(ratio_while_packing(&GAS, 5e8, came, 2.0, RATIO).0, RATIO);
+    }
 }
 
 #[test]

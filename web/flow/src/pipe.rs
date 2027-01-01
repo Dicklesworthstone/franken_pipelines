@@ -145,10 +145,27 @@ pub fn ratio(gas: &Gas, q: f64, watts: f64) -> f64 {
     (1.0 + watts * EFFICIENCY * HEATS / (q.abs() * gas.rho * gas.zrt)).powf(1.0 / HEATS)
 }
 
-/// How fast the ratio `r` that a given power allows falls as the flow `q` grows.
+/// The ratio that `watts` gives a station in a step that the pipe before it fills or empties in, and how fast what follows falls as that grows.
+/// `came` is the gas that came into the pipe or stood in it, for each second of the step, and `stays` over the ratio is what stands there at
+/// its end. The power works on the rest, W/(r^H − 1), so that W/(r^H − 1) + `stays`/r = `came`. The left side falls as r grows and bends
+/// upward, and Newton's method closes in on the one answer from below. At `most`, the highest ratio, nothing changes it.
 #[must_use]
-pub fn ratio_falls(r: f64, q: f64) -> f64 {
-    r * (1.0 - r.powf(-HEATS)) / (HEATS * q.abs())
+pub fn ratio_while_packing(gas: &Gas, watts: f64, came: f64, stays: f64, most: f64) -> (f64, f64) {
+    let w = watts * EFFICIENCY * HEATS / (gas.rho * gas.zrt);
+    if came <= 0.0 || w / (most.powf(HEATS) - 1.0) + stays / most >= came {
+        return (most, f64::NEG_INFINITY);
+    }
+    let (mut r, mut falls) = ((1.0 + w / came).powf(1.0 / HEATS).max(stays / came), f64::NEG_INFINITY);
+    for _ in 0..40 {
+        let x = r.powf(HEATS);
+        falls = -w * HEATS * x / (r * (x - 1.0).powi(2)) - stays / (r * r);
+        let by = (came - w / (x - 1.0) - stays / r) / falls;
+        r += by;
+        if by.abs() < 1e-13 * r {
+            break;
+        }
+    }
+    (r, falls)
 }
 
 /// Pressure lost by a liquid along one pipe, Pa: friction and the climb from `from` to `to` metres above the sea.
