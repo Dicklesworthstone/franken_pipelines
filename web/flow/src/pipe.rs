@@ -147,25 +147,38 @@ pub fn ratio(gas: &Gas, q: f64, watts: f64) -> f64 {
 
 /// The ratio that `watts` gives a station in a step that the pipe before it fills or empties in, and how fast what follows falls as that grows.
 /// `came` is the gas that came into the pipe or stood in it, for each second of the step, and `stays` over the ratio is what stands there at
-/// its end. The power works on the rest, W/(r^H − 1), so that W/(r^H − 1) + `stays`/r = `came`. The left side falls as r grows and bends
-/// upward, and Newton's method closes in on the one answer from below. At `most`, the highest ratio, nothing changes it.
+/// its end. The power works on the rest, W/(r^H − 1), so that W/(r^H − 1) + `stays`/r = `came`. At `most`, the highest ratio, nothing
+/// changes it. `near` is a guess at what goes through, which the answer doesn't hang on.
+///
+/// It is worked out for x = r^H, which takes one power a round. The left side falls as x grows and bends upward, so Newton's method closes in on
+/// the one answer from below. From above its first stride may end anywhere below, and is stopped where all the gas that came goes through.
 #[must_use]
-pub fn ratio_while_packing(gas: &Gas, watts: f64, came: f64, stays: f64, most: f64) -> (f64, f64) {
-    let w = watts * EFFICIENCY * HEATS / (gas.rho * gas.zrt);
-    if came <= 0.0 || w / (most.powf(HEATS) - 1.0) + stays / most >= came {
+pub fn ratio_while_packing(gas: &Gas, watts: f64, came: f64, stays: f64, most: f64, near: f64) -> (f64, f64) {
+    const UP: f64 = 1.0 / HEATS;
+    if came <= 0.0 {
         return (most, f64::NEG_INFINITY);
     }
-    let (mut r, mut falls) = ((1.0 + w / came).powf(1.0 / HEATS).max(stays / came), f64::NEG_INFINITY);
+    let w = watts * EFFICIENCY * HEATS / (gas.rho * gas.zrt);
+    let least = 1.0 + w / came;
+    let mut x = if near > 0.0 { least.max(1.0 + w / near) } else { least };
+    let mut low = x.powf(-UP); // 1/r
     for _ in 0..40 {
-        let x = r.powf(HEATS);
-        falls = -w * HEATS * x / (r * (x - 1.0).powi(2)) - stays / (r * r);
-        let by = (came - w / (x - 1.0) - stays / r) / falls;
-        r += by;
-        if by.abs() < 1e-13 * r {
+        let falls = -w / (x - 1.0).powi(2) - stays * UP * low / x;
+        let next = (x + (came - w / (x - 1.0) - stays * low) / falls).max(least);
+        let by = (next - x) / x;
+        // Each stride squares what is left to go. After one as short as this nothing is, and the power changes by its first two terms.
+        let last = by.abs() * x < 1e-6 * (x - 1.0);
+        low = if last { low * (1.0 - UP * by * (1.0 - 0.5 * (UP + 1.0) * by)) } else { next.powf(-UP) };
+        x = next;
+        if last {
             break;
         }
     }
-    (r, falls)
+    let r = low.recip();
+    if r >= most {
+        return (most, f64::NEG_INFINITY);
+    }
+    (r, -w * HEATS * x * low / (x - 1.0).powi(2) - stays * low * low)
 }
 
 /// Pressure lost by a liquid along one pipe, Pa: friction and the climb from `from` to `to` metres above the sea.

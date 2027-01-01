@@ -1287,19 +1287,22 @@ fn power_gives_back_the_ratio_it_was_worked_out_from() {
 fn a_station_gets_no_more_gas_to_work_on_than_the_pipe_before_it_lets_through() {
     // Where nothing stands in that pipe it is the plain ratio, and falls as fast as that does.
     let (r, e) = (|q: f64| ratio(&GAS, q, 1e7), 1e-3);
-    let (plain, falls) = ratio_while_packing(&GAS, 1e7, 380.0, 0.0, RATIO);
+    let (plain, falls) = ratio_while_packing(&GAS, 1e7, 380.0, 0.0, RATIO, 380.0);
     close(plain, r(380.0), 1e-12);
     close(1.0 / falls, (r(380.0 + e) - r(380.0 - e)) / (2.0 * e), 1e-6);
     // Otherwise what goes through is what came less what stays at the pressure that the ratio leaves, and it takes just the power there is.
     for (came, stays) in [(400.0, 150.0), (900.0, 700.0), (100.0, 20.0)] {
-        let (r, falls) = ratio_while_packing(&GAS, 5e6, came, stays, RATIO);
+        let (r, falls) = ratio_while_packing(&GAS, 5e6, came, stays, RATIO, came - stays);
+        for near in [-50.0, 1e-3, 0.5 * came, 1e6] {
+            close(ratio_while_packing(&GAS, 5e6, came, stays, RATIO, near).0, r, 1e-11);
+        }
         close(compression(&GAS, came - stays / r, 1.0, r), 5e6, 1e-9);
         let comes = |r: f64| 5e6 / compression(&GAS, 1.0, 1.0, r) + stays / r;
         close(falls, (comes(r + 1e-6) - comes(r - 1e-6)) / 2e-6, 1e-5);
     }
     // With power to spare it is the highest ratio, whatever comes.
     for came in [10.0, 0.0, -5.0] {
-        assert_eq!(ratio_while_packing(&GAS, 5e8, came, 2.0, RATIO).0, RATIO);
+        assert_eq!(ratio_while_packing(&GAS, 5e8, came, 2.0, RATIO, came).0, RATIO);
     }
 }
 

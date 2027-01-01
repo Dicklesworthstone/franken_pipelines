@@ -990,12 +990,12 @@ impl Net {
 
     /// How far flows `q` and pressures `p` are from the law of every run, and from every place keeping its gas, when each place is `short` of
     /// so much and its store `grows` so fast with its squared pressure: what putting the worst of them right by itself would take, as
-    /// a share of all the gas moving or of [`TOP`].
-    fn astray(&self, p: &[f64], q: &[f64], began: &[f64], short: &[f64], grows: &[f64], dt: f64) -> f64 {
+    /// a share of all the gas moving or of [`TOP`]. `does` is what each run's stations do there, and `laws` what its law is.
+    fn astray(&self, p: &[f64], q: &[f64], (does, laws): (&[(f64, f64, f64)], &[(f64, f64)]), short: &[f64], grows: &[f64], dt: f64) -> f64 {
         let (scale, takes) = (self.throughput(), self.takes(&self.carried(q)));
         let (mut off, mut eases) = (vec![0.0; q.len()], vec![0.0; p.len()]);
         for (i, r) in self.runs.iter().enumerate().filter(|(i, _)| !self.fit[*i].shut) {
-            let (f, (add, _, falls), (h, slope)) = (&self.fit[i], self.work(i, p[self.outlet(i)].powi(2), q[i], began[i]), self.law(i, q[i]));
+            let (f, (add, _, falls), (h, slope)) = (&self.fit[i], does[i], laws[i]);
             let gives = 1.0 / (slope + falls);
             off[i] = (p[r.a].powi(2) * (1.0 - f.tilt) - p[r.b].powi(2) * (1.0 + f.tilt) + f.way * add - takes[i] - h) * gives / scale;
             eases[r.a] += gives;
@@ -1365,7 +1365,7 @@ impl Net {
     /// what stays in the pipe before it in the step. If it worked on both, more gas into a pipe that fills could bring less out of it.
     fn able(&self, i: usize, down: f64, q: f64) -> (f64, f64, f64) {
         let (f, p) = (&self.fit[i], down.sqrt());
-        let (r, falls) = ratio_while_packing(&self.gas, f.watts, f.way * q + f.stood, f.packs * p, f.lift);
+        let (r, falls) = ratio_while_packing(&self.gas, f.watts, f.way * q + f.stood, f.packs * p, f.lift, f.way * q);
         let (share, bend) = (1.0 - r.powi(-2), r.powi(-3));
         (share * down, share - bend * p * f.packs / (r * falls), -2.0 * bend * down / falls)
     }
@@ -1430,7 +1430,10 @@ impl Net {
     /// The squared delivery pressures between which run `i`'s stations hold: under the first they are at their limit, and over
     /// the second they add nothing. A regulator with no station beside it holds over the first, however high. So does one whose
     /// station holds the same pressure: the two share one straight line, and nothing turns where one hands over to the other.
-    fn band(&self, i: usize, q: f64, began: f64) -> (f64, f64) {
+    ///
+    /// The first stops a place only as it rises past. So for a listed station it is worked out only where the squared pressure, which goes from
+    /// `goes.0` to `goes.1`, gets there. It is nothing where the pressure was past it already or falls, and without bound where it falls short.
+    fn band(&self, i: usize, q: f64, began: f64, goes: (f64, f64)) -> (f64, f64) {
         let f = &self.fit[i];
         let to = self.outlet(i);
         let sags = began - f.sag * (f.way * q - f.usual);
@@ -1441,11 +1444,28 @@ impl Net {
         let from = if f.watts > 0.0 { sags.max(began) } else { began };
         let flat = aim + (from - f.boost.abs()) / GAIN; // where one with no figure listed does its work in the base state
         let low = if f.watts > 0.0 {
-            // What its horsepower comes to goes by that very pressure, if only a little.
-            (0..3).fold(aim, |low, _| {
-                let (limit, part, _) = self.able(i, low, q);
-                low - (GAIN * (low - aim) + limit - from) / (GAIN + part)
-            })
+            // How far what it can do at a pressure is over what it would hold there, and how fast that rises: by GAIN to GAIN + 1, as what its
+            // horsepower comes to goes by that very pressure, if only a little.
+            let over = |at: f64| {
+                let (limit, part, _) = self.able(i, at, q);
+                (GAIN * (at - aim) + limit - from, GAIN + part)
+            };
+            let (was, now) = goes;
+            if now <= was || GAIN * (was - aim) >= from {
+                0.0
+            } else {
+                let (by, rises) = over(was);
+                if by >= 0.0 {
+                    0.0
+                } else if -by > (GAIN + 1.0) * (now - was) {
+                    f64::INFINITY
+                } else {
+                    (0..2).fold(was - by / rises, |at, _| {
+                        let (by, rises) = over(at);
+                        at - by / rises
+                    })
+                }
+            }
         } else if f.keep * flat >= f.boost.abs() {
             flat
         } else {
@@ -1458,11 +1478,14 @@ impl Net {
     /// highest ratio. Without bound where it would hold nothing, or lists no figure.
     fn corner(&self, i: usize, down: f64, began: f64) -> f64 {
         let f = &self.fit[i];
-        let part = ((began + GAIN * (self.aim[self.outlet(i)] - down)) / down).clamp(0.0, 1.0 - f.lift.powi(-2));
-        if f.watts <= 0.0 || part <= 0.0 {
+        if f.watts <= 0.0 {
             return f64::INFINITY;
         }
-        let r = (1.0 - part).powf(-0.5);
+        let part = ((began + GAIN * (self.aim[self.outlet(i)] - down)) / down).clamp(0.0, 1.0 - f.lift.powi(-2));
+        if part <= 0.0 {
+            return f64::INFINITY;
+        }
+        let r = (1.0 - part).sqrt().recip();
         // What goes through it then, and what stays in the pipe before it.
         (f.watts / compression(&self.gas, 1.0, 1.0, r) + f.packs * down.sqrt() / r - f.stood).max(0.0)
     }
@@ -1494,9 +1517,15 @@ impl Net {
         let corners: Vec<(usize, f64, f64)> = (0..q.len())
             .filter(|&i| holds(&self.fit[i]))
             .map(|i| {
-                let (low, high) = self.band(i, q[i], began[i]);
-                let low = low.max(self.band(i, flows[i], began[i]).0);
-                (self.outlet(i), low.sqrt() * (1.0 + PAST), high.sqrt() * (1.0 - PAST))
+                let to = self.outlet(i);
+                let goes = (p[to].powi(2), new[to].powi(2));
+                // The more goes through a station the less it can do, so of the two flows the greater has the higher corner. But one that sags
+                // holds less with more, too.
+                let f = &self.fit[i];
+                let most = if f.sag > 0.0 { q[i] } else { f.way * (f.way * q[i]).max(f.way * flows[i]) };
+                let (low, high) = self.band(i, most, began[i], goes);
+                let low = if f.sag > 0.0 { low.max(self.band(i, flows[i], began[i], goes).0) } else { low };
+                (to, low.sqrt() * (1.0 + PAST), high.sqrt() * (1.0 - PAST))
             })
             .collect();
         for &(at, low, high) in &corners {
@@ -1708,7 +1737,9 @@ impl Net {
         // and the next starts from there.
         let mut does: Vec<(f64, f64, f64)> = (0..q.len()).map(|i| self.work(i, p[self.outlet(i)].powi(2), q[i], began[i])).collect();
         let mut turns: Vec<f64> = (0..q.len()).map(|i| self.sagging(i, p[self.outlet(i)].powi(2), began[i])).collect();
+        let mut laws: Option<Vec<(f64, f64)>> = None; // that of each run at `q`, where the round before had to work it out
         for round in 1..=ROUNDS {
+            let known = laws.take();
             let (mut gives, mut spare, mut feels) = (vec![0.0; q.len()], vec![0.0; q.len()], vec![(0.0, 0.0); q.len()]);
             let mut felt = vec![(1.0, 1.0); q.len()]; // how much of a change in a run's flow each of its ends feels
             let mut stays = vec![0.0; q.len()]; // how much of one never comes out of its end
@@ -1723,7 +1754,7 @@ impl Net {
                 if self.fit[i].shut {
                     continue;
                 }
-                let (r, f, (h, mut slope)) = (&self.runs[i], self.fit[i], self.law(i, q[i]));
+                let (r, f, (h, mut slope)) = (&self.runs[i], self.fit[i], known.as_ref().map_or_else(|| self.law(i, q[i]), |laws| laws[i]));
                 // Early in a step, when a flow has far to go, this would hold it back.
                 if asked <= LATE {
                     let push = p[r.a].powi(2) * (1.0 - f.tilt) - p[r.b].powi(2) * (1.0 + f.tilt) + f.way * add;
@@ -1808,7 +1839,13 @@ impl Net {
             let imbalance = worst(&short) / scale;
             // Either nothing moves any more, or every equation holds, those of the stations and of the borders with the rest.
             let rests = (asks < SETTLED || (asks < FAINT && stalled > 1)) && off < NEAR * TOP * TOP && moves <= PLACED;
-            if (rests && imbalance < MISLAID) || (imbalance < SURE && self.astray(&p, &q, &began, &short, &grows, dt) < SURE) {
+            let mut holds = || {
+                let now: Vec<(f64, f64)> = (0..q.len()).map(|i| if self.fit[i].shut { (0.0, 0.0) } else { self.law(i, q[i]) }).collect();
+                let astray = self.astray(&p, &q, (&does, &now), &short, &grows, dt);
+                laws = Some(now);
+                astray < SURE
+            };
+            if (rests && imbalance < MISLAID) || (imbalance < SURE && holds()) {
                 for i in 0..q.len() {
                     self.fit[i].packed = self.upstream(i, self.fit[i].packs, p[self.outlet(i)]) - self.fit[i].stood;
                 }
