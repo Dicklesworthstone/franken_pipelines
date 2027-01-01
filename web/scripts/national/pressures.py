@@ -51,6 +51,7 @@ WHOLE = {
     "BISON": Whole(1296, "2023-05286", 2023, "FERC", "to 1,296 psig, the MAOP of its entire natural gas pipeline mainline system"),
     # From Station 410 in Alabama under the Gulf to Station 420, where it comes ashore in Florida.
     "GULFSTREAM MANAGEMENT SERVICES": Whole(2180, "2019-15992", 2019, "PHMSA", "to maintain a MAOP of 2,180 psig downstream of Mile Post 59", 36, -82.5),
+    "GOLDEN PASS": Whole(1480, "CP14-518", 2016, "FERC", "operated at a maximum allowable operating pressure (MAOP) of 1,480 psig, which is the same as the MAOP of the existing pipeline"),
     "IROQUOIS": Whole(1440, "E8-14117", 2008, "PHMSA", "of its entire pipeline system in the United States from 1,440 psig"),
     "KERN RIVER": Whole(1333, "2019-26895", 2019, "PHMSA", "allowed to operate at a MAOP of 1,333 pounds per square inch gauge (psig) on the mainline pipeline"),
     "KINDER MORGAN LOUISIANA": Whole(1440, "E7-7414", 2007, "PHMSA", "The pipeline MAOP will be 1,440 psig"),
@@ -61,6 +62,7 @@ WHOLE = {
     "NORTHERN BORDER": Whole(1435, "PI-81-014", 1981, "PHMSA", "The line is designed to operate at 1435 psig", 42),
     "PORTLAND": Whole(1440, "2011-4708", 2011, "PHMSA", "The pipeline is 24 inches in diameter and has a MAOP of 1,440 psig", 24),
     "ROCKIES EXPRESS": Whole(1480, "06-6105", 2006, "PHMSA", "a maximum allowable operating pressure (MAOP) of 1,480 pounds per square inch gauge"),
+    "TRANSCAMERON": Whole(1200, "CP15-551", 2018, "FERC", "a maximum allowable operating pressure (MAOP) of 1,200 pounds per square inch gauge (psig). The 23.4-mile-long lateral"),
 }
 WHOLE["PNGTS MARITIMES NORTHEAST"] = WHOLE["MARITIMES NORTHEAST"]  # the line they share
 

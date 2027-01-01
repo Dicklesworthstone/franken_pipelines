@@ -121,12 +121,12 @@ class Files(unittest.TestCase):
 
     @unittest.skipUnless(SOURCES and shutil.which("pdftotext"), "needs the documents, and pdftotext")
     def test_every_figure_for_a_whole_line_is_in_its_document_word_for_word(self):
-        own = {"PI-81-014": "PI81014.pdf", "CP16-10": "CP16-10.pdf"}
+        own = {"PI-81-014": "ferc-pressures/PI81014.pdf", "CP16-10": "ferc-pressures/CP16-10.pdf", "CP14-518": "ferc-louisiana/golden-pass-final-eis-2016-whole.pdf", "CP15-551": "ferc-louisiana/calcasieu-pass-final-eis-v1-2018-10.pdf"}
         plain = lambda text: re.sub(r"\s+", " ", text.replace("’", "'"))
         for company, w in pressures.WHOLE.items():
             with self.subTest(company):
                 if w.number in own:
-                    text = subprocess.run(["pdftotext", "-layout", f"{SOURCES}/ferc-pressures/{own[w.number]}", "-"], capture_output=True, check=True, text=True).stdout
+                    text = subprocess.run(["pdftotext", "-layout", f"{SOURCES}/{own[w.number]}", "-"], capture_output=True, check=True, text=True).stdout
                 else:
                     with open(f"{SOURCES}/federal-register-pressures/{w.number}.txt") as f:
                         text = f.read()

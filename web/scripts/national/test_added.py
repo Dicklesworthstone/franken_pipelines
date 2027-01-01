@@ -61,7 +61,47 @@ class FromACounty(unittest.TestCase):
             with open(f"{folder}/mountain-valley/route.geojson", "w") as f:
                 json.dump({"features": [{"geometry": {"type": "LineString", "coordinates": [[-80.5, 39.5], [-80.5, 38.5]]}}]}, f)
             with self.assertRaisesRegex(SystemExit, "69.* miles of Mountain Valley, which is 303.5"):
-                added.elsewhere(folder)
+                added.elsewhere(folder, {})
+
+
+class FromVolunteers(unittest.TestCase):
+    def setUp(self):
+        self.was = added.ELSEWHERE
+        self.addCleanup(setattr, added, "ELSEWHERE", self.was)
+
+    def answer(self, folder, ways):
+        os.mkdir(f"{folder}/osm-pipelines-us")
+        with gzip.open(f"{folder}/osm-pipelines-us/a.json.gz", "wt") as f:
+            json.dump({"osm3s": {"timestamp_osm_base": "2026-12-27"}, "elements": [{"id": n, "tags": {"operator": "Somebody"}, "geometry": [{"lon": x, "lat": y} for x, y in points]} for n, points in ways.items()]}, f)
+
+    def route(self, *pieces, miles, apart=added.APART):
+        return added.Route("gas", "Eagle Pipeline", "Interstate", 2022, pieces, (-93.0, 30.0), miles, 42, "OSM", "the one", (("ACME", 500),), (("Falcon", 900), ("Heron", 1000)), apart)
+
+    def test_a_route_is_made_of_the_named_ways_and_no_others(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.answer(folder, {5: [(-93.0, 30.5), (-93.0, 30.0)], 6: [(-93.0, 30.5), (-93.0, 31.0)], 7: [(-93.0, 31.0), (-93.0, 31.5)]})
+            added.ELSEWHERE = {"Eagle": self.route(6, 5, miles=69)}
+            (line,), meets = added.elsewhere(folder, {})
+            self.assertEqual((line["points"][0], line["points"][-1]), ([-93.0, 30.0], [-93.0, 31.0]))
+            self.assertEqual((line["operator"], line["inches"], line["by"], line["route"]), ("Eagle Pipeline", 42, "OSM", "the one"))
+            self.assertNotIn("Somebody", json.dumps(line))
+            # It can meet several companies at one end.
+            self.assertEqual([(m["at"][1], m["company"], m["within"]) for m in meets], [(30.0, "ACME", 500), (31.0, "Falcon", 900), (31.0, "Heron", 1000)])
+            added.ELSEWHERE = {"Eagle": self.route(6, 8, miles=69)}
+            with self.assertRaisesRegex(SystemExit, r"no way \[8\] any more, which was part of Eagle"):
+                added.elsewhere(folder, {})
+
+    def test_what_texas_lists_goes_on_where_the_volunteers_begin(self):
+        # 1.1 km lies between the two, under a river.
+        texan = [np.array([network.albers(-93.0, y) for y in (30.0, 30.49)])]
+        with tempfile.TemporaryDirectory() as folder:
+            self.answer(folder, {5: [(-93.0, 30.5), (-93.0, 31.0)]})
+            added.ELSEWHERE = {"Eagle": self.route(added.TEXAN, 5, miles=69, apart=1500)}
+            (line,), _ = added.elsewhere(folder, {"Eagle": texan})
+            self.assertEqual((line["points"][0], line["points"][-1]), ([-93.0, 30.0], [-93.0, 31.0]))
+            added.ELSEWHERE = {"Eagle": self.route(added.TEXAN, 5, miles=69)}
+            with self.assertRaisesRegex(SystemExit, "34.* miles of Eagle, which is 69"):
+                added.elsewhere(folder, {"Eagle": texan})
 
 
 class Meetings(unittest.TestCase):
@@ -175,8 +215,11 @@ class Shipped(unittest.TestCase):
         self.assertEqual(set(drawn), {*added.LINES, *added.ELSEWHERE})
         for system in added.LINES:
             self.assertLess(abs(drawn[system] / listed[system] - 1), 0.05, (system, drawn[system], listed[system]))
-        # FERC's certificate gives Mountain Valley 303.5 miles.
-        self.assertAlmostEqual(drawn["Mountain Valley"], 303.5, delta=3)
+        # As published: FERC's certificates for Mountain Valley and Gulf Run, and the owners' own pages for Golden Pass and Louisiana Energy
+        # Access. OpenStreetMap has 13 of TransCameron's 23.4.
+        for system, miles in (("Mountain Valley", 303.5), ("Golden Pass", 69), ("Gulf Run", 134), ("Louisiana Energy Access", 150), ("TransCameron", 13.2)):
+            self.assertAlmostEqual(drawn[system], miles, delta=3)
+            self.assertEqual(len([one for one in self.lines if one["system"] == system]), 1)
         self.assertEqual({a["name"]: a["miles"] for a in self.facts["added"]}.keys(), drawn.keys())
         for a in self.facts["added"]:
             self.assertAlmostEqual(a["miles"], drawn[a["name"]], delta=0.2)
@@ -198,8 +241,21 @@ class Shipped(unittest.TestCase):
             mine = a["company"] == self.company.index(name)
             miles, big = a["miles"][mine], np.isin(a["inches"][mine], list(inches)) & (a["known"][mine] == facts.TEXAS)
             self.assertGreater(miles[big].sum() / miles.sum(), 0.75, name)
-        mine = a["company"] == self.company.index("Mountain Valley Pipeline")
-        self.assertEqual((set(a["inches"][mine]), set(a["known"][mine]), set(a["strands"][mine])), ({42}, {facts.APPROVED}, {1}))
+        for name, inches, known in (("Mountain Valley", 42, facts.APPROVED), ("Gulf Run", 42, facts.APPROVED), ("TransCameron", 42, facts.APPROVED), ("Golden Pass", 42, facts.APPROVED), ("Louisiana Energy Access", 36, facts.MAPPED)):
+            mine = a["company"] == self.company.index(f"{name} Pipeline")
+            self.assertEqual((set(a["inches"][mine]), set(a["known"][mine]), set(a["strands"][mine])), ({inches}, {known}, {1}), name)
+
+    def test_every_file_made_with_openstreetmaps_routes_says_so_and_carries_its_licence(self):
+        with gzip.open(network.ADDED) as f:
+            own = json.load(f)
+        with gzip.open(f"{DATA}/listed.json.gz") as f:
+            sizes = json.load(f)
+        for head in (own, sizes, self.head, self.map_head, unpack(f"{DATA}/months.bin.gz")[0], self.facts):
+            self.assertEqual({k: head.get(k) for k in network.CREDIT}, network.CREDIT)
+        self.assertIn("OpenStreetMap contributors", network.CREDIT["attribution"])
+        self.assertIn("opendatacommons.org/licenses/odbl", network.CREDIT["license"])
+        # Four lines have such a route, and no other.
+        self.assertEqual({one["system"] for one in own["lines"] if "OpenStreetMap" in one["route"]}, {"Golden Pass", "Gulf Run", "Louisiana Energy Access", "TransCameron"})
 
     def test_mountain_valley_is_one_piece_from_wetzel_county_to_station_165(self):
         mine, = (l["points"] for l in self.lines if l["system"] == "Mountain Valley")
@@ -213,25 +269,35 @@ class AgainstTheDrawing(unittest.TestCase):
     def setUpClass(cls):
         cls.mapped = laid.mapped(TWIN)
 
-    def test_mountain_valley_meets_equitrans_and_transco_at_its_ends_and_else_only_what_it_crosses(self):
+    def test_a_line_that_eia_never_drew_meets_whom_it_is_published_to_and_else_only_what_it_crosses(self):
         lines, nodes, links, _, _, crossed, met, *_ = gasnet.joined(TWIN)
         at = defaultdict(set)
         for line, a, b, _ in links:
             at[a].add(line)
             at[b].add(line)
-        mine = {i for i, l in enumerate(lines) if l.system == "Mountain Valley"}
         who = defaultdict(set)
         for a, b in met:
-            whose = "Mountain Valley" if at[a] <= mine else " and ".join(sorted({lines[line].operator for line in at[a]}))
-            who[whose] |= {lines[line].operator for line in at[b]}
-        # The other that has a known meeting is Midcontinent Express, which EIA stops short of Transco's Station 85.
-        self.assertEqual(who, {"Mountain Valley": {"Equitrans Inc", "Transcontinental Gas PL"}, "Midcontinent Express Pipeline": {"Transcontinental Gas PL"}})
-        # Of the lines that it crosses, one is Columbia's, where FERC has them join. No other end of a line touches it.
+            who[" and ".join(sorted({lines[line].system or lines[line].operator for line in at[a]}))] |= {lines[line].operator for line in at[b]}
+        # The one of EIA's own that has a known meeting is Midcontinent Express, which EIA stops short of Transco's Station 85. Louisiana Energy
+        # Access begins at wells and TransCameron at a plant, so neither is tied to a company there. What Gulf Run brings goes into Golden Pass.
+        self.assertEqual(who, {
+            "Mountain Valley": {"Equitrans Inc", "Transcontinental Gas PL"},
+            "Golden Pass": {"Transcontinental Gas PL"},
+            "Gulf Run": {"Enable Gas Transmission", "Golden Pass Pipeline"},
+            "Louisiana Energy Access": {"Texas Eastern Trans Co", "Transcontinental Gas PL"},
+            "TransCameron": {"Bridgeline Holdings Pipeline LP"},
+            "Midcontinent Express Pipeline": {"Transcontinental Gas PL"},
+        })
+        for system in added.ELSEWHERE:
+            mine = {i for i, l in enumerate(lines) if l.system == system}
+            # No other end of a line touches it.
+            for n, here in at.items():
+                if here & mine:
+                    self.assertTrue(here <= mine, (system, nodes[n], here))
+        # Of the lines that Mountain Valley crosses, one is Columbia's, where FERC has them join.
+        mine = {i for i, l in enumerate(lines) if l.system == "Mountain Valley"}
         over = {lines[line].operator for t in crossed for a, b in (t, t[::-1]) if at[a] <= mine for line in at[b]}
         self.assertIn("Columbia Gas Trans Co", over)
-        for n, here in at.items():
-            if here & mine:
-                self.assertTrue(here <= mine, (nodes[n], here))
 
     def test_the_accounts_show_where_the_border_reports_leave_gas_out(self):
         """New Mexico's gas goes to Texas more every year without a report, and Mountain Valley's in 2025. If EIA ever mends its figures, this fails."""

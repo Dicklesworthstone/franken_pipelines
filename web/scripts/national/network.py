@@ -30,6 +30,8 @@ from collections import Counter, defaultdict
 import numpy as np
 
 LAYERS = ("gas", "crude", "products", "hgl")
+# What OpenStreetMap's license asks of every file made with its routes.
+CREDIT = {"attribution": "© OpenStreetMap contributors", "license": "Open Database License 1.0, https://opendatacommons.org/licenses/odbl/1-0/"}
 ADDED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../data/national/added.json.gz")
 # Lines a layer still shows after they stopped carrying its product. Pony Express was turned from gas to crude oil in 2014: its
 # owner, Tallgrass, reports 1,042 miles of crude line to PHMSA and none of gas, EIA's own capacity table has no gas on it, and
@@ -84,14 +86,15 @@ def miles(a, b):
 
 class Line:
     """One drawn part of one feature: its operator, its lon/lat points and the same points on the map. `system` and `since` are the
-    name and the first full year of one that EIA hasn't drawn, `route` whose route it is, and `inches` its size where that comes with it.
+    name and the first full year of one that EIA hasn't drawn, `route` whose route it is, and `inches` its size where that comes with it,
+    `by` whose word.
     `until` is the last full year in which it carried its product."""
 
-    __slots__ = ("layer", "feature", "part", "operator", "label", "geo", "xy", "system", "since", "until", "inches", "route")
+    __slots__ = ("layer", "feature", "part", "operator", "label", "geo", "xy", "system", "since", "until", "inches", "by", "route")
 
-    def __init__(self, layer, feature, part, operator, label, geo, system="", since=0, inches=0, route=""):
+    def __init__(self, layer, feature, part, operator, label, geo, system="", since=0, inches=0, by="FERC", route=""):
         self.layer, self.feature, self.part, self.operator, self.label = layer, feature, part, operator, label
-        self.system, self.since, self.inches, self.route = system, since, inches, route
+        self.system, self.since, self.inches, self.by, self.route = system, since, inches, by, route
         self.until = UNTIL.get((layer, operator), float("inf"))
         self.geo = [tuple(p) for p in geo]
         self.xy = [albers(*p) for p in self.geo]
@@ -123,7 +126,7 @@ def drawing(path, added=ADDED):
         for part, one in enumerate(json.load(f)["lines"]):
             # Each is one feature of its layer, numbered on from EIA's.
             feature = last[one["layer"]] + number.setdefault(one["system"], len(number) + 1)
-            lines[one["layer"]].append(Line(one["layer"], feature, part, one["operator"], one["label"], one["points"], one["system"], one["since"], one.get("inches", 0), one.get("route", "")))
+            lines[one["layer"]].append(Line(one["layer"], feature, part, one["operator"], one["label"], one["points"], one["system"], one["since"], one.get("inches", 0), one.get("by", "FERC"), one.get("route", "")))
     return lines
 
 

@@ -189,7 +189,7 @@ def beside(listed, layer, lines, links, states):
 
 
 def main(twin, sources, out):
-    listed, said = lists(sources), {}
+    listed, said = lists(sources), {**network.CREDIT}
     for layer, (lines, links, states) in mapped(twin).items():
         found, by, samples = beside(listed, layer, lines, links, states)
         miles = np.array([network.length(p) for *_, p in links])
@@ -200,7 +200,7 @@ def main(twin, sources, out):
             size[i], by[i] = q, "same"
         for i, l in enumerate(links):
             if inches := lines[l[0]].inches:
-                size[i], by[i] = (inches, 1, 1.0), "FERC"
+                size[i], by[i] = (inches, 1, 1.0), lines[l[0]].by
         said[layer] = {"links": len(links), "mark": facts.mark(links), "called": [[i, name] for i, l in enumerate(links) if (name := called(lines[l[0]]))], "sizes": [[i, d, side, round(over, 3), by[i]] for i, q in enumerate(size) if q for d, side, over in [q]]}
         print(f"{layer}: {len(size) - size.count(None)} of {len(links)} links have a size, {sum(miles[i] for i in by):.0f} of {miles.sum():.0f} miles, and {sum(miles[i] for i, s in by.items() if s == 'same'):.0f} of them from the rest of their line", flush=True)
     with open(out, "wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0, filename="") as z:

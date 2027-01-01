@@ -7,6 +7,7 @@ import unittest
 
 import numpy as np
 
+import added
 import finer
 import mapped
 from fit import unpack
@@ -91,7 +92,7 @@ class Shipped(unittest.TestCase):
             self.assertIn("opendatacommons.org/licenses/odbl", head["license"])
             self.assertRegex(head["as_of"], r"^20\d\d-\d\d-\d\d$")
 
-    def test_nothing_else_is_made_from_them(self):
+    def test_nothing_else_is_made_from_them_but_four_lines_named_way_by_way(self):
         for path in glob.glob(f"{HERE}/*.py"):
             name = os.path.basename(path)
             if name in ("mapped.py", "test_mapped.py"):
@@ -99,7 +100,12 @@ class Shipped(unittest.TestCase):
             with open(path) as f:
                 said = f.read()
             self.assertNotIn("openstreetmap/close", said, name)
-            self.assertNotIn("osm-pipelines-us", said, name)
+            if name not in ("added.py", "test_added.py"):
+                self.assertNotIn("osm-pipelines-us", said, name)
+        # The routes that no public list has. Anything more of OpenStreetMap's on the national map is a decision for the site's owner.
+        ways = {system: [p for p in r.pieces if isinstance(p, int)] for system, r in added.ELSEWHERE.items()}
+        self.assertEqual({system: len(w) for system, w in ways.items() if w}, {"Golden Pass": 1, "Gulf Run": 2, "Louisiana Energy Access": 7, "TransCameron": 1})
+        self.assertEqual({r.layer for r in added.ELSEWHERE.values()}, {"gas"})
 
     def test_no_line_gives_way_twice(self):
         filed = {int(k) for p in glob.glob(f"{DATA}/national/finer/*.bin.gz") for k in unpack(p)[1]["hidden"]}

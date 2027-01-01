@@ -437,7 +437,7 @@ def calendar(n, places, cut, path):
     put = placed(n.months, places, cut).astype("<f4").T.ravel()
     p = Packer()
     p.add("put", "f", ((put.view("<u4") + np.uint32(0x80)) & np.uint32(0xFFFFFF00)).view("<f4"))
-    return p.write(path, {"year": facts.YEAR, "places": len(places), "days": facts.DAYS, "stores": stores, "nation": nation, "holds": {s: round(v) for s, v in holds.items() if s in n.account}, "stored": {s: v for s, v in full.items() if len(v) == 12}})
+    return p.write(path, {**network.CREDIT, "year": facts.YEAR, "places": len(places), "days": facts.DAYS, "stores": stores, "nation": nation, "holds": {s: round(v) for s, v in holds.items() if s in n.account}, "stored": {s: v for s, v in full.items() if len(v) == 12}})
 
 
 def walked(n, moving, beside, fixed):
@@ -620,7 +620,7 @@ def main(twin, sources, out):
     p.add("run", "I", run + 1, 1)
     p.add("sign", "B", np.where(sign < 0, 1, 0))
     p.add("before", "f", before)
-    flow_bytes = p.write(f"{out}/flow.bin.gz", {"places": len(places), "runs": len(runs), "links": gas_links, "unit": UNIT, "year": facts.YEAR, "zrt": model.ZRT, "rho": model.RHO, "rough": model.ROUGH})
+    flow_bytes = p.write(f"{out}/flow.bin.gz", {"places": len(places), "runs": len(runs), "links": gas_links, "unit": UNIT, "year": facts.YEAR, "zrt": model.ZRT, "rho": model.RHO, "rough": model.ROUGH, **network.CREDIT})
 
     month_bytes = calendar(n, places, cut, f"{out}/months.bin.gz")
 
@@ -641,7 +641,7 @@ def main(twin, sources, out):
     origin = [[int(i), int(n.origin[i])] for i in ahead]
     # The box of the lower 48: everything but Alaska's lines.
     xy = np.array(nodes)[[a for a, s in zip(columns["a"], columns["state"]) if codes[s] != "AK"]] * UNIT
-    line_bytes = p.write(f"{out}/lines.bin.gz", {"links": len(columns["a"]), "nodes": len(nodes), "gas": gas_links, "drawn": origin, "cut": parent, "mixes": unlike, "unit": UNIT, "layers": LAYERS, "states": codes, "lower48": [int(v) for v in (*xy.min(0), *xy.max(0))]})
+    line_bytes = p.write(f"{out}/lines.bin.gz", {**network.CREDIT, "links": len(columns["a"]), "nodes": len(nodes), "gas": gas_links, "drawn": origin, "cut": parent, "mixes": unlike, "unit": UNIT, "layers": LAYERS, "states": codes, "lower48": [int(v) for v in (*xy.min(0), *xy.max(0))]})
 
     got = check.between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.group_state)
     truth, room, lost = check.reported(twin, n.states.names, n.account)
@@ -670,6 +670,7 @@ def main(twin, sources, out):
         "districts": {s: {"year": y, "made": {d: round(v, 4) for d, v in parts.items()}} for s, (parts, y) in n.made.items() if parts},
         # Billion cubic feet burned to move the gas. Never given to the solver.
         "pipeline_fuel": round(n.pipeline_fuel / 1000, 1),
+        **network.CREDIT,
         # The lines that EIA never drew: what each is called, and whose name it has here.
         "added": [{"name": s, "layer": layer, "company": spoken(o), "route": r, "miles": round(sum(network.length(l.geo) for l in drawn[layer] if l.system == s), 1)}
                   for layer in LAYERS for s, o, r in sorted({(l.system, l.operator, l.route) for l in drawn[layer] if l.system})],

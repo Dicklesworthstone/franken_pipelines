@@ -196,9 +196,10 @@ class Listed(unittest.TestCase):
             near = (over > 0.35) & (over < 1.5)
             self.assertGreater(miles[near & (size > 0)].sum() / miles[size > 0].sum(), 0.99, layer)
             self.assertLess(over.max(), 2)
-            # A line whose permit gives its size has that one from end to end, and no other line has a permit's.
+            # A line that EIA never drew, and whose size comes with its route, has that one from end to end and says whose word it is. No other
+            # line has a permit's, or OpenStreetMap's.
             permit = np.array([lines[l[0]].inches for l in links])
-            self.assertEqual((by == facts.APPROVED).tolist(), (permit > 0).tolist())
+            self.assertEqual(by[permit > 0].tolist(), [facts.LISTS[lines[l[0]].by] for l in links if lines[l[0]].inches])
             self.assertEqual(size[permit > 0].tolist(), permit[permit > 0].tolist())
             self.assertEqual(set(by[(size > 0) & (permit == 0)].tolist()) - {facts.TEXAS, facts.OFFSHORE, facts.SAME}, set())
             self.assertFalse(by[size == 0].any())

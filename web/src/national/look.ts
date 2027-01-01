@@ -81,13 +81,13 @@ export const pace = (q: number) => (q === 0 ? 0 : Math.sign(q) * Math.max(0.04, 
 /** Inside diameter in metres for a nominal size, as scripts/national/model.py takes it. */
 export const bore = (inches: number) => (inches < 14 ? inches + 0.6 : inches) * 0.0254 * 0.975;
 /** The name of a line's size, with where it is from (`known` in data.ts): the pipe its own company reports, or for a company that reports none, everyone's. */
-export const basis = (known: number) => ["Pipe, from common sizes", "Pipe, from the company’s own sizes", "Pipe, as listed by Texas", "Pipe, as listed by BSEE", "Pipe, as listed for the rest of this line", "Pipe, as approved by FERC"][known]!;
+export const basis = (known: number) => ["Pipe, from common sizes", "Pipe, from the company’s own sizes", "Pipe, as listed by Texas", "Pipe, as listed by BSEE", "Pipe, as listed for the rest of this line", "Pipe, as approved by FERC", "Pipe, as OpenStreetMap has it"][known]!;
 /** Whether a size is the pipe's own, off a public list or from its permit, and the tag it wears. One from the rest of the line is only as good as
  *  the line is even. */
-export const onList = (known: number) => known === 2 || known === 3 || known === 5;
+export const onList = (known: number) => known === 2 || known === 3 || known >= 5;
 /** What a panel calls the most pressure that a line may hold. */
 export const MOST = "The most it may hold";
-export const sizeTag = (known: number): [kind: string, name: string] => (onList(known) ? ["reported", "Listed"] : ["assumed", "Estimated"]);
+export const sizeTag = (known: number): [kind: string, name: string] => (known === 6 ? ["reported", "Mapped"] : onList(known) ? ["reported", "Listed"] : ["assumed", "Estimated"]);
 /** Gas speed in m/s from flow, pressure and the size of each of the pipes side by side. */
 export const speed = (q: number, p: number, pipes: readonly number[], gas: { rho: number; zrt: number }) => (Math.abs(q) * gas.rho * gas.zrt) / (p * (Math.PI / 4) * pipes.reduce((sum, inches) => sum + bore(inches) ** 2, 0));
 /** The sizes of a line's pipes in words, the widest first. */

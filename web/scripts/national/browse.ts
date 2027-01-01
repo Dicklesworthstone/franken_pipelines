@@ -28,9 +28,9 @@ const KINDS: [name: string, type: BrowserType, launch: Parameters<BrowserType["l
   ["firefox", firefox, { firefoxUserPrefs: { "webgl.force-enabled": true } }],
 ];
 /** Where a gathering line is, a gas trunk line that both EIA and the state have, one from far out, one that isn’t open yet, and one that EIA never drew.
- *  VALLEY is on another of those, outside Texas.
+ *  VALLEY is on another of those, outside Texas, and BAYOU on one that OpenStreetMap's volunteers mapped.
  *  MAPPED and OURS are lines outside Texas that OpenStreetMap has: one that EIA hasn’t, and one that it has. */
-const GATHERS = "-102.0676,31.8974,15", TRUNK = "-102.0890,31.1505,15", LISTED = "-104.1003,31.4369,300", COMING = "-96.2030,29.7303,15", ADDED = "-98.2743,30.0713", VALLEY = "-80.6910,38.2767", MAPPED = "-97.7695,40.9655,15", OURS = "-99.2567,45.8292,15";
+const GATHERS = "-102.0676,31.8974,15", TRUNK = "-102.0890,31.1505,15", LISTED = "-104.1003,31.4369,300", COMING = "-96.2030,29.7303,15", ADDED = "-98.2743,30.0713", VALLEY = "-80.6910,38.2767", BAYOU = "-93.4506,31.7738", MAPPED = "-97.7695,40.9655,15", OURS = "-99.2567,45.8292,15";
 const SIZES: [name: string, width: number, height: number][] = [["desk", 1440, 900], ["phone", 390, 844]];
 
 /** Waits until everything the page asked for has come. Playwright's own "networkidle" is met once a page and stays met. */
@@ -236,6 +236,18 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     const close = await enter();
     need(`close up it reads ${close.slice(0, 400)}`, /Kinder Morgan Texas Pipeline Part of the Permian Highway pipeline, which carries gas\. Gas moving [\d.]+ (m|b)illion ft³ a day Simulated .*Pipe 42 inches across Listed/i.test(close) && !/federal map has it/.test(close));
     await page.click('[data-slot="side"] [data-do="close"]');
+    // Gulf Run's route is a volunteer's. The page gives the credit for it, and close up it is drawn once.
+    await page.goto(`${server.url.href}map/#at=${BAYOU},300`);
+    await page.waitForTimeout(600);
+    const bayou = await enter(), credit = await page.locator(".nat-credit").innerText();
+    need(`Gulf Run reads ${bayou.slice(0, 420)}`, /Gulf Run Pipeline [\d,.]+ miles drawn here in Louisiana, of 13\d miles on the map\. EIA hasn’t drawn it, so this is the route that OpenStreetMap’s volunteers mapped Gas moving [\d.]+ (m|b)illion ft³ a day Simulated .*Pipe, as approved by FERC 42 inches Listed/i.test(bayou));
+    need(`the credit reads ${credit}`, /some in Louisiana.*© OpenStreetMap contributors/.test(credit));
+    await shot("1-bayou");
+    await page.click('[data-slot="side"] [data-do="close"]');
+    await near(`${BAYOU},15`)();
+    const beside = await enter();
+    need(`close up it reads ${beside.slice(0, 400)}`, /Gas moving [\d.]+ (m|b)illion ft³ a day Simulated .*Pipe 42 inches across Mapped/i.test(beside) && !/federal map has it/.test(beside));
+    await page.click('[data-slot="side"] [data-do="close"]');
     // Mountain Valley isn't on EIA's map either, and its route is a county's.
     await page.goto(`${server.url.href}map/#at=${VALLEY},300`);
     await page.waitForTimeout(600);
@@ -251,7 +263,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await near(MAPPED)();
     const volunteers = await enter();
     need(`a mapped line reads ${volunteers.slice(0, 300)}`, /Ammonia NuStar Pipeline Operating Partnership Known as NuStar Ammonia Pipeline\. It carries ammonia\. Pipe 6\.63 inches across Mapped Mapped by OpenStreetMap’s volunteers, December 2026\./i.test(volunteers) && !/Railroad Commission|across Texas/.test(volunteers));
-    need("OpenStreetMap is credited by it", /Lines abroad and close up, and tanks © OpenStreetMap contributors/.test((await page.locator(".nat-credit").innerText()).replace(/\s+/g, " ")) && (await page.locator(".nat-credit").isVisible()));
+    need("OpenStreetMap is credited by it", /Lines abroad, close up and some in Louisiana, and tanks © OpenStreetMap contributors/.test((await page.locator(".nat-credit").innerText()).replace(/\s+/g, " ")) && (await page.locator(".nat-credit").isVisible()));
     await shot("1-mapped");
     await page.click('[data-slot="side"] [data-do="close"]');
     // One that EIA has too has the solver's gas in it, and can be shut.

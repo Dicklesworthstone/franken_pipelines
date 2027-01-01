@@ -9,7 +9,8 @@ states other than Texas and their waters, and writes them in finer.py's squares.
 that one's place close up, with the flow that the solver has for it.
 
 OpenStreetMap comes under the Open Database License, which asks for credit and that anything adapted from it stays open under the same
-terms. So the squares lie apart from the rest, each says so inside, and nothing else is made from them. The solver doesn't use them.
+terms. So the squares lie apart from the rest, and each says so inside. `added.py` puts four gas lines in Louisiana, which no public list has,
+on the national map from the same answers, and the files made with those say so too. The solver uses nothing else of OpenStreetMap's.
 
 SOURCES/osm-pipelines-us holds the Overpass service's answers for man_made=pipeline, with an index of what was asked, when, and each
 file's hash. Writes to web/data/openstreetmap/close by default:
@@ -33,9 +34,10 @@ import finer
 from build import thin
 from finer import KINDS, PRODUCTS, SIDE, TOLERANCE, UNIT, Twins, albers, called, cut, hundredths, joined, miles, national, packed, sampled
 from fit import unpack
+from network import CREDIT
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CREDIT = {"attribution": "© OpenStreetMap contributors", "license": "Open Database License 1.0, https://opendatacommons.org/licenses/odbl/1-0/", "source": "https://www.openstreetmap.org"}
+CREDIT = {**CREDIT, "source": "https://www.openstreetmap.org"}
 CARRIES = {
     "gas": "gas natural_gas methane", "crude": "oil crude crude_oil petroleum", "products": "fuel jet_fuel kerosene diesel gasoline",
     "hgl": "ngl lpg y-grade ethane ethylene propane propylene butane isobutane pentane natural_gasoline", "carbon dioxide": "carbon_dioxide co2",
