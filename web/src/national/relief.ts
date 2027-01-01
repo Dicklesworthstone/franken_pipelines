@@ -3,7 +3,7 @@
  * worked out from Terrain Tiles on AWS. The reader's browser loads the few tiles in view. Each tile is square on the web's
  * Mercator grid and is bent here to the map's own.
  */
-import { blank, mercator, points, unmercator } from "./ground";
+import { blank, mercator, picture, points, unmercator } from "./ground";
 import { albers, lonlat } from "./look";
 import { linked, type Box, type View } from "./map";
 import { photographed } from "./photos";
@@ -243,9 +243,7 @@ export class Relief {
       if (t.lost || t.texture) continue;
       this.loading++;
       t.lost = true; // Until it arrives, so that no other frame asks again.
-      fetch(URLS[t.kind](t.z, t.x, t.y))
-        .then((r) => (r.ok ? r.blob() : Promise.reject(Error(String(r.status)))))
-        .then((b) => createImageBitmap(b, { colorSpaceConversion: "none", premultiplyAlpha: "none" }))
+      picture(URLS[t.kind](t.z, t.x, t.y))
         .then((image) => {
           const holes = t.kind === "photo" && t.z > EVERYWHERE ? blank(points(image)) : "none";
           // With nothing in it, it stays lost.

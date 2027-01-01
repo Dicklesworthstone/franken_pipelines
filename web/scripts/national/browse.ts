@@ -47,6 +47,7 @@ function downloads(page: Page) {
   };
 }
 
+const PHOTOGRAPH = /https:\/\/basemap\.nationalmap\.gov\/arcgis\/rest\/services\/USGSImageryOnly\/MapServer\/tile\/\d+\/\d+\/\d+/;
 const SHARPER = "**/USGSNAIPPlus/**";
 /** A picture to stand for the USGS's sharper photograph: stripes, so that a look at the shots tells whether it was laid. */
 async function stripes(page: Page) {
@@ -76,8 +77,15 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
   let since = Date.now();
   page.on("framenavigated", () => (since = Date.now()));
   page.on("pageerror", (e) => failed.push(`page error ${Date.now() - since} ms after coming to ${page.url()}: ${e.name}: ${e.message} ${(e.stack ?? "").split("\n").slice(1, 4).join(" ")}`));
+  // The USGS now and then refuses a photograph that it gives a moment later, and the browser says so before the page can ask again. That is no
+  // fault of the page's unless the address is wrong. `corners` refuses some on purpose, and holds the page to asking again.
+  const answers = new Map<string, number>(), refused = new Set<string>();
+  page.on("response", (r) => PHOTOGRAPH.test(r.url()) && answers.set(r.url(), r.status()));
   page.on("console", (m) => {
-    if (m.type() === "error") failed.push(`console: ${m.text().slice(0, 200)} ${m.location().url.slice(0, 200)}`);
+    if (m.type() !== "error") return;
+    const photo = PHOTOGRAPH.exec(`${m.location().url} ${m.text()}`)?.[0], answer = photo ? (answers.get(photo) ?? 503) : 0;
+    if (photo && (answer < 400 || answer >= 500)) refused.add(photo);
+    else failed.push(`console: ${m.text().slice(0, 200)} ${m.location().url.slice(0, 200)}`);
   });
   const need = (what: string, ok: boolean) => {
     if (!ok) failed.push(what);
@@ -516,6 +524,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     console.log(`${name}: FAILED`);
   }
   for (const f of new Set(failed)) console.log(`  ${f}`);
+  if (refused.size) console.log(`  the USGS refused ${refused.size} photographs at first`);
   await page.context().close();
   return failed.length;
 }
@@ -735,6 +744,23 @@ async function corners(browser: Browser, name: string) {
       await page.waitForSelector(".nat-stand", { state: "detached" });
     }
     way = "comes";
+    // The map's own photographs. Every fifth fails the first time, and the map asks again until it has them all.
+    const tiles = new Map<string, number>(), planted = new Set<string>(), had = new Set<string>();
+    page.on("requestfinished", (r) => had.add(r.url()));
+    await page.route(PHOTOGRAPH, (route) => {
+      const url = route.request().url(), times = (tiles.get(url) ?? 0) + 1;
+      tiles.set(url, times);
+      if (times > 1 || tiles.size % 5) return route.continue();
+      planted.add(url);
+      return route.abort();
+    });
+    await fresh(page, "-98.53,43.87,40");
+    await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
+    await page.waitForTimeout(3000);
+    await come();
+    const never = [...planted].filter((url) => !had.has(url));
+    if (planted.size < 3 || never.length) failed.push(`of ${planted.size} photographs of the map that failed once, ${never.length} never came: ${never.join(" ")}`);
+    await page.unroute(PHOTOGRAPH);
     // Woods north of Houston. Every fifth photograph fails the first time it is asked for, and then one fails every time.
     const asked = new Map<string, number>();
     let broken = "";

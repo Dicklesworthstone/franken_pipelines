@@ -49,7 +49,8 @@ export function laid(points: ArrayLike<number>, local: (x: number, y: number) =>
 
 /** The publisher has no picture of this place, as over open sea. */
 class Nothing extends Error {}
-const picture = async (url: string, left = 2): Promise<ImageBitmap> => {
+/** A tile from its publisher, asked for up to three times: the USGS now and then refuses one that it gives a moment later. */
+export const picture = async (url: string, left = 2): Promise<ImageBitmap> => {
   try {
     const r = await fetch(url);
     if (r.status === 404) throw new Nothing();
