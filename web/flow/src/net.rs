@@ -134,7 +134,8 @@ const HALF: f64 = 0.1;
 const DYING: f64 = 0.125;
 /// How much more a station adds within a step for what its delivery sags, both in squared pressure. The next step starts
 /// from what it added in this one, so it soon holds its pressure in full. Holding it in full within each step would leave
-/// two stations that deliver side by side with no one answer.
+/// two stations that deliver side by side with no one answer. One that adds a lot eases off faster, so that it adds nothing at
+/// [`HELD`] times what it aims for, just as supplies stop there.
 const GAIN: f64 = 5.0;
 /// How stiff a full border is: this share over its room, its lines have lost as much squared pressure as a line can hold.
 const SLACK: f64 = 0.002;
@@ -182,6 +183,8 @@ struct Fit {
     tight: f64,
     /// The most shaft power the station may give this run, W. Zero where none is listed: it then never adds more than `boost`.
     watts: f64,
+    /// How much more it adds in this step for what its delivery sags, and less for what it is over, both in squared pressure: [`GAIN`] or more.
+    gain: f64,
     /// How fast `now` rises with the squared delivery pressure in the round at hand.
     part: f64,
     /// What stood in the half of the run before its stations when the step began, standard m³ for each second of it, and how much that is for each Pa.
@@ -1245,7 +1248,7 @@ impl Net {
             let fall = (h + tilt * both) * along;
             let rest = down - up + fall;
             let regulates = self.top[to] < self.top[from];
-            let mut fit = Fit { tilt, shut, lift: self.lift(from, to), regulates, ..Fit::default() };
+            let mut fit = Fit { tilt, shut, lift: self.lift(from, to), regulates, gain: GAIN, ..Fit::default() };
             if regulates {
                 (fit.way, fit.count) = (along, 1.0);
             }
@@ -1481,15 +1484,15 @@ impl Net {
             if f.shut {
                 return (began.min(0.0), 0.0, 0.0);
             }
-            let hold = began - sagged + GAIN * (top - down);
+            let hold = began - sagged + f.gain * (top - down);
             if hold < 0.0 {
-                return (hold, -GAIN, f.sag);
+                return (hold, -f.gain, f.sag);
             }
         }
         if !f.lifts() || f.off || f.shut {
             return (0.0, 0.0, 0.0);
         }
-        let hold = began + GAIN * (self.aim[self.outlet(i)] - down);
+        let hold = began + f.gain * (self.aim[self.outlet(i)] - down);
         let (limit, part, falls) = if f.watts > 0.0 {
             self.able(i, down, q)
         } else if f.keep * down > f.boost.abs() * (1.0 - 1e-12) {
@@ -1500,7 +1503,7 @@ impl Net {
         if f.sag > 0.0 && f.watts == 0.0 {
             // What it holds and the most it can do sag alike, so the delivery pressure alone says which of them rules. But it never
             // works across more than its highest ratio, or it could pump on from an empty pipe.
-            let (add, slope) = if hold < limit { (hold, -GAIN) } else { (limit, part) };
+            let (add, slope) = if hold < limit { (hold, -f.gain) } else { (limit, part) };
             let (each, most) = (f.sag / top * down, f.keep.max(1.0 - f.lift.powi(-2)));
             let add = add - sagged / top * down;
             return if add <= 0.0 {
@@ -1517,7 +1520,7 @@ impl Net {
         if hold.min(limit) - less <= 0.0 {
             (0.0, 0.0, 0.0)
         } else if hold < limit {
-            (hold - less, -GAIN, f.sag)
+            (hold - less, -f.gain, f.sag)
         } else {
             (limit - less, part, if less > 0.0 { falls + f.sag } else { falls })
         }
@@ -1534,26 +1537,26 @@ impl Net {
         let to = self.outlet(i);
         let sags = began - f.sag * (f.way * q - f.usual);
         if f.regulates && (f.off || !f.lifts()) {
-            return ((self.top[to].powi(2) + sags / GAIN).max(0.0), f64::INFINITY);
+            return ((self.top[to].powi(2) + sags / f.gain).max(0.0), f64::INFINITY);
         }
         let aim = self.aim[to];
         let from = if f.watts > 0.0 { sags.max(began) } else { began };
-        let flat = aim + (from - f.boost.abs()) / GAIN; // where one with no figure listed does its work in the base state
+        let flat = aim + (from - f.boost.abs()) / f.gain; // where one with no figure listed does its work in the base state
         let low = if f.watts > 0.0 {
-            // How far what it can do at a pressure is over what it would hold there, and how fast that rises: by GAIN to GAIN + 1, as what its
+            // How far what it can do at a pressure is over what it would hold there, and how fast that rises: by `gain` to `gain` + 1, as what its
             // horsepower comes to goes by that very pressure, if only a little.
             let over = |at: f64| {
                 let (limit, part, _) = self.able(i, at, q);
-                (GAIN * (at - aim) + limit - from, GAIN + part)
+                (f.gain * (at - aim) + limit - from, f.gain + part)
             };
             let (was, now) = goes;
-            if now <= was || GAIN * (was - aim) >= from {
+            if now <= was || f.gain * (was - aim) >= from {
                 0.0
             } else {
                 let (by, rises) = over(was);
                 if by >= 0.0 {
                     0.0
-                } else if -by > (GAIN + 1.0) * (now - was) {
+                } else if -by > (f.gain + 1.0) * (now - was) {
                     f64::INFINITY
                 } else {
                     (0..2).fold(was - by / rises, |at, _| {
@@ -1565,9 +1568,9 @@ impl Net {
         } else if f.keep * flat >= f.boost.abs() {
             flat
         } else {
-            (from + GAIN * aim) / (GAIN + f.keep)
+            (from + f.gain * aim) / (f.gain + f.keep)
         };
-        (low, if f.regulates && aim >= self.top[to].powi(2) { f64::INFINITY } else { aim + sags / GAIN })
+        (low, if f.regulates && aim >= self.top[to].powi(2) { f64::INFINITY } else { aim + sags / f.gain })
     }
 
     /// The flow at which a listed station's horsepower gives just what it would hold at this squared delivery pressure, or the
@@ -1577,7 +1580,7 @@ impl Net {
         if f.watts <= 0.0 {
             return f64::INFINITY;
         }
-        let part = ((began + GAIN * (self.aim[self.outlet(i)] - down)) / down).clamp(0.0, 1.0 - f.lift.powi(-2));
+        let part = ((began + f.gain * (self.aim[self.outlet(i)] - down)) / down).clamp(0.0, 1.0 - f.lift.powi(-2));
         if part <= 0.0 {
             return f64::INFINITY;
         }
@@ -1821,6 +1824,9 @@ impl Net {
             f.now = *now;
         }
         let began: Vec<f64> = self.fit.iter().map(|f| f.way * f.now).collect();
+        for (i, adds) in began.iter().enumerate() {
+            self.fit[i].gain = GAIN.max(adds / ((HELD * HELD - 1.0) * self.aim[self.outlet(i)]));
+        }
         let (mut p, mut q) = tried.map_or_else(|| (self.pressure.clone(), self.flow.clone()), |t| (t.pressure.clone(), t.flow.clone()));
         let scale = self.throughput();
         let (mut stride, mut least, mut stalled): (f64, f64, usize) = (1.0, f64::INFINITY, 0);

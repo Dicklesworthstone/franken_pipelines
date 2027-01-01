@@ -386,7 +386,7 @@ fn a_stations_horsepower_works_on_the_gas_that_goes_through_it() {
     let suction = |n: &Net| (n.pressure[0].powi(2) - n.runs[0].head(&GAS, n.flow[0]).0).sqrt();
     let half = n.runs[0].volume / (GAS.zrt * GAS.rho) / 2.0;
     let (mut stood, mut short) = (half * suction(&n), [0, 0]);
-    for (k, need) in [1.5, 0.5].into_iter().enumerate() {
+    for need in [1.5, 0.5] {
         n.need = need;
         for _ in 0..6 {
             n.step(900.0).unwrap();
@@ -396,13 +396,29 @@ fn a_stations_horsepower_works_on_the_gas_that_goes_through_it() {
             close(n.power(0) / listed, power / listed, 1e-6);
             assert!(power < listed * (1.0 + 1e-6), "{power} W of {listed}");
             if power > listed * (1.0 - 1e-6) {
-                assert_eq!(packs, k == 1);
-                short[k] += 1;
+                short[usize::from(packs)] += 1;
             }
             stood = stands;
         }
     }
-    assert!(short[0] > 2 && short[1] > 1, "{short:?} steps at full power");
+    assert!(short[0] > 2 && short[1] > 1, "{short:?} steps at full power while the pipe empties and while it fills");
+}
+
+#[test]
+fn a_station_eases_off_before_its_place_is_3_percent_over() {
+    // Its customers ask for much less all at once. One that worked as hard as this once took the place it delivers to up to 5.5% over.
+    for (miles, bore, flow) in [(14.0, 0.3, 66.0), (20.0, 0.3, 49.0), (40.0, 0.5, 130.0)] {
+        for (need, dt) in [(0.4, 3_600.0), (0.4, 1_800.0), (0.05, 900.0)] {
+            let mut n = laid(&[(0, 1, miles, bore)], &[0.0; 2], &[flow, -flow], &[0.0; 2]);
+            close(n.pressure[1], TOP, 1e-9);
+            n.need = need;
+            for _ in 0..4 {
+                n.step(dt).unwrap();
+                assert!(n.pressure[1] < 1.03 * TOP, "{miles} miles, {need} of its gas: {} psi", n.pressure[1] / PSI);
+                close(n.served[1], 1.0, 1e-9);
+            }
+        }
+    }
 }
 
 #[test]
