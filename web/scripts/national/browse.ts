@@ -242,6 +242,8 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     const bayou = await enter(), credit = await page.locator(".nat-credit").innerText();
     need(`Gulf Run reads ${bayou.slice(0, 420)}`, /Gulf Run Pipeline [\d,.]+ miles drawn here in Louisiana, of 13\d miles on the map\. EIA hasn’t drawn it, so this is the route that OpenStreetMap’s volunteers mapped Gas moving [\d.]+ (m|b)illion ft³ a day Simulated .*Pipe, as approved by FERC 42 inches Listed/i.test(bayou));
     need(`the credit reads ${credit}`, /some in Louisiana.*© OpenStreetMap contributors/.test(credit));
+    // The station where it meets Enterprise's line is Enterprise's.
+    need(`its station reads ${bayou.slice(300, 900)}`, /Compressor station Mansfield, 67,780 hp, on Acadian Haynesville Pipeline Listed/.test(bayou));
     await shot("1-bayou");
     await page.click('[data-slot="side"] [data-do="close"]');
     await near(`${BAYOU},15`)();

@@ -490,13 +490,15 @@ async function start() {
 
   /* ---------- The picked line ---------- */
   const runOf = (link: number) => (link < net.gas ? flow.run[link]! - 1 : -1);
-  /** The largest station at each place of the solver's network that has any. */
-  const largest = new Map<number, Station>();
-  for (const s of facts.stations) if (s.place !== undefined && (s.hp ?? 0) >= (largest.get(s.place)?.hp ?? 0)) largest.set(s.place, s);
-  /** The station at an end of a link's run, the larger if both have one. */
+  /** The stations at each place of the solver's network that has any, the largest first. */
+  const pumps = new Map<number, Station[]>();
+  for (const s of facts.stations) if (s.place !== undefined) pumps.set(s.place, [...(pumps.get(s.place) ?? []), s].sort((a, b) => (b.hp ?? 0) - (a.hp ?? 0)));
+  /** Whether a station stands on a line of the company that has this one. Where two companies' lines meet, it may be the other's. */
+  const own = (s: Station, link: number) => s.link === undefined || net.company[s.link] === net.company[link];
+  /** The largest station at an end of a link's run, and its own company's before any other. */
   const station = (link: number) => {
-    const r = runOf(link), [a, b] = r < 0 ? [] : [largest.get(flow.a[r]!), largest.get(flow.b[r]!)];
-    return a && b ? ((b.hp ?? 0) > (a.hp ?? 0) ? b : a) : (a ?? b);
+    const r = runOf(link), all = r < 0 ? [] : [flow.a[r]!, flow.b[r]!].flatMap((p) => pumps.get(p) ?? []), its = all.filter((s) => own(s, link));
+    return (its.length ? its : all).reduce<Station | undefined>((best, s) => (best && (best.hp ?? 0) >= (s.hp ?? 0) ? best : s), undefined);
   };
   /** Where the station that the panel is about pumps: the one picked, or else the one on the line. −1 without one. */
   const pumped = (link: number) => (facts.stations[plantOn] ?? station(link))?.place ?? -1;
@@ -553,7 +555,7 @@ async function start() {
       rows.push([`Its lines ${there} can carry`, `${gasFlow(most)}${full ? ", all in use now" : ""}`, tag("reported", own ? "By its own report" : "Listed by EIA")]);
     }
     const st = works ? undefined : station(i), above = rows.length;
-    if (st) rows.push(["Compressor station", `${esc(st.name)}${st.hp ? `, ${fmt(st.hp)} hp` : ""}`, tag("reported", "Listed")]);
+    if (st) rows.push(["Compressor station", `${esc(st.name)}${st.hp ? `, ${fmt(st.hp)} hp` : ""}${own(st, i) ? "" : `, on ${esc(ownerOf(st.link!).name)}`}`, tag("reported", "Listed")]);
     if (place >= 0 && ready) {
       // One that gives all it is listed with can't bring the pressure back any further.
       const spent = (at: number) => (flow.arrays.pumping![at]! > 1 && power[at]! > 0.999 * (flow.arrays.pumping![at]! - 1) * HP ? ", all it has" : "");
