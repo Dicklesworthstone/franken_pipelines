@@ -16,13 +16,16 @@ const flow = flowFile(unpack(Bun.gunzipSync(file("flow.bin.gz"))));
 const facts: Facts = JSON.parse(file("facts.json").toString());
 const now = painted(flow, flow.flow);
 
+/** Whether a link is one of Canada's gas lines, which come after the country's own. */
+const inCanada = (i: number) => i >= net.north[0] && i < net.north[1];
+
 test("the map holds the miles the federal files give for each product, and those of the lines they leave out", () => {
   // Miles from the source database itself, summed there on 23 December 2026. Pony Express's 14 features, 716.1 miles by the same
   // sum, come off the gas: that pipe carries crude now, and the crude miles already have it. So do Trailblazer's 39, which carry
   // carbon dioxide.
   const source: Record<Layer, number> = { gas: 226_442.7 - 716.1 - 436.8, crude: 45_443.9, products: 44_348.7, hgl: 35_862.7 };
   const got: Record<string, number> = {};
-  for (let i = 0; i < net.links; i++) got[LAYERS[net.layer[i]!]!] = (got[LAYERS[net.layer[i]!]!] ?? 0) + net.miles[i]! / 1000;
+  for (let i = 0; i < net.links; i++) if (!inCanada(i)) got[LAYERS[net.layer[i]!]!] = (got[LAYERS[net.layer[i]!]!] ?? 0) + net.miles[i]! / 1000;
   // Five more come from Texas's list, on 26 December 2026, and four in Louisiana from OpenStreetMap, a day later.
   expect(facts.added.map((a) => [a.layer, a.name])).toEqual([...["Golden Pass", "Gulf Run", "Louisiana Energy Access", "Matterhorn Express", "Mountain Valley", "Permian Highway", "TransCameron", "Whistler"].map((name) => ["gas", name]), ["crude", "Wink to Webster"], ["hgl", "Arbuckle II"]]);
   for (const l of LAYERS) {
@@ -97,7 +100,9 @@ test("gas that the border reports leave out is what both states' own accounts ar
 test("a size says whether it is listed, its owner’s own or a common one, and the miles of each are the ones the page gives", () => {
   const sized: Record<string, number> = {}, listed: Record<string, number> = {};
   for (let i = 0; i < net.links; i++) {
-    if (![0, 1, 2, 3, 4, 5].includes(net.known[i]!)) throw Error(`link ${i} doesn't say where its size is from`);
+    // Canada's are from papers on the line, or as wide as its gas needs.
+    if (!(inCanada(i) ? [7, 8] : [0, 1, 2, 3, 4, 5, 6]).includes(net.known[i]!)) throw Error(`link ${i} doesn't say where its size is from`);
+    if (inCanada(i)) continue;
     const l = LAYERS[net.layer[i]!]!;
     sized[l] = (sized[l] ?? 0) + (net.known[i] ? net.miles[i]! : 0) / 1000;
     listed[l] = (listed[l] ?? 0) + (onList(net.known[i]!) ? net.miles[i]! : 0) / 1000;
@@ -111,16 +116,19 @@ test("a size says whether it is listed, its owner’s own or a common one, and t
 });
 
 test("every station on a line says how far from it the station stands", () => {
-  const placed = facts.stations.filter((s) => s.link !== undefined);
+  const every = facts.stations.filter((s) => s.link !== undefined), placed = every.filter((s) => s.from !== "NPRI"), north = every.filter((s) => s.from === "NPRI");
   expect(placed.length).toBe(facts.checks.stations_on_lines);
   expect(placed.length).toBeGreaterThan(700);
+  expect(north.length).toBe(facts.north.stations);
+  for (const s of north) expect(inCanada(s.link!), s.name).toBe(true);
   for (const s of facts.stations) {
     if (s.link === undefined) {
       expect(s.metres).toBeUndefined();
       continue;
     }
     // Five miles, or 25 for one that EPA lists, whose name or owner says which line it is on: EIA draws some lines that far from where they run.
-    if (s.link >= net.gas || !(s.metres! >= 0 && s.metres! <= (s.from === "both" || s.from === "EPA" ? 40_234 : 8047))) throw Error(`${s.name}: link ${s.link} at ${s.metres} m`);
+    // Canada's maps are as rough as ten kilometres in places.
+    if (s.link >= net.gas || !(s.metres! >= 0 && s.metres! <= (s.from === "both" || s.from === "EPA" ? 40_234 : s.from === "NPRI" ? 10_000 : 8047))) throw Error(`${s.name}: link ${s.link} at ${s.metres} m`);
     // The build measures to the line as its source has it. The drawn line leaves out corners, by up to 60 m, and rounds to 10.
     const [x, y] = [s.x * net.unit, s.y * net.unit], n = nearestOn(net.points.subarray(net.starts[s.link]! * 2, net.starts[s.link + 1]! * 2), x, y);
     if (Math.hypot(n.x - x, n.y - y) > s.metres! + 80) throw Error(`${s.name} stands ${Math.round(Math.hypot(n.x - x, n.y - y))} m from its line, not ${s.metres}`);
@@ -166,12 +174,33 @@ test("a station raises the pressure at its own place in the solver, with the pow
 test("drawn shapes are as long as the links say", () => {
   let drawn = 0, said = 0;
   for (let i = 0; i < net.links; i++) {
-    if (net.states[net.state[i]!] === "AK") continue;
+    if (net.states[net.state[i]!] === "AK" || inCanada(i)) continue;
     said += net.miles[i]! / 1000;
     for (let k = net.starts[i]!; k < net.starts[i + 1]! - 1; k++) drawn += Math.hypot(net.points[k * 2 + 2]! - net.points[k * 2]!, net.points[k * 2 + 3]! - net.points[k * 2 + 1]!) / 1609.344;
   }
   // The projection keeps areas true, so lengths are off by up to 1.3% one way or the other. Thinning takes a little more.
   expect(Math.abs(drawn / said - 1)).toBeLessThan(0.012);
+});
+
+test("Canada's lines are as long as they say, in Canada, and the page's figures for them add up", () => {
+  // So far north of the projection's own latitudes its lengths are out, so these are measured on the globe.
+  const rad = Math.PI / 180, far = ([a, b]: [number, number], [c, d]: [number, number]) =>
+    2 * 3958.76 * Math.asin(Math.sqrt(Math.sin(((d - b) * rad) / 2) ** 2 + Math.cos(b * rad) * Math.cos(d * rad) * Math.sin(((c - a) * rad) / 2) ** 2));
+  let drawn = 0, said = 0, sized = 0;
+  for (let i = net.north[0]; i < net.north[1]; i++) {
+    const at = Array.from({ length: net.starts[i + 1]! - net.starts[i]! }, (_, k) => lonlat(net.points[(net.starts[i]! + k) * 2]!, net.points[(net.starts[i]! + k) * 2 + 1]!));
+    for (let k = 1; k < at.length; k++) drawn += far(at[k - 1]!, at[k]!);
+    said += net.miles[i]! / 1000;
+    if (onList(net.known[i]!)) sized += net.miles[i]! / 1000;
+    if (!(net.states[net.state[i]!]! in facts.north.sent)) throw Error(`link ${i} is in ${net.states[net.state[i]!]}`);
+  }
+  expect(Math.abs(drawn / said - 1)).toBeLessThan(0.012);
+  expect(Math.abs(said - facts.north.miles)).toBeLessThan(1);
+  expect(Math.abs(sized - facts.north.sized)).toBeLessThan(1);
+  // The miss that the page gives is over every point with a line of ours, and the points without one are said to have none.
+  const at = facts.north.points.filter((p) => p.solved !== undefined);
+  expect(at.length).toBeGreaterThanOrEqual(26);
+  expect(at.reduce((n, p) => n + Math.abs(p.solved! - p.measured), 0) / at.reduce((n, p) => n + p.measured, 0)).toBeCloseTo(facts.north.error, 2);
 });
 
 test("the gas that reaches a place leaves it, but for what is put in or taken out there", () => {

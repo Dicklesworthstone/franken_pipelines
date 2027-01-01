@@ -306,7 +306,7 @@ class TheFiles(unittest.TestCase):
         self.assertLessEqual({row[1] for rows, *_ in shipped().values() for row in rows}, {"", *finer.SYSTEMS.values(), *(name for name, _ in finer.OPENS.values())})
 
     def test_the_links_they_stand_in_for_are_the_national_maps(self):
-        head = unpack(f"{DATA}/lines.bin.gz")[0]
+        head = finer.alone(*unpack(f"{DATA}/lines.bin.gz")[:2])[0]
         given = set()
         for _, a, _, _ in shipped().values():
             self.assertLessEqual(a["link"].max(), head["links"])

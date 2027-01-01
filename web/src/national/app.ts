@@ -88,7 +88,7 @@ async function start() {
     map.setClose(name, null);
     map.forget(s);
     worn.delete(name);
-  });
+  }, undefined, net.north);
   const given = new Set<number>(), worn = new Map<string, string>();
   let fineOn: (Fine & { x: number; y: number }) | undefined;
   const listing = ({ s, line }: Fine) => told(s.rows[s.row[line]!]!, s.mapped);
@@ -151,7 +151,8 @@ async function start() {
   unzipped(ABROAD_URL)
     .then((r) => r.json())
     .then((file) => {
-      away = abroad(file);
+      // Canada's big gas lines are on the map already, with their gas in them.
+      away = abroad({ features: file.features.filter((f: { properties: Abroad["about"][number] }) => !f.properties.twin) });
       beyond();
     })
     .catch((e) => console.error("Canada and Mexico didn’t load.", e));
@@ -439,7 +440,7 @@ async function start() {
     if (!year || !ready || m === month) return;
     month = m;
     undo();
-    ask(m < 0 ? { do: "month" } : { do: "month", put: year.put(m) });
+    ask(m < 0 ? { do: "month" } : { do: "month", put: year.put(m), push: year.push(m) });
     dated();
     strokes();
     if (storeOn >= 0) keeping();
@@ -576,7 +577,7 @@ async function start() {
     if (works) rows.unshift(...about(works).rows.map(([k, v]): [string, string, string] => [k, esc(v), tag("reported", "Reported")]), ...rows.splice(above));
     const kind = ["", "Interstate line", "Line within one state", "Gathering line"][net.kind[i]!], home = net.states[net.state[i]!]!;
     // A long line crosses many states, and Canada, so the place named is where the reader picked it.
-    const here = Object.keys(outlines).find((c) => outlines[c]!.some((ring) => within(ring, chosen!.x / 100, chosen!.y / 100))) ?? (home === "AK" ? home : undefined);
+    const here = Object.keys(outlines).find((c) => outlines[c]!.some((ring) => within(ring, chosen!.x / 100, chosen!.y / 100))) ?? (home === "AK" || (i >= net.north[0] && i < net.north[1]) ? home : undefined);
     const where = here ? ` in ${esc(facts.states[here]!)}` : home ? "" : " offshore";
     const [lon, lat] = lonlat(chosen.x, chosen.y);
     // One that EIA never drew, unless its company has others that it did.
@@ -639,11 +640,11 @@ ${t.size ? `<dl><div><dt>Pipe</dt><dd>${t.size}</dd>${tag("reported", t.says)}</
   const choosePoint = (i: number) => {
     choose(-1, 0, 0);
     pointOn = i;
-    const { name, system, company, layer, lon, lat, flows } = canada[i]!;
+    const { name, system, company, layer, lon, lat, flows } = canada[i]!, ours = facts.north.points.find((p) => p.name === name)?.solved;
     patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
 <p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name} · Flow point</p>
 <h2>${esc(name)}</h2><p>${esc(system)}, run by ${esc(company)}</p>
-<dl>${flows.map(past).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd>${tag("reported", "Reported")}</div>`).join("")}</dl>
+<dl>${flows.map(past).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd>${tag("reported", "Reported")}</div>`).join("")}${ours === undefined ? "" : `<div><dt>Gas here on this map, all told</dt><dd>${gasFlow((ours * 1e6) / 86400)}</dd>${tag("modelled", "Simulated")}</div>`}</dl>
 <p>Average for ${reported!.year}, from what the pipeline reports to the <a class="txt" href="${reported!.source}">Canada Energy Regulator</a>.</p>
 <p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
     side.hidden = false;
@@ -1042,7 +1043,7 @@ ${sourced(s)}${s.known < 2 ? `
     const states = Object.entries(facts.states)
       .filter(([c, n]) => has(n) && net.states.includes(c) && !["AK", "HI", "PR"].includes(c))
       .slice(0, 3)
-      .map(([c, n]) => ({ text: n, under: "State", go: () => show(every((i) => net.states[net.state[i]!] === c)) }));
+      .map(([c, n]) => ({ text: n, under: c in facts.north.sent ? "Province" : "State", go: () => show(every((i) => net.states[net.state[i]!] === c)) }));
     const companies = facts.companies
       .map((c, id) => ({ c, id, miles: LAYERS.reduce((s, l) => s + (c.miles[l] ?? 0), 0) }))
       .filter(({ c }) => has(c.name))

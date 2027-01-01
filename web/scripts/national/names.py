@@ -97,7 +97,7 @@ MENDED = [
     (r"\s*\(Sold to[^)]*\)", ""),
     (r"\s*\((KMI|CVGS)\)", ""),
     (r"^.*,? DBA ", ""),
-    (r"\bTrans\b(?!-)", "Transmission"),
+    (r"\bTrans\b(?!-| Québec)", "Transmission"),
     (r"\bPL\b|\bP L\b", "Pipeline"),
 ]
 FORM = re.compile(r"(,?\s+(L\.?L\.?C\.?|L\.?P\.?|G\.P\.|L\.?T\.?D\.?|INC\.?|CORPORATION|COMPANY))+$", re.I)

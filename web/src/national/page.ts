@@ -31,14 +31,14 @@ const walk = average(net, oil.of) * 2.236936;
 const unfit = oil.left ? ` ${oil.left === 1 ? "One is" : `${oil.left} are`} left out, because the pipe drawn couldn’t carry that much.` : "";
 const older = facts.companies.reduce((n, c) => n + Object.keys(c.barrels_year ?? {}).length, 0);
 const total = (key: "miles" | "features" | "listed") => LAYERS.reduce((sum, l) => sum + facts.totals[l][key], 0);
-export const miles = grouped(Math.round(total("miles")));
-export const about = `${miles} miles of oil and gas pipeline from public maps, with the country’s gas moving through it. Shut a gas line and watch the pressure fall, slam a valve on an oil line and watch the jump run, or stand beside it in 3D.`;
+export const miles = grouped(Math.round(total("miles") + facts.north.miles));
+export const about = `${miles} miles of oil and gas pipeline from public maps, with the gas of the US and Canada moving through it. Shut a gas line and watch the pressure fall, slam a valve on an oil line and watch the jump run, or stand beside it in 3D.`;
 const COUNT = ["none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
 const bcf = (v: number) => grouped(Math.round(Math.abs(v)));
 
 const layers = LAYERS.map(
-  (l: Layer) => `<button type="button" class="nat-layer" data-layer="${l}" aria-pressed="true" style="--c:${PRODUCT[l].colour}"><i></i><span>${PRODUCT[l].name}</span><small>${grouped(Math.round(facts.totals[l].miles))} mi</small></button>`,
+  (l: Layer) => `<button type="button" class="nat-layer" data-layer="${l}" aria-pressed="true" style="--c:${PRODUCT[l].colour}"><i></i><span>${PRODUCT[l].name}</span><small>${grouped(Math.round(facts.totals[l].miles + (l === "gas" ? facts.north.miles : 0)))} mi</small></button>`,
 ).join("");
 /** How many of each kind the map has. */
 export const counts = Object.fromEntries(ORDER.map((k) => [k, k === "compressors" ? facts.stations.length : k === "stores" ? stores + plants.kinds.stores!.count : plants.kinds[k]!.count])) as Record<Kind, number>;
@@ -65,6 +65,23 @@ const table = borders
     const bar = (v: number, kind: string) => `<span class="${kind}" style="--w:${((Math.max(0, v) / most) * 100).toFixed(1)}%">${solved < 0 && kind === "solved" ? `${bcf(v)} the other way` : bcf(v)}</span>`;
     return `<tr><th scope="row">${escape(facts.states[from]!)} <i aria-hidden="true">→</i><span class="sr"> to </span> ${escape(facts.states[to]!)}${b.unreported ? " *" : ""}</th><td>${bar(Math.abs(crossed(b)), "reported")}</td><td>${bar(solved, "solved")}</td></tr>`;
   })
+  .join("");
+
+/** Canada's turn: what the regulator measured beside what the map has, the largest first, and each province's account. */
+const north = facts.north, passed = north.points.filter((p) => p.solved !== undefined).sort((a, b) => b.measured - a.measured), none = north.points.filter((p) => p.solved === undefined);
+const largest = Math.max(...passed.flatMap((p) => [p.measured, p.solved!]));
+const beside = (v: number, kind: string, most: number) => `<td><span class="${kind}" style="--w:${((Math.abs(v) / most) * 100).toFixed(1)}%">${Math.abs(v).toFixed(1)}</span></td>`;
+const points = passed.map((p) => `<tr><th scope="row">${escape(p.name)}</th>${beside(p.measured, "reported", largest)}${beside(p.solved!, "solved", largest)}</tr>`).join("");
+const provinces = Object.entries(north.sent).sort(([, a], [, b]) => Math.abs(b[1]) - Math.abs(a[1]));
+const sends = Math.max(...provinces.flatMap(([, v]) => v.map(Math.abs)));
+const balance = provinces.map(([p, [here, said]]) => `<tr><th scope="row">${escape(facts.states[p]!)} ${said > 0 ? "sends out" : "takes in"}</th>${beside(said, "reported", sends)}${beside(here, "solved", sends)}</tr>`).join("");
+/** The month in which a province's account is furthest from the one that Statistics Canada gives. */
+const furthest = provinces.flatMap(([p, _]) => north.months[p]!.map(([here, said], m) => ({ p, m, by: Math.abs(here - said) }))).reduce((a, b) => (b.by > a.by ? b : a));
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const imported = north.crossings.reduce((n, c) => n + Math.max(0, c.into_us), 0) * 365 / 28.316846592 / Object.values(facts.accounts).reduce((n, a) => n + (a.consumption ?? 0), 0);
+const km = (v: number) => `${grouped(v)} km`;
+const systems = north.systems
+  .map((s) => `<tr><th scope="row">${escape(s.name)}</th><td>${km(s.km)}</td><td>${km(s.pipes)}</td><td>${s.reported ? km(s.reported) : "not given"}</td><td>${s.unmapped ? km(s.unmapped) : "none"}</td></tr>`)
   .join("");
 
 const SOURCES: [name: string, what: string, url: string][] = [
@@ -99,6 +116,11 @@ const SOURCES: [name: string, what: string, url: string][] = [
   ["ESA WorldCover", "The ground in the 3D view in Canada and Mexico, from the Sentinel-2 satellites, ten metres to a pixel. © ESA WorldCover project 2021, with modified Copernicus Sentinel data (2021) processed by the ESA WorldCover consortium. CC BY 4.0", "https://esa-worldcover.org/en/data-access"],
   ["National Hydrography Dataset", "Lakes, rivers and shores in the 3D view, by the USGS", "https://www.usgs.gov/national-hydrography/national-hydrography-dataset"],
   ["OpenStreetMap", "The routes close up in every state but Texas, four gas lines in Louisiana that EIA never drew, lines in Canada and Mexico, and where each storage tank stands and how wide it is, as far as volunteers have drawn them. Open Database License", "https://www.openstreetmap.org/copyright"],
+  ["Natural Resources Canada", "The routes of Canada’s gas lines, from the CanVec topographic maps. Contains information licensed under the Open Government Licence – Canada", "https://open.canada.ca/data/en/dataset/92dbea79-f644-4a62-b25e-8eb993ca0264"],
+  ["Statistics Canada", `The gas each province made, used, stored and sent on, by month, ${canada.year}, in table 25-10-0086. Reproduced and distributed on an “as is” basis with the permission of Statistics Canada`, "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=2510008601"],
+  ["Environment and Climate Change Canada", "Where Canada’s compressor stations, gas plants and large gas users stand, and what each gives off. Contains information licensed under the Open Government Licence – Canada", "https://open.canada.ca/data/en/dataset/40e01423-7728-429c-ac9d-2954385ccdfb"],
+  ["Papers on Canada’s lines", `The size of pipe and the most it may hold: ${[["the Canadian Mainline", "ncsp.tamu.edu/reports/TSB/p95h0036.htm"], ["the line to Kingsgate", "bst.gc.ca/eng/rapports-reports/pipeline/2018/p18h0088/p18h0088.html"], ["Dawn to Parkway", "www.rds.oeb.ca/CMWebDrawer/Record/657226/File/document"], ["Foothills", "www.ogj.com/refining-processing/gas-processing/new-plants/article/17237694/alberta-expansion1-angts-prebuild-expansion-solves-pressure-constraints"], ["Alliance", "www.pembina.com/operations/pipelines/alliance-pipeline"]].map(([name, at]) => `<a class="txt" href="https://${at}">${name}</a>`).join(", ")}`, "https://www.bst-tsb.gc.ca/eng/rapports-reports/pipeline/index.html"],
+  ["GeoNames", "Canada’s towns and how many live in each, which shares out the gas that homes use. CC BY 4.0", "https://www.geonames.org/"],
   ["Canada Energy Regulator", `Flow past ${canada.points.length} points on Canada’s pipelines, ${canada.year}. Contains information licensed under the Open Government Licence – Canada`, canada.source],
   ["Roanoke County, Virginia", "The route of the Mountain Valley Pipeline, from FERC, the company and the state’s Department of Environmental Quality", "https://arcgis.roanokecountyva.gov/arcgisweb/rest/services/MVP/MVP_March_2021/MapServer"],
   ["US Census Bureau", "State outlines, and the middle of each town and ZIP code", "https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html"],
@@ -137,6 +159,18 @@ ${eyebrow("Held to the record")}
 <div class="nat-score"><div><b>${pct(facts.checks.error)}</b><span>average miss on a hidden border, weighted by volume, over ${facts.borders.length} state borders</span></div><div><b>${pct(facts.checks.physics_error)}</b><span>with every border hidden at once, from the pipes and the accounts alone</span></div><div><b>${pct(facts.checks.simple_rule_error)}</b><span>for the usual shortcut, sharing gas out by pipeline capacity</span></div><div><b>${pct(facts.checks.least_error)}</b><span>the least any flow could miss by, because EIA’s state accounts and border flows don’t agree with each other</span></div></div>
 <div class="nat-table"><table><caption class="sr">Gas carried between states in ${facts.year}, billion cubic feet</caption><thead><tr><th scope="col">Billion ft³ in ${facts.year}</th><th scope="col">${flag("reported", "Reported")}</th><th scope="col">${flag("modelled", "Simulated")}</th></tr></thead><tbody>${table}</tbody></table></div>
 <p class="nat-open">* EIA’s border report leaves gas out here, and its own accounts of the two states show how much: ${missed.map((b) => `${bcf(b.unreported)} billion cubic feet from ${between(b)}`).join(", and ")}. That is counted in. With ${missed.length === 1 ? "this border" : `these ${["no", "one", "two", "three", "four"][missed.length] ?? missed.length} borders`} left out altogether the average miss is ${pct(facts.checks.sound_error)}, and against EIA’s report as it stands it is ${pct(facts.checks.raw_error)}. Which company’s line took the gas is harder to work out than how much crossed: with a border hidden, the miss on each company’s own share of it averages ${pct(facts.checks.filed.error)}.</p>
+</section>
+<section class="wrap nat-more" id="canada">
+${eyebrow("North of the border")}
+<h2>${title("Canada’s gas moves too. *The regulator’s meters check it.*")}</h2>
+<p class="kicker">As much gas comes down from Canada as ${pct(imported)} of what the US burns. So ${grouped(Math.round(north.miles / 100) * 100)} miles of Canada’s gas lines are in the solver with the US ones, joined at ${north.crossings.length} border crossings. Shut the great line across Alberta, and half a day later the pressure is falling in Montana. The Canada Energy Regulator publishes what passes ${north.points.length} points on them, and none of those figures goes into the map. Here is what it has at the ${passed.length} its lines reach.</p>
+<div class="nat-score"><div><b>${pct(north.error)}</b><span>average miss over those ${passed.length} points, weighted by volume</span></div><div><b>${pct(north.line_error)}</b><span>at the points on a single line</span></div><div><b>${pct(north.area_error)}</b><span>for whole areas, such as the Oil sands or Edmonton</span></div><div><b>${north.stations}</b><span>compressor stations, standing where Canada’s own register has them</span></div></div>
+<div class="nat-table"><table><caption class="sr">Gas past the regulator’s points in ${canada.year}, million cubic metres a day</caption><thead><tr><th scope="col">Million m³ a day in ${canada.year}</th><th scope="col">${flag("reported", "Measured")}</th><th scope="col">${flag("modelled", "Simulated")}</th></tr></thead><tbody>${points}</tbody></table></div>
+<p class="nat-open">This is a check, and not a blind test like the one above: where the first comparison showed a line missing a link, or a rule that made no sense, we mended it and compared again. No line of ours passes ${new Intl.ListFormat("en").format(none.map((p) => p.name.replace(", New Brunswick", "")))}.</p>
+<div class="nat-table"><table><caption class="sr">What each province sends out or takes in, million cubic metres a day</caption><thead><tr><th scope="col">Million m³ a day in ${canada.year}</th><th scope="col">${flag("reported", "Reported")}</th><th scope="col">${flag("modelled", "Simulated")}</th></tr></thead><tbody>${balance}</tbody></table></div>
+<p class="nat-open">The reported figures are Statistics Canada’s. Month by month the two are furthest apart in ${facts.states[furthest.p]!} in ${MONTHS[furthest.m]!}, by ${furthest.by.toFixed(1)} million m³ a day.</p>
+<div class="nat-table"><table class="plain"><caption class="sr">How much of each Canadian system is on the map</caption><thead><tr><th scope="col">System</th><th scope="col">Route here</th><th scope="col">Pipe here</th><th scope="col">The regulator’s length</th><th scope="col">Drawn straight</th></tr></thead><tbody>${systems}</tbody></table></div>
+<p class="nat-open">The routes are Natural Resources Canada’s topographic maps, which are older than some of the pipe. Where they lack a stretch of a system’s way, it is drawn straight from one station to the next. Lines too new for them are missing: Maritimes & Northeast, the Brunswick Pipeline, Coastal GasLink and the latest parts of NGTL. ${grouped(Math.round(north.sized / 10) * 10)} miles have their real size, from papers filed on them. The rest are as wide as their gas needs.</p>
 </section>
 <section class="wrap nat-more" id="how">
 ${eyebrow("How it works")}

@@ -15,6 +15,8 @@ const facts: Facts = JSON.parse(readFileSync(join(import.meta.dir, "../../data/n
 const net = await FlowNet.open(read("flow/dist/flow.wasm"), file);
 const start = { flows: net.flows(), pressures: net.pressures(), ...net.totals() };
 const HOUR = 3600;
+/** The great lines of Canada. */
+const EIGHT = ["TransCanada PipeLines", "NOVA Gas", "Foothills", "Westcoast", "Alliance Pipeline", "Enbridge Gas", "TransGas", "Trans Québec"];
 const TEN = ["Transcontinental Gas", "Tennessee Gas", "Texas Eastern", "Rockies Express", "El Paso Natural", "Florida Gas", "Northern Border", "ANR Pipeline", "Gas Transmission", "Columbia Gas Tr"];
 
 /** How far these flows are from the data build's, as a part of all that flows. */
@@ -27,6 +29,8 @@ const apart = (flows: Float64Array) => {
   return off / all;
 };
 const SAME = 0.02;
+/** The country's own runs come first, and then Canada's, and the joints between them last. */
+const NORTH = file.head.north as { places: number; runs: number; joints: number; towns: string[] };
 
 test("it finds the flows that the data build's own solver found", () => {
   // Two programs, in Rust and in Python. They share the pipes and the loads, but the Rust one lets friction ease with speed.
@@ -69,13 +73,52 @@ test("a company's lines carry no more over a border than they have room for, but
   };
   const seen = [past()];
   for (let m = 0; m < 12; m++) {
-    net.load(year.put(m));
+    net.load(year.put(m), year.push(m));
     seen.push(past());
   }
   net.load(file.arrays.put!);
   // Without the limits it was up to 23 borders and 2,600 million cubic feet a day over what their lines can carry.
   for (const { borders, by } of seen) if (borders > 12 || by > 1300) throw Error(JSON.stringify(seen));
 }, 900_000);
+
+test("what crosses between the US and Canada is what EIA measured there, over the year and in every month", () => {
+  const { crossings } = facts.north, most = Math.max(...crossings.map((c) => Math.abs(c.into_us)));
+  expect(NORTH.towns).toEqual(crossings.map((c) => c.town));
+  const off = (want: (c: (typeof crossings)[number]) => number) => {
+    const q = net.flows().subarray(NORTH.joints);
+    expect(q.length).toBe(crossings.length);
+    return Math.max(...crossings.map((c, i) => Math.abs(q[i]! * 0.0864 - want(c)))) / most;
+  };
+  expect(off((c) => c.into_us)).toBeLessThan(0.001);
+  for (let m = 0; m < 12; m++) {
+    net.load(year.put(m), year.push(m));
+    expect(off((c) => c.months[m]!), `month ${m + 1}`).toBeLessThan(0.001);
+  }
+  net.load(file.arrays.put!);
+}, 900_000);
+
+test("a line shut in Alberta is felt in Montana within the day, and in Texas not at all", () => {
+  // The Mainline's busiest stretch, at Empress. What leaves Canada at Port of Morgan comes off just before it.
+  const map = lines(unpack(Bun.gunzipSync(read("data/national/lines.bin.gz")))), state = new Map<string, Set<number>>();
+  let busiest = -1;
+  for (let i = 0; i < map.gas; i++) {
+    const r = file.run[i]! - 1, s = map.states[map.state[i]!]!;
+    if (r < 0) continue;
+    for (const p of [file.a[r]!, file.b[r]!]) if (p < NORTH.places) state.set(s, (state.get(s) ?? new Set()).add(p));
+    if (i >= map.north[0] && facts.companies[map.company[i]!]!.name.startsWith("TransCanada") && (busiest < 0 || Math.abs(start.flows[r]!) > Math.abs(start.flows[busiest]!))) busiest = r;
+  }
+  const day = () => {
+    for (let i = 0; i < 48; i++) net.run(HOUR / 2);
+    const now = net.pressures();
+    net.reset();
+    return now;
+  };
+  const left = day();
+  net.shut(busiest, true);
+  const shut = day(), lost = (s: string) => Math.max(...[...state.get(s)!].map((p) => left[p]! - shut[p]!)) / PSI;
+  expect(lost("MT")).toBeGreaterThan(200);
+  expect(lost("TX")).toBeLessThan(1);
+}, 300_000);
 
 test("what comes into each place goes out of it", () => {
   const left = Float64Array.from(file.arrays.put!);
@@ -112,7 +155,7 @@ test("each line runs at its own pressure: Gulfstream far above the rest, and non
     if (mean > most * 1.0001) throw Error(`link ${i} runs at ${mean} psi and may hold ${most}`);
     held += map.miles[i]! / 1000;
   }
-  expect(Math.abs(held / facts.totals.gas.limited - 1)).toBeLessThan(0.05);
+  expect(Math.abs(held / (facts.totals.gas.limited + facts.north.limited) - 1)).toBeLessThan(0.05);
 });
 
 test("pressures stay between the lowest and highest it is told to hold", () => {
@@ -124,20 +167,21 @@ test("pressures stay between the lowest and highest it is told to hold", () => {
 test("compressors burn less than the country's pipelines report burning, and no station most of it", () => {
   // At a third of the fuel's heat turned into work and 1,036 Btu in a cubic foot. The model moves gas for the least work
   // there is, and EIA's figure takes in local mains too, so the model must come out under it, but not at next to nothing.
-  const fuel = (start.power * 365 * 86400 * 3) / (1036 * 1055.056) / 1e9;
+  // That figure is for the US, so the work is that of the US runs. Canada's stations list no power.
+  const powers = net.powers(), ours = powers.subarray(0, NORTH.runs), work = ours.reduce((n, w) => n + w, 0);
+  const fuel = (work * 365 * 86400 * 3) / (1036 * 1055.056) / 1e9;
   expect(fuel).toBeGreaterThan(facts.pipeline_fuel / 10);
   expect(fuel).toBeLessThan(facts.pipeline_fuel);
-  const powers = net.powers();
   const most = Math.max(...powers);
   expect(most / start.power).toBeLessThan(0.043);
   // Only a run that needs several stations in a row may take more than the listing of the one place it ends in.
   const into = new Float64Array(file.places), listed = file.arrays.pumping!;
-  powers.forEach((w, r) => (into[start.flows[r]! < 0 ? file.a[r]! : file.b[r]!]! += w));
+  ours.forEach((w, r) => (into[start.flows[r]! < 0 ? file.a[r]! : file.b[r]!]! += w));
   const past = [...into].filter((w, p) => listed[p]! > 1 && w > (listed[p]! - 1) * 745.7 * 1.001);
   expect(past.length).toBeLessThan(12);
   // The stations that really stand there do most of the work, none counted for more than it has. The rest is supposed.
   const real = into.reduce((sum, w, p) => sum + (listed[p]! > 1 ? Math.min(w, (listed[p]! - 1) * 745.7) : 0), 0);
-  expect(real / start.power).toBeGreaterThan(0.5);
+  expect(real / work).toBeGreaterThan(0.5);
   // Transco's at Appomattox does the lifting on its stretch, where one supposed 14 miles upstream once left it under 2% of its power.
   const [appomattox] = facts.stations.filter((s) => s.name === "No. 170 Appomattox");
   expect(into[appomattox!.place!]! / (appomattox!.hp! * 745.7)).toBeGreaterThan(0.5);
@@ -216,9 +260,9 @@ test("shutting the busiest line of any of ten companies takes few rounds, and no
 }, 300_000);
 
 test("behind a shut line gas stops within 5% of what each line may hold", () => {
-  // The ten companies' busiest lines, and the twenty busiest of all, each shut for twelve hours by the half hour.
+  // The ten companies' busiest lines and those of Canada's eight, and the twenty busiest of all, each shut for twelve hours by the half hour.
   const most = file.arrays.top!, map = lines(unpack(Bun.gunzipSync(read("data/national/lines.bin.gz")))), flows = start.flows, shut = new Set<number>();
-  for (const name of TEN) {
+  for (const name of [...TEN, ...EIGHT]) {
     let best = -1;
     for (let i = 0; i < file.links; i++) {
       const r = file.run[i]! - 1;
@@ -275,7 +319,7 @@ test("a day goes by in the page's steps wherever the Demand slider is put, and w
     net.reset();
   }
   const map = lines(unpack(Bun.gunzipSync(read("data/national/lines.bin.gz"))));
-  for (const name of TEN) {
+  for (const name of [...TEN, ...EIGHT]) {
     let busiest = -1;
     for (let i = 0; i < file.links; i++) {
       const r = file.run[i]! - 1;
@@ -323,7 +367,7 @@ test("days of cold settle, and no full state border pumps gas back uphill", () =
 test("every month balances, and with its busiest line shut runs on with no gas made or lost", () => {
   for (let m = 0; m < 12; m++) {
     const put = year.put(m);
-    net.load(put);
+    net.load(put, year.push(m));
     const flows = net.flows(), left = Float64Array.from(put);
     let run = 0;
     for (let r = 0; r < file.runs; r++) {

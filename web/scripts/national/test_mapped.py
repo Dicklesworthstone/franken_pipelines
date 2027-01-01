@@ -114,7 +114,7 @@ class Shipped(unittest.TestCase):
         self.assertEqual(filed & ours, set())
 
     def test_a_line_carries_what_the_one_it_stands_for_does(self):
-        layer = unpack(f"{DATA}/national/lines.bin.gz")[1]["layer"]
+        layer = finer.alone(*unpack(f"{DATA}/national/lines.bin.gz")[:2])[1]["layer"]
         for name, (head, a) in self.files.items():
             of = np.array([r[2] for r in head["rows"]])[a["row"]]
             is_ours = a["link"] > 0

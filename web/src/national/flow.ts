@@ -44,19 +44,22 @@ export class FlowNet {
     net.load(file.arrays.put!);
     return net;
   }
-  /** Opens the network with this much gas put in at each place, everything open and running. */
-  load(put: ArrayLike<number>) {
+  /** Opens the network with this much gas put in at each place, everything open and running. `push` is that of each joint across the border on
+   *  such a day, in place of the year's. */
+  load(put: ArrayLike<number>, push?: ArrayLike<number>) {
     const file = this.file, { places, runs, arrays, head } = file;
-    const over = arrays.across?.length ?? 0, end = 4 + runs * 8 + places * 4, n = end + over * 3;
+    const over = arrays.across?.length ?? 0, end = 4 + runs * 8 + places * 5, n = end + over * 3;
     const at = this.x.fl_room(n);
     const room = new Float64Array(this.x.memory.buffer, at, n);
     room.set([head.zrt, head.rho, MU, head.rough]);
     // A network fitted to no reports has no drives.
-    const drive = arrays.drive ?? new Float32Array(runs);
+    const drive = Float32Array.from(arrays.drive ?? new Float32Array(runs));
+    if (push) drive.set(push, head.north.joints);
     [file.a, file.b, arrays.k!, arrays.volume!, arrays.bore!, arrays.pipes!, arrays.flow!, drive].forEach((v, i) => room.set(v, 4 + i * runs));
     // The most that each place may hold, lb/in²: what the solver supposes where a file gives none.
     const top = arrays.top ?? new Float32Array(places).fill(1000);
-    [arrays.height!, put, arrays.pumping!, top].forEach((v, i) => room.set(v, 4 + runs * 8 + i * places));
+    // Where Canada's wells and stations stop short of a place's limit. 0 is no lower than that limit.
+    [arrays.height!, put, arrays.pumping!, top, arrays.brim ?? new Float32Array(places)].forEach((v, i) => room.set(v, 4 + runs * 8 + i * places));
     // Each run over a border where its company's lines may carry only so much between them: the border, the run, and the most in m³/s.
     for (let i = 0; i < over; i++) room.set([arrays.border![i]!, arrays.across![i]!, arrays.room![arrays.border![i]!]!], end + i * 3);
     this.told(this.x.fl_open(places, runs));

@@ -241,7 +241,7 @@ class Shipped(unittest.TestCase):
         for d in documents:
             self.assertTrue(d["number"] and 300 <= d["psi"] <= 2500 and 1970 < d["year"] <= 2026, d)
         miles = self.lines["miles"][: len(limit)] / 1000
-        self.assertAlmostEqual(miles[limit > 0].sum(), self.facts["totals"]["gas"]["limited"], delta=60)
+        self.assertAlmostEqual(miles[limit > 0].sum(), self.facts["totals"]["gas"]["limited"] + self.facts["north"]["limited"], delta=60)
         self.assertGreater(miles[limit > 0].sum(), 40_000)
 
     def test_no_place_may_hold_more_than_any_line_that_ends_there(self):
@@ -257,7 +257,9 @@ class Shipped(unittest.TestCase):
             # Nor much less: only where pipes of nearly the same limit meet.
             self.assertTrue((top[end[on]] >= build.SAME**2 * least[on]).all())
         # A run with no line of its own is a metering run, and goes from a higher place down to a lower one.
-        a, b = self.flow["a"][~on], self.flow["b"][~on]
+        # The joints to Canada come last and are no regulators of their own.
+        between = ~on & (np.arange(len(on)) < self.head["north"]["joints"])
+        a, b = self.flow["a"][between], self.flow["b"][between]
         self.assertGreater(len(a), 1000)
         self.assertTrue((top[a] > top[b]).all())
         for axis in "xy":

@@ -33,7 +33,7 @@ from scipy.spatial import cKDTree
 
 import network
 from build import Packer, thin
-from fit import unpack
+from fit import alone, unpack
 from names import alike, key, spoken
 from network import MILE
 
@@ -515,7 +515,7 @@ def emptied(folder, tiles, unit, more=()):
 
 def national(data):
     """The national map's lines as it draws them: {product: ([points], [link], [(company, inches, state)])}."""
-    head, a = unpack(f"{data}/lines.bin.gz")[:2]
+    head, a = alone(*unpack(f"{data}/lines.bin.gz")[:2])
     with open(f"{data}/facts.json") as f:
         companies = [c["name"] for c in json.load(f)["companies"]]
     nodes, inner = a["nodes"].reshape(-1, 2) * float(head["unit"]), a["inner"].reshape(-1, 2) * float(head["unit"])
@@ -531,7 +531,7 @@ def national(data):
 
 def names(data):
     """The national map's links that are known by a name, as `laid.py` found them on the drawing: {link: name}."""
-    head = unpack(f"{data}/lines.bin.gz")[0]
+    head = alone(*unpack(f"{data}/lines.bin.gz")[:2])[0]
     cut = head["cut"]  # each link that a compressor station cut off a gas line, by the one it was part of
     with gzip.open(f"{data}/listed.json.gz") as f:
         said = json.load(f)

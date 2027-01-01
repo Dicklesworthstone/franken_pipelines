@@ -107,6 +107,7 @@ export const STATIONS = {
   both: { source: "HIFLD compressor stations, with the power that EPA lists", year: 2023 },
   EPA: { source: "EPA’s greenhouse gas reports", year: 2023 },
   FERC: { source: "FERC’s permit for the line", year: 2017 },
+  NPRI: { source: "Canada’s National Pollutant Release Inventory", year: 2025 },
 };
 /** Every plant in the file, and the compressor stations the map already knew, which their list numbers in tens of metres too. */
 export function sites(file: SitesFile, stations: Station[]): Site[] {

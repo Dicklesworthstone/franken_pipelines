@@ -1,7 +1,7 @@
 """Pipelines in Canada and Mexico, from OpenStreetMap: python3 -B web/scripts/national/abroad.py TWIN SOURCES [OUT]
 
-The federal map stops at the border, and neither neighbour publishes its routes under terms that let them be reused here.
-OpenStreetMap's are open, and volunteers have drawn far fewer lines than exist, so this layer is a partial one.
+The federal map stops at the border. Canada's topographic maps have its gas lines (`canvec.py`), but not its oil lines nor its newest pipe, and Mexico
+publishes no routes under terms that let them be reused here. OpenStreetMap's are open, and volunteers have drawn far fewer lines than exist, so this layer is a partial one.
 
 It is kept apart from everything else on purpose. OpenStreetMap data comes under the Open Database License, which asks for
 credit and for anything adapted from the data to stay open under the same terms. So the layer is one plain GeoJSON file,
@@ -20,8 +20,12 @@ import random
 import sys
 from collections import defaultdict
 
+import numpy as np
+from scipy.spatial import cKDTree
+
 import facts
 from build import thin
+from fit import unpack
 from names import spoken
 from network import CELL, MILE, albers, length, load, lonlat, nearest, segments
 
@@ -30,6 +34,7 @@ SHORT = 0.5
 TOLERANCE = 40  # metres
 MEET = 500  # metres, and less than a CELL
 BORDER = 5000  # metres
+BESIDE = 500  # metres: Natural Resources Canada's routes and these are the same pipe where they run no farther apart
 LAYERS = {"gas": "gas", "natural_gas": "gas", "natural_gasqq": "gas", "oil": "crude", "petroleum": "crude", "hydrocarbons": "crude", "fuel": "products"}
 
 
@@ -106,6 +111,39 @@ def near_us(states):
         return inside.reshape(len(points), len(ring)).any(axis=1)
 
     return ask
+
+
+def twins(path, data):
+    """Marks the gas lines in Canada that the national map has too, since join.py put them there: the page draws those with their gas in them, and not
+    twice. A line is one where most of its length lies within `BESIDE` of a gas line of ours. Returns how many, and their miles."""
+    head, a = unpack(f"{data}/lines.bin.gz")[:2]
+    nodes, inner, unit = a["nodes"].reshape(-1, 2), a["inner"].reshape(-1, 2), head["unit"]
+    spots = np.vstack([dense(np.vstack([nodes[a["a"][i]], inner[a["istart"][i] : a["istart"][i + 1]], nodes[a["b"][i]]]) * float(unit)) for i in range(*head["north"])])
+    tree = cKDTree(spots)
+    with gzip.open(path) as f:
+        made = json.load(f)
+    marked, miles = 0, 0.0
+    for feature in made["features"]:
+        about = feature["properties"]
+        about.pop("twin", None)
+        if about["country"] != "CA" or about["layer"] != "gas":
+            continue
+        shape = dense(np.array([albers(*p) for p in feature["geometry"]["coordinates"]]))
+        if np.mean(tree.query(shape)[0] <= BESIDE) > 0.5:
+            about["twin"] = 1
+            marked, miles = marked + 1, miles + length(feature["geometry"]["coordinates"])
+    with open(path, "wb") as f:
+        f.write(gzip.compress(json.dumps(made, separators=(",", ":"), ensure_ascii=False).encode(), 9, mtime=0))
+    return marked, round(miles)
+
+
+def dense(points, every=250.0):
+    """Points along a line on the map, none farther than this many metres from the next."""
+    out = [points[:1]]
+    for p, q in zip(points, points[1:]):
+        n = max(1, math.ceil(math.dist(p, q) / every))
+        out.append(p + (q - p) * np.arange(1, n + 1)[:, None] / n)
+    return np.vstack(out)
 
 
 def main(twin, sources, out):

@@ -34,7 +34,9 @@ export const CARRIED: { name: string; what: string; colour: string; layer?: Laye
   ...[["Carbon dioxide", "carbon dioxide"], ["Other gas", "a gas other than natural gas"], ["Ammonia", "ammonia"], ["Hydrogen", "hydrogen"]].map(([name, what]) => ({ name: name!, what: what!, colour: "#a9bcc4" })),
 ];
 
-export function square({ head, arrays }: Packed): Square {
+/** A square numbers the national lines without Canada's, which were put in among them later: `north` is the first of those, and the one after the last. */
+export function square({ head, arrays }: Packed, north: readonly [number, number] = [0, 0]): Square {
+  const on = (v: number) => (v < north[0] ? v : v + north[1] - north[0]);
   const { unit, lines, rows, license } = head as { unit: number; lines: number; rows: Row[]; license?: string }, { row, link, count, x, y, hidden } = arrays;
   const starts = new Uint32Array(lines + 1), points = new Float32Array(x!.length * 2);
   for (let i = 0; i < lines; i++) starts[i + 1] = starts[i]! + count![i]!;
@@ -42,7 +44,7 @@ export function square({ head, arrays }: Packed): Square {
     points[i * 2] = x![i]! * unit;
     points[i * 2 + 1] = y![i]! * unit;
   }
-  return { links: lines, starts, points, rows, row: row as Uint16Array, link: Int32Array.from(link!, (v) => v - 1), hidden: [...hidden!], mapped: !!license };
+  return { links: lines, starts, points, rows, row: row as Uint16Array, link: Int32Array.from(link!, (v) => on(v - 1)), hidden: Array.from(hidden!, on), mapped: !!license };
 }
 
 /** Whether a line shows with these products switched on. What none of the buttons names always does. */
@@ -144,7 +146,7 @@ export class Finer {
   readonly squares = new Map<string, Square>();
   private readonly asked = new Set<string>();
   /** `came` is told of each square that arrives, and `went` of each that is let go. */
-  constructor(private readonly urls: Record<string, string>, private readonly side: number, private readonly came: () => void, private readonly went: (name: string, s: Square) => void, private readonly get: (url: string) => Promise<Packed> = fetched) {}
+  constructor(private readonly urls: Record<string, string>, private readonly side: number, private readonly came: () => void, private readonly went: (name: string, s: Square) => void, private readonly get: (url: string) => Promise<Packed> = fetched, private readonly north: readonly [number, number] = [0, 0]) {}
 
   /** The squares to draw for a view, of those that are here. The others it needs are sent for, unless the view is only passing over. */
   look(view: View, width: number, height: number, passing = false): string[] {
@@ -172,7 +174,7 @@ export class Finer {
     this.asked.add(name);
     this.get(this.urls[name]!)
       .then((file) => {
-        this.squares.set(name, square(file));
+        this.squares.set(name, square(file, this.north));
         this.came();
       })
       .catch((e) => {

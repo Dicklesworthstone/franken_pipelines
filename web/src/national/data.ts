@@ -41,6 +41,8 @@ export interface Lines {
   links: number;
   /** Links 0 to gas − 1 are the gas network, which the solver knows. */
   gas: number;
+  /** The first of them that is in Canada, and the one after the last. Both are `gas` where the file has none. */
+  north: [number, number];
   unit: number;
   states: string[];
   lower48: [number, number, number, number];
@@ -59,7 +61,7 @@ export interface Lines {
   /** Which of `mixes` has the sizes of a gas line's pipes, the widest first, where they aren't alike, counted from 1. 0 where they are. */
   mix: Uint16Array;
   mixes: number[][];
-  /** 1 when the size comes from the company's own report of its miles by size. */
+  /** 1 when the size comes from the company's own report of its miles by size, and for the other numbers see `basis` in look.ts. */
   known: Uint8Array;
   /** Which of `Facts.limits` says the most pressure a gas line may hold, counted from 1. 0 where nothing published does. */
   limit: Uint16Array;
@@ -86,7 +88,7 @@ export function lines({ head, arrays }: Packed): Lines {
     put(nodes, b[i]!);
   }
   const { company, layer, kind, state, miles, inches, strands, mix, known, limit } = arrays;
-  return { links, gas: head.gas, unit, states: head.states, lower48: head.lower48, a, b, company, layer, kind, state, miles, inches, strands, mix, mixes: head.mixes, known, limit, starts, points } as Lines;
+  return { links, gas: head.gas, north: head.north ?? [head.gas, head.gas], unit, states: head.states, lower48: head.lower48, a, b, company, layer, kind, state, miles, inches, strands, mix, mixes: head.mixes, known, limit, starts, points } as Lines;
 }
 
 /** The size in inches of each of a line's pipes side by side, the widest first. */
@@ -103,7 +105,8 @@ export interface Abroad {
   links: number;
   starts: Uint32Array;
   points: Float32Array;
-  about: { way: number; country: "CA" | "MX"; layer: Layer; operator?: string; name?: string; diameter?: string; meets?: { company: string; metres: number; at: [number, number] }[] }[];
+  /** `twin` marks a gas line in Canada that the map has already, with gas in it. */
+  about: { way: number; country: "CA" | "MX"; twin?: 1; layer: Layer; operator?: string; name?: string; diameter?: string; meets?: { company: string; metres: number; at: [number, number] }[] }[];
 }
 /** What went past one point on a Canadian pipeline, as the Canada Energy Regulator reports it. */
 export interface Reported {
@@ -143,7 +146,7 @@ export interface Station {
   metres?: number;
   place?: number;
   /** Whose list has it, if not HIFLD's alone. "both" has its place from there and its power from EPA. */
-  from?: "both" | "EPA" | "FERC";
+  from?: "both" | "EPA" | "FERC" | "NPRI";
 }
 export interface Company {
   name: string;
@@ -212,6 +215,28 @@ export interface Facts {
   districts: Record<string, { year: number; made: Record<string, number> }>;
   /** Gas burned to run the country's gas pipelines, billion cubic feet over the year, as EIA reports it. */
   pipeline_fuel: number;
+  /** Canada's gas network, whose links, places and runs come after the others. Its flows are in millions of cubic metres a day. */
+  north: {
+    miles: number;
+    sized: number;
+    limited: number;
+    stations: number;
+    /** The great systems: the kilometres of route here and of pipe side by side, those of the way that no open map has, and the regulator's length. */
+    systems: { name: string; company: string; km: number; pipes: number; unmapped: number; reported?: number }[];
+    /** What the regulator measured at each of its points, beside what the map has there. Nothing for one that no line here passes. */
+    points: { name: string; measured: number; solved?: number; area?: true }[];
+    /** The miss over all of those, weighted by flow, and over the points on a line and the whole areas apart. */
+    error: number;
+    line_error: number;
+    area_error: number;
+    /** What each province sends out beyond what comes in, on the map and by Statistics Canada: over the year, and in each month. */
+    sent: Record<string, [here: number, reported: number]>;
+    months: Record<string, [here: number, reported: number][]>;
+    /** How far what the producers burn themselves was scaled to close the country's account. */
+    off: number;
+    /** EIA's flow into the US at each place where the networks meet, over the year and in each month. */
+    crossings: { town: string; into_us: number; months: number[] }[];
+  };
   /** The large lines that EIA never drew: what each is called, the company that has it here, and whose route it follows, as the end of a sentence. */
   added: { name: string; layer: Layer; company: string; route: string; miles: number }[];
   checks: {

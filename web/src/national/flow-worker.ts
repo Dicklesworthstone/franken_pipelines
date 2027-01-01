@@ -11,8 +11,8 @@ export type Asked =
   | { do: "need"; scale: number }
   | { do: "friction"; lines: Float64Array }
   | { do: "wave"; room: Float64Array; places: number; pieces: number; marks: number; call: number }
-  /** The average day of a month, by what it puts in at each place, or with nothing given, of the year. */
-  | { do: "month"; put?: Float32Array }
+  /** The average day of a month, by what it puts in at each place and the push of each joint across the border, or with nothing given, of the year. */
+  | { do: "month"; put?: Float32Array; push?: Float32Array }
   | { do: "reset" };
 export type Because = "open" | "step" | "reset" | "month";
 export type Told =
@@ -57,7 +57,7 @@ page.onmessage = ({ data }) => {
         net.reset();
         state(performance.now() - from, "reset");
       } else if (data.do === "month") {
-        net.load(data.put ?? file.arrays.put!);
+        net.load(data.put ?? file.arrays.put!, data.push);
         state(performance.now() - from, "month");
       } else if (data.do === "shut") net.shut(data.run, data.shut);
       else if (data.do === "need") net.need(data.scale);

@@ -10,7 +10,7 @@ const read = (path: string) => unpack(Bun.gunzipSync(readFileSync(join(import.me
 const net = lines(read("lines.bin.gz")), all = new Set<Layer>(LAYERS), none = new Set<Layer>();
 const name = ([lon, lat]: [number, number]) => albers(lon, lat).map((v) => Math.floor(v / finer.side)).join(".");
 /** The squares with Midland and with Houston's ship channel in them. */
-const midland = square(read(`finer/${name([-102.08, 31.9])}.bin.gz`)), houston = square(read(`finer/${name([-95.2, 29.73])}.bin.gz`));
+const midland = square(read(`finer/${name([-102.08, 31.9])}.bin.gz`), net.north), houston = square(read(`finer/${name([-95.2, 29.73])}.bin.gz`), net.north);
 const row = (more: Partial<Record<0 | 1 | 2 | 3 | 4 | 5, unknown>> = {}): Row => Object.assign(["Acme", "", 0, 0, 20, 20], more) as Row;
 
 describe("the squares", () => {
@@ -47,8 +47,15 @@ describe("the squares", () => {
   });
 });
 
+test("a square's links go by the numbers they had before Canada's were put in among them", () => {
+  const packed: Packed = { head: { unit: 1, lines: 4, rows: [row()] }, arrays: { row: new Uint16Array(4), link: new Uint32Array([0, 5, 6, 7]), count: new Uint16Array([2, 2, 2, 2]), x: new Int32Array(8), y: new Int32Array(8), hidden: new Uint32Array([4, 5]) } };
+  const plain = square(packed), moved = square(packed, [5, 105]);
+  expect([[...plain.link], plain.hidden]).toEqual([[-1, 4, 5, 6], [4, 5]]);
+  expect([[...moved.link], moved.hidden]).toEqual([[-1, 4, 105, 106], [4, 105]]);
+});
+
 describe("the squares from OpenStreetMap", () => {
-  const folder = join(import.meta.dir, "../../data/openstreetmap/close"), open = (at: string) => square(unpack(Bun.gunzipSync(readFileSync(join(folder, `${at}.bin.gz`)))));
+  const folder = join(import.meta.dir, "../../data/openstreetmap/close"), open = (at: string) => square(unpack(Bun.gunzipSync(readFileSync(join(folder, `${at}.bin.gz`)))), net.north);
 
   test("there is one for each square the page lists, on the same grid, and none is a long wait", () => {
     expect(mapped.side).toBe(finer.side);

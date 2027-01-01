@@ -59,6 +59,7 @@ python3 -B scripts/national/fit.py                           # then fit its flow
 python3 -B scripts/national/years.py TWIN SOURCES            # then score the fit on 2022 to 2024, for facts.json. Several minutes
 python3 -B scripts/national/abroad.py TWIN SOURCES           # rebuild data/openstreetmap
 python3 -B scripts/national/canada.py TWIN                   # rebuild data/national/canada.json
+python3 -B scripts/national/join.py TWIN SOURCES             # then put Canada's gas network into the files that build.py, fit.py and years.py wrote, after abroad.py and canada.py. Needs bun, several minutes
 python3 -B scripts/national/sites.py TWIN SOURCES            # rebuild data/national/sites.json.gz, the plants on the map
 python3 -B scripts/national/tanks.py SOURCES                 # then rebuild data/openstreetmap/tanks.bin.gz, which counts tanks by plant
 python3 -B scripts/national/finer.py SOURCES                 # rebuild data/national/finer, the lines of Texas and federal waters, after build.py. Several minutes
@@ -114,6 +115,19 @@ The storage tanks stand where OpenStreetMap's volunteers drew them and as wide a
 Never read the names in PHMSA's storage reports: Part D lists people, and Part C has wells called after them (`PARTC_INDICATOR_WELL_TEXT`).
 
 The ground under the map and in the 3D view loads in the reader's browser from Terrain Tiles on AWS and the USGS National Map. So do the lakes, rivers and shores in the 3D view, which the National Map draws from the National Hydrography Dataset. The dataset has one shape for a whole estuary, so its marshes are laid over that as land. Some hours the service that draws them is slow or down, and then `src/national/water.ts` reads the same water off the National Map's ready-made tiles.
+
+### Canada's gas network
+
+`join.py` adds Canada's main gas lines to the finished US files. It refuses files that have them already, so start again from `build.py` and `fit.py`. Nothing on the US side changes: take Canada's links out with `fit.alone` and every array is what `build.py` wrote. The squares of the close map still count links that way, and `finer.ts` adds the difference as it reads one.
+
+- **Routes.** `canvec.py` puts them together from Natural Resources Canada's topographic maps, the 1:50,000 one first and the 1:250,000 one where that has nothing (`SOURCES/canvec/`, from `https://ftp.maps.canada.ca/pub/nrcan_rncan/vector/canvec/shp/Res_MGT/`). The maps break off at the edges of their sheets, so lines are joined over gaps, and a great line's own breaks are closed where the only way round is over 20 km (`mended`). They don't say whose a line is. `north.py` walks each great system from station to station by the names in Environment Canada's register, and what the walk runs along is that system's. Where no map has a stretch, it is a straight line, and the page says how many kilometres of each system those are.
+- **Sizes and limits.** Only what a document on that line gives (`north.py`, and `NUMBER` in `join.py` has the documents): 23% of the miles for a limit, and fewer for a size. Every other line gets the least common size that carries its gas in the busiest month, from 8 inches up, or from 24 on a great system, and is supposed to hold 1,000 psi like the rest of the map. A document gives one system's pipe and no more. Where NGTL follows the same drawn route as Foothills, from James River to Empress, it has a line of its own beside it (`second`).
+- **Gas.** Statistics Canada's table 25-10-0086 says what each province makes, uses and stores by month. It goes to gas plants, factories and towns by what each reports to Environment Canada or by its people. Crossings carry EIA's figures.
+- **The check.** The Canada Energy Regulator measures the flow at 32 places. None of it goes into the network, and `north.against` holds the result to it. Be plain about what that is worth: it is a check and no blind test. The first comparison missed by 31 to 38%. It showed breaks in the lines, a station on the wrong line, sizes supposed too small and comparisons drawn in the wrong place, and those were put right with the regulator's figures in view. Giving NGTL its own pipe beside Foothills came last, and took the miss from 12.9% up to 14.6%. The boxes that stand for its areas (Calgary, Edmonton, the Oil sands) are ours. Don't tune anything to lower the miss.
+- **Joints.** Each crossing is a short run with a push, like a line over a state border. `pushes.ts` settles the pushes with the solver that the page runs, for the year and each month, so that each carries what EIA measured. Python can't do that alone: it doesn't know which state borders are full in a cold month. Massena has no gas line on the US side of the map, so its gas is still taken out in Canada.
+- **`brim`.** Gas that stands still is denser at the foot of a hill. Kingsgate lies 600 m below the station at Crowsnest, so a line filled to its limit up there would be 5% over it down here. Each Canadian place has the most that wells, stations and regulators may fill it to. Keep it unrounded: rounded to whole psi, wells on a slope start to ease off at once and the network creeps. US places have none yet.
+
+What is missing: Maritimes & Northeast, the Brunswick Pipeline, Coastal GasLink and NGTL's newest lines, which are younger than the maps.
 
 ## Pictures
 

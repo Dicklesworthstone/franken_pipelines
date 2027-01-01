@@ -513,6 +513,9 @@ pub struct Net {
     pub listed: Vec<f64>,
     /// The most that each place may hold, Pa: [`TOP`], or what is published for its line.
     pub top: Vec<f64>,
+    /// The most that wells, stations and regulators fill each place to, Pa, where that is less than it may hold: gas that stands still weighs on the
+    /// low ground beyond it, which has to stay within its own limit. Without bound where nothing is said.
+    pub brim: Vec<f64>,
     /// The squared pressure that the stations into each place hold it at.
     aim: Vec<f64>,
     /// Squared pressure that works on each run's gas toward b besides what balances the network, Pa². Gas goes where
@@ -635,6 +638,7 @@ impl Net {
             supposed: 0,
             listed: vec![0.0; n],
             top: vec![TOP; n],
+            brim: vec![f64::INFINITY; n],
             aim: vec![TOP * TOP; n],
             gas,
             drags: runs.iter().map(|r| r.drag(&gas)).collect(),
@@ -1180,7 +1184,7 @@ impl Net {
         let mains: Vec<Option<usize>> = into.iter().map(|runs| self.main(runs)).collect();
         let round = self.round(&mains);
         let ahead = self.ahead(&order, &into, &round);
-        let mut square: Vec<f64> = self.top.iter().map(|t| t * t).collect();
+        let mut square: Vec<f64> = (0..n).map(|i| self.fills(i).powi(2)).collect();
         self.aim.clone_from(&square);
         let mut stands = Vec::new(); // where there is a station, listed or supposed
         let arrives = |net: &Net, square: &[f64], i: usize| {
@@ -1204,9 +1208,11 @@ impl Net {
                     continue;
                 }
                 let most = self.top[i].powi(2);
-                let wanted = if ahead[i].1 { ahead[i].0 } else { most };
-                let p = arrives(self, &square, main).min(most);
-                self.aim[i] = most;
+                let full = self.fills(i).powi(2);
+                let wanted = if ahead[i].1 { ahead[i].0 } else { full };
+                let r = &self.runs[main];
+                let p = arrives(self, &square, main).min(if self.top[r.a + r.b - i] > self.top[i] { full } else { most });
+                self.aim[i] = full;
                 square[i] = if self.station[i] {
                     let near: Vec<usize> = into[i].iter().copied().filter(|&x| pass < AROUND || !late(x)).collect();
                     let (at, aim) = self.reach(i, &near, (main, p), &square, ahead[i]).unwrap_or_else(|| {
@@ -1280,7 +1286,7 @@ impl Net {
                     self.supposed += s.count as usize - 1;
                 }
                 fit.now = fit.boost;
-            } else if regulates && down >= self.top[to].powi(2) * (1.0 - 1e-9) {
+            } else if regulates && down >= self.fills(to).powi(2) * (1.0 - 1e-9) {
                 fit.boost = rest.min(0.0) * along; // it takes off what the lower line may not hold
                 fit.now = fit.boost;
             } else {
@@ -1365,7 +1371,7 @@ impl Net {
                     };
                     let half = (GRAVITY * (self.height[to] - self.height[i]) / self.gas.zrt).tanh();
                     let from = (arrive * (1.0 + half) + self.drags[x].head(self.flow[x]).0.abs()) / (1.0 - half);
-                    if from <= self.top[i].powi(2) {
+                    if from <= self.fills(i).powi(2) {
                         least[i] = least[i].max(from);
                         listed[i] |= self.station[to] || listed[to];
                     }
@@ -1376,7 +1382,7 @@ impl Net {
             }
         }
         // A hair more, or rounding would call for a second station before the listed one.
-        (0..n).map(|i| ((least[i] * (1.0 + 1e-6)).min(self.top[i].powi(2)), listed[i])).collect()
+        (0..n).map(|i| ((least[i] * (1.0 + 1e-6)).min(self.fills(i).powi(2)), listed[i])).collect()
     }
 
     /// The highest ratio of pressures that one station works across between two places: from the least that the first is let
@@ -1394,7 +1400,7 @@ impl Net {
     /// row, and `i` is the last of them and works for itself alone. The others are only supposed, so they lift the gas no further than it
     /// needs. None if even the least that a line is let fall to asks for more than the station has: another must then stand beside it.
     fn reach(&self, i: usize, runs: &[usize], main: (usize, f64), square: &[f64], ahead: (f64, bool)) -> Option<(f64, f64)> {
-        let (most, least, listed) = (self.top[i].powi(2), self.top[i].powi(2) / RATIO.powi(2), self.listed[i]);
+        let (most, least, listed) = (self.fills(i).powi(2), self.top[i].powi(2) / RATIO.powi(2), self.listed[i]);
         let needs = |down: f64, single: bool| -> f64 {
             let each = runs.iter().map(|&x| {
                 let (r, q) = (&self.runs[x], self.flow[x]);
@@ -1478,13 +1484,13 @@ impl Net {
     /// grows.
     fn work(&self, i: usize, down: f64, q: f64, began: f64) -> (f64, f64, f64) {
         let f = &self.fit[i];
-        let top = self.top[self.outlet(i)].powi(2);
+        let (top, full) = (self.top[self.outlet(i)].powi(2), self.fills(self.outlet(i)).powi(2));
         let sagged = f.sag * (f.way * q - f.usual);
         if f.regulates {
             if f.shut {
                 return (began.min(0.0), 0.0, 0.0);
             }
-            let hold = began - sagged + f.gain * (top - down);
+            let hold = began - sagged + f.gain * (full - down);
             if hold < 0.0 {
                 return (hold, -f.gain, f.sag);
             }
@@ -1537,7 +1543,7 @@ impl Net {
         let to = self.outlet(i);
         let sags = began - f.sag * (f.way * q - f.usual);
         if f.regulates && (f.off || !f.lifts()) {
-            return ((self.top[to].powi(2) + sags / f.gain).max(0.0), f64::INFINITY);
+            return ((self.fills(to).powi(2) + sags / f.gain).max(0.0), f64::INFINITY);
         }
         let aim = self.aim[to];
         let from = if f.watts > 0.0 { sags.max(began) } else { began };
@@ -1570,7 +1576,7 @@ impl Net {
         } else {
             (from + f.gain * aim) / (f.gain + f.keep)
         };
-        (low, if f.regulates && aim >= self.top[to].powi(2) { f64::INFINITY } else { aim + sags / f.gain })
+        (low, if f.regulates && aim >= self.fills(to).powi(2) { f64::INFINITY } else { aim + sags / f.gain })
     }
 
     /// The flow at which a listed station's horsepower gives just what it would hold at this squared delivery pressure, or the
@@ -1735,7 +1741,12 @@ impl Net {
     fn ramp(&self, i: usize) -> (f64, f64) {
         let top = self.top[i];
         let less = (top / TOP).min(1.0);
-        if self.put[i] < 0.0 { (NONE * less, FULL * less) } else { (top, HELD * top) }
+        if self.put[i] < 0.0 { (NONE * less, FULL * less) } else { (self.fills(i), HELD * self.fills(i)) }
+    }
+
+    /// What wells, stations and regulators fill a place to.
+    fn fills(&self, i: usize) -> f64 {
+        self.top[i].min(self.brim[i])
     }
 
     /// How much of its amount a place gets at pressure `p`, and the slope with pressure.

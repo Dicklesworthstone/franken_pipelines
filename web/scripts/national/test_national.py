@@ -887,7 +887,7 @@ class ByState(unittest.TestCase):
     def test_no_company_has_far_more_gas_pipe_on_the_map_than_it_reports(self):
         # Until 28 December 2026 a listed capacity widened a company's pipe all over a state, and the map had 17,276 miles too many.
         data = os.path.join(os.path.dirname(network.ADDED))
-        lines, l, _ = fit.unpack(f"{data}/lines.bin.gz")
+        lines, l = fit.alone(*fit.unpack(f"{data}/lines.bin.gz")[:2])
         with open(f"{data}/facts.json") as f:
             who = [names.key(c["name"]) for c in json.load(f)["companies"]]
         states = facts.States(os.environ["NATIONAL_TWIN"])
@@ -980,6 +980,7 @@ class Spoken(unittest.TestCase):
             ("COLONIALPIPELINE CO", "Colonial Pipeline Co"),
             ("Trans Pecos Pipeline", "Trans-Pecos Pipeline"),
             ("Texas Eastern Trans Co", "Texas Eastern Transmission Co"),
+            ("Trans Québec & Maritimes Pipeline", "Trans Québec & Maritimes Pipeline"),
             ("Transcontinental Gas PL", "Transcontinental Gas Pipeline"),
             ("BP PIPELINE (North America)", "BP Pipeline (North America)"),
             ("EXXONMOBIL WEST COAST", "ExxonMobil West Coast"),

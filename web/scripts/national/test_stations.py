@@ -263,25 +263,26 @@ class Shipped(unittest.TestCase):
         self.assertEqual({p: hp + 1 for p, hp in power.items()}, {int(p): int(a["pumping"][p]) for p in np.flatnonzero(a["pumping"])})
 
     def test_a_line_that_was_cut_keeps_its_name(self):
-        cut, called = self.head["cut"], finer.names(DATA)
+        head, lines = finer.alone(self.head, self.lines)
+        cut, called = head["cut"], finer.names(DATA)
         with gzip.open(f"{DATA}/listed.json.gz") as f:
             said = json.load(f)
         # Lines that carry no gas now are on the drawing and not here.
-        count = self.head["gas"] - len(cut)
+        count = head["gas"] - len(cut)
         self.assertGreater(count, 0.99 * said["gas"]["links"])
         self.assertLess(count, said["gas"]["links"])
         for i, whole in enumerate(cut):
             i += count
             self.assertEqual(called.get(i), called.get(whole))
-            self.assertEqual([self.lines[c][i] for c in ("company", "inches", "known", "feature")], [self.lines[c][whole] for c in ("company", "inches", "known", "feature")])
+            self.assertEqual([lines[c][i] for c in ("company", "inches", "known", "feature")], [lines[c][whole] for c in ("company", "inches", "known", "feature")])
         # The other products come after the gas, and their names with them.
-        first = self.head["gas"]
+        first = head["gas"]
         for layer in network.LAYERS[1:]:
             self.assertEqual({i: n for i, n in called.items() if first <= i < first + said[layer]["links"]}, {first + i: n for i, n in said[layer]["called"]})
             first += said[layer]["links"]
-        self.assertEqual(first, self.head["links"])
+        self.assertEqual(first, head["links"])
         # A name stays with its own line, though others before it on the drawing are gone.
-        named = {i: n for i, n in called.items() if i < self.head["gas"]}
+        named = {i: n for i, n in called.items() if i < head["gas"]}
         self.assertGreaterEqual(len(named), len(said["gas"]["called"]))
         self.assertEqual([(n, self.company[self.lines["company"][i]]) for i, n in named.items() if not self.company[self.lines["company"][i]].startswith(n)], [])
 
@@ -293,9 +294,12 @@ class Shipped(unittest.TestCase):
         self.assertGreater(len(new), 640)
         self.assertGreater(len(pairs), 460)
         permitted = sum(len(rows) for rows in stations.PERMITTED.values())
-        self.assertEqual(len(self.rows), len(old) + len(new) - len(pairs) + permitted)
+        # Canada's come last, from a register of its own.
+        rows = [s for s in self.rows if s.get("from") != "NPRI"]
+        self.assertEqual(rows, self.rows[: len(rows)])
+        self.assertEqual(len(rows), len(old) + len(new) - len(pairs) + permitted)
         xy = lambda s: tuple(round(v / build.UNIT) for v in albers(*s["at"]))
-        there = Counter((s["x"], s["y"], s.get("hp")) for s in self.rows[len(old) : len(self.rows) - permitted])
+        there = Counter((s["x"], s["y"], s.get("hp")) for s in rows[len(old) : len(rows) - permitted])
         self.assertEqual(there, Counter((*xy(s), round(s["hp"]) if s["hp"] else None) for i, s in enumerate(new) if i not in pairs))
         for i, n in pairs.items():
             if new[i]["hp"]:

@@ -38,14 +38,16 @@ export interface Calendar {
   stored: Record<string, number[]>;
   /** What is put in at each place in a month, 0 to 11, in standard cubic metres a second. A copy. */
   put(month: number): Float32Array;
+  /** The push of each joint between the US network and Canada's in a month, which has it carry what EIA measured there. A copy. */
+  push(month: number): Float32Array;
 }
 
 export function calendar({ head, arrays }: Packed, places: number): Calendar {
-  const put = arrays.put as Float32Array;
+  const put = arrays.put as Float32Array, push = arrays.push as Float32Array, joints = push.length / 12;
   if (head.places !== places || put.length !== places * 12) throw Error("The calendar was built for another map.");
   const { year, days, nation, stores, holds, stored } = head;
   // The file gives each place its twelve months together.
-  return { year, days, nation, stores: stores.map((s: Store) => ({ ...s, x: s.x * 10, y: s.y * 10 })), holds, stored, put: (m) => Float32Array.from({ length: places }, (_, p) => put[p * 12 + m]!) };
+  return { year, days, nation, stores: stores.map((s: Store) => ({ ...s, x: s.x * 10, y: s.y * 10 })), holds, stored, put: (m) => Float32Array.from({ length: places }, (_, p) => put[p * 12 + m]!), push: (m) => push.slice(m * joints, (m + 1) * joints) };
 }
 
 /** What storage gives the country on a day of a month, below zero where it takes gas in. */

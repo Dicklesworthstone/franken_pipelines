@@ -87,6 +87,18 @@ def unpack(path):
     return head, arrays, stored
 
 
+def alone(head, arrays):
+    """The national lines without Canada's, which join.py puts in after the gas: as build.py numbered them, which is how the squares of the close map
+    and the names on the drawing count them."""
+    if "north" not in head:
+        return head, arrays
+    (first, last), starts = head["north"], arrays["istart"]
+    out = {w: v if w in ("istart", "inner", "nodes") else np.r_[v[:first], v[last:]] for w, v in arrays.items()}
+    out["istart"] = np.r_[starts[: first + 1], starts[last + 1 :] - (starts[last] - starts[first])]
+    out["inner"] = np.r_[out["inner"][: 2 * starts[first]], out["inner"][2 * starts[last] :]]
+    return {**{w: v for w, v in head.items() if w != "north"}, "links": head["links"] - (last - first), "gas": first}, out
+
+
 def pack(path, head, arrays, stored):
     p = build.Packer()
     for name, v in arrays.items():
@@ -310,7 +322,8 @@ def alike(net, q, drive, wide):
 
 def unlike(head, lines, links):
     """The size of each pipe side by side on these links, the widest first, where they aren't alike. Zeros where they are."""
-    return np.array([[0] * 4] + [sizes + [0] * (4 - len(sizes)) for sizes in head["mixes"]], float)[lines["mix"][links]]
+    most = max((len(sizes) for sizes in head["mixes"]), default=1)
+    return np.array([[0] * most] + [sizes + [0] * (most - len(sizes)) for sizes in head["mixes"]], float)[lines["mix"][links]]
 
 
 def widened(net, wide):

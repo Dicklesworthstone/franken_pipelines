@@ -19,16 +19,17 @@ use wave::{Liquid, Piece, Place, Take, Wave};
 
 /// Numbers for each run and each place, in the order the page sends them.
 const RUN: usize = 8;
-const PLACE: usize = 4;
+const PLACE: usize = 5;
 /// And for each run over each border.
 const OVER: usize = 3;
 /// A mechanical horsepower, W.
 const HORSE: f64 = 745.699_87;
 
 /// Reads a network: gas (zrt, rho, mu, rough), then a, b, k, volume, bore, pipes, starting flow and drive of every run,
-/// then height, amount put in, one more than the listed horsepower of a station there, or 0 for none, and the most that it may
-/// hold in lb/in², for every place. Then as many times as a run goes over a border whose lines have only so much room: the border,
-/// counted from 0, the run counted from 1, below nothing where a to b is the way back over it, and the border's room in m³/s.
+/// then height, amount put in, one more than the listed horsepower of a station there, or 0 for none, the most that it may hold in
+/// lb/in², and the most that wells, stations and regulators fill it to, or 0 where that is the same, for every place. Then as many times as a
+/// run goes over a border whose lines have only so much room: the border, counted from 0, the run counted from 1, below nothing where a to b is
+/// the way back over it, and the border's room in m³/s.
 pub fn read(places: usize, runs: usize, v: &[f64]) -> Result<Net, Refused> {
     let end = 4 + runs * RUN + places * PLACE;
     if v.len() < end || !(v.len() - end).is_multiple_of(OVER) {
@@ -67,6 +68,10 @@ pub fn read(places: usize, runs: usize, v: &[f64]) -> Result<Net, Refused> {
     net.top = place(3).iter().map(|p| p * net::PSI).collect();
     if net.top.iter().any(|p| !p.is_finite() || *p <= 0.0) {
         return Err("a place has no most that it may hold".into());
+    }
+    net.brim = place(4).iter().map(|p| if *p == 0.0 { f64::INFINITY } else { p * net::PSI }).collect();
+    if (0..places).any(|i| net.brim[i].is_nan() || net.brim[i] < net.top[i] / net::RATIO) {
+        return Err("a place is filled to less than half of what it may hold".into());
     }
     net.began.copy_from_slice(&flow);
     net.flow = flow;

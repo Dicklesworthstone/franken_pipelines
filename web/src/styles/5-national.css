@@ -205,12 +205,14 @@
 .nat-score b { font-size: 2.6rem; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .nat-score span { color: var(--soft); }
 .nat-table { overflow-x: auto; }
+.nat-open + .nat-table { margin-top: 2rem; }
 .nat-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .nat-table th, .nat-table td { text-align: left; padding: 0.45rem 0.8rem 0.45rem 0; border-top: 1px solid var(--line); font-weight: 400; }
 .nat-table thead th { border-top: 0; color: var(--muted); }
 .nat-table tbody th { white-space: nowrap; }
 .nat-table tbody th i { color: var(--faint); font-style: normal; }
 .nat-table td { width: 36%; }
+.nat-table .plain td { width: auto; white-space: nowrap; }
 .nat-table td span { display: grid; align-items: center; position: relative; padding-left: 0.5rem; min-height: 1.6rem; border-radius: 4px; background: linear-gradient(var(--fill), var(--fill)) left / var(--w) 100% no-repeat; }
 .nat-table .reported { --fill: rgb(107 188 255 / 0.24); }
 .nat-table .solved { --fill: rgb(184 161 255 / 0.26); }
@@ -274,6 +276,7 @@
   .nat-table th, .nat-table td { padding-right: 0.5rem; }
   .nat-table tbody th { white-space: normal; }
   .nat-table td { width: auto; }
+  .nat-table .plain { min-width: 36rem; table-layout: auto; }
   .nat-stand-foot dl { gap: 0.4rem 1.1rem; }
   .nat-stand-foot dd { font-size: 0.875rem; }
   /* The tag goes beside its reading's name, without its box, to keep the panel short. */

@@ -603,6 +603,46 @@ fn limited(pipes: &[(usize, usize, f64, f64)], put: &[f64], top: &[f64], listed:
     n
 }
 #[test]
+fn nothing_fills_high_ground_further_than_the_low_ground_beyond_it_may_hold() {
+    // Eight hundred metres down, gas that stands still is 6.7% denser at the foot. A line there is shut for twelve hours.
+    let weight = (9.806_65 * 800.0 / GAS.zrt).exp();
+    let behind = |height: &[f64], put: &[f64], station: usize, first: f64, brim: Option<f64>| {
+        let runs = (1..height.len()).map(|b| Run::pipe(&GAS, b - 1, b, 50.0 * MILE, 0.6, 1.0)).collect();
+        let mut n = Net::new(GAS, runs, height.to_vec(), put.to_vec(), (0..height.len()).map(|i| i == station).collect()).unwrap();
+        n.top[0] = first * PSI;
+        let high = (0..height.len()).position(|i| height[i] > 400.0 && n.top[i] == TOP).unwrap();
+        n.brim[high] = brim.unwrap_or(f64::INFINITY);
+        n.balance().unwrap();
+        n.pressurise().unwrap();
+        close(n.pressure[high], brim.unwrap_or(n.top[high]), 1e-9);
+        // It opens as it then goes on.
+        let was = n.pressure.clone();
+        n.step(1_800.0).unwrap();
+        n.pressure.iter().zip(&was).for_each(|(now, was)| close(*now, *was, 1e-6));
+        n.shut(height.len() - 2, true);
+        let mut most = 0.0_f64;
+        for _ in 0..24 {
+            n.step(1_800.0).unwrap();
+            most = n.pressure.iter().zip(&n.top).fold(most, |m, (p, t)| m.max(p / t));
+        }
+        (most, n.pressure)
+    };
+    // A well on the hill, then a station there that pushes on what comes up to it, and then a regulator there that lets gas out of a line that may
+    // hold more.
+    for (height, put, station, first) in [
+        (&[1_200.0, 400.0, 400.0][..], &[30.0, 0.0, -30.0][..], 9, 1_000.0),
+        (&[400.0, 1_200.0, 400.0, 400.0][..], &[30.0, 0.0, 0.0, -30.0][..], 1, 1_000.0),
+        (&[1_200.0, 1_200.0, 400.0, 400.0][..], &[30.0, 0.0, 0.0, -30.0][..], 9, 1_260.0),
+    ] {
+        let (without, plain) = behind(height, put, station, first, None);
+        assert!(without > 1.05, "the hill has to matter for this to say anything: {without}");
+        let (with, _) = behind(height, put, station, first, Some(1_000.0 * PSI / weight));
+        assert!(with < 1.05, "{with} of what the foot of the hill may hold");
+        // Filled to what it may hold anyway, nothing is any different, to the last bit.
+        assert_eq!(behind(height, put, station, first, Some(1_000.0 * PSI)).1, plain);
+    }
+}
+#[test]
 fn a_station_shares_what_a_busier_day_brings_between_its_lines_by_their_size() {
     // Two lines of half a mile bring a listed station its gas, one much the wider. They are too short for friction to say which carries what.
     let pipes = [(0, 1, 40.0, 0.9), (1, 2, 0.5, 0.8), (1, 2, 0.5, 0.5), (2, 3, 60.0, 0.9)];
@@ -1277,13 +1317,21 @@ fn what_cannot_be_is_refused() {
     assert!(Net::new(GAS, vec![Run { b: 0, ..run }], vec![0.0; 2], vec![0.0; 2], vec![false; 2]).is_err());
     assert!(Net::new(GAS, vec![Run { k: f64::NAN, ..run }], vec![0.0; 2], vec![0.0; 2], vec![false; 2]).is_err());
     let mut sheet = vec![121_398.0, 0.72, 1.1e-5, 1.8e-5, 0.0, 1.0, run.k, run.volume, run.bore, run.pipes, 10.0, f64::NAN];
-    sheet.extend([0.0, 0.0, 10.0, -10.0, 0.0, 0.0, 1_000.0, 1_440.0]);
+    sheet.extend([0.0, 0.0, 10.0, -10.0, 0.0, 0.0, 1_000.0, 1_440.0, 940.0, 0.0]);
     assert!(fpline_web_flow::read(2, 1, &sheet).err().unwrap().contains("drive"));
     sheet[11] = 0.0;
     let read = fpline_web_flow::read(2, 1, &sheet).unwrap();
     close(read.top[1], 1_440.0 * PSI, 1e-12);
+    close(read.brim[0], 940.0 * PSI, 1e-12);
+    assert!(read.brim[1].is_infinite(), "nothing said is no bound of its own");
+    let (limit, fill) = (sheet.len() - 3, sheet.len() - 1);
+    for bad in [-1.0, 719.0, f64::NAN] {
+        sheet[fill] = bad;
+        assert!(fpline_web_flow::read(2, 1, &sheet).err().unwrap().contains("filled"), "{bad} lb/in² is too little to fill 1,440 to");
+    }
+    sheet[fill] = 0.0;
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        *sheet.last_mut().unwrap() = bad;
+        sheet[limit] = bad;
         assert!(fpline_web_flow::read(2, 1, &sheet).err().unwrap().contains("hold"), "{bad} lb/in² is no limit");
     }
     assert!(cut.step(0.0).is_err());
@@ -1538,7 +1586,7 @@ fn a_border_that_makes_no_sense_is_refused() {
     for column in 0..8 {
         sheet.extend(runs().iter().map(|r| [r.a as f64, r.b as f64, r.k, r.volume, r.bore, r.pipes, 0.0, 0.0][column]));
     }
-    sheet.extend([0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1e3, 1e3, 1e3, 1e3]);
+    sheet.extend([0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1e3, 1e3, 1e3, 1e3, 0.0, 0.0, 0.0, 0.0]);
     let read = |tail: &[f64]| fpline_web_flow::read(4, 5, &[&sheet[..], tail].concat());
     assert!(read(&[]).unwrap().borders.is_empty());
     let two = read(&[0.0, 2.0, 7.0, 0.0, -3.0, 7.0, 1.0, 4.0, 9.0]).unwrap();
