@@ -18,7 +18,7 @@ import { holds, spread, Tanks } from "./tanks";
 declare const LINES_URL: string, FLOW_URL: string, MONTHS_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, CANADA_URL: string, SITES_URL: string, TANKS_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
 declare const FINER: { side: number; urls: Record<string, string> };
 
-/** Seconds of the network's own time in each step of the solver. */
+/** Seconds of the network's own time that pass at once on the page. The solver gets there in shorter steps. */
 const STEP = 1800;
 /** Seconds of a wave's own time that pass in each second on the screen. */
 const HURRY = 12;

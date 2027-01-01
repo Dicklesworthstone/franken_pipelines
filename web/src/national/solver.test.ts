@@ -216,7 +216,7 @@ test("shutting the busiest line of any of ten companies takes few rounds, and no
 }, 300_000);
 
 test("behind a shut line gas stops within 5% of what each line may hold", () => {
-  // The ten companies' busiest lines, and the twenty busiest of all, each shut for twelve hours by the half hour that the page steps.
+  // The ten companies' busiest lines, and the twenty busiest of all, each shut for twelve hours by the half hour.
   const most = file.arrays.top!, map = lines(unpack(Bun.gunzipSync(read("data/national/lines.bin.gz")))), flows = start.flows, shut = new Set<number>();
   for (const name of TEN) {
     let best = -1;
@@ -248,7 +248,46 @@ test("a cold day draws the pipes down", () => {
   net.reset();
 }, 60_000);
 
-test("the Demand slider moves the day wherever it is put, by the half hour the page steps", () => {
+test("the page's half hour is three steps of ten minutes, and they come nearer to one-minute steps than one step does", () => {
+  for (const need of [1.25, 0.6]) {
+    const hour = (go: () => unknown) => {
+      net.reset();
+      net.need(need);
+      go();
+      return net.pressures();
+    };
+    const times = (n: number, seconds: number) => () => {
+      for (let i = 0; i < n; i++) net.step(seconds);
+    };
+    const fine = hour(times(60, 60)), off = (p: Float64Array) => p.reduce((n, v, i) => n + Number(Math.abs(v - fine[i]!) > 5 * PSI), 0);
+    const page = hour(() => [net.run(HOUR / 2), net.run(HOUR / 2)]);
+    expect(page).toEqual(hour(times(6, 600)));
+    expect(off(page)).toBeLessThan(off(hour(times(2, HOUR / 2))) / 2);
+  }
+  net.reset();
+}, 300_000);
+
+test("a day goes by in the page's steps wherever the Demand slider is put, and with each company's busiest line shut", () => {
+  const day = (need: number) => expect(made(144, need, 600)).toBeLessThan(1e-4);
+  for (const need of [0.6, 0.8, 1.25, 1.6]) {
+    net.need(need);
+    day(need);
+    net.reset();
+  }
+  const map = lines(unpack(Bun.gunzipSync(read("data/national/lines.bin.gz"))));
+  for (const name of TEN) {
+    let busiest = -1;
+    for (let i = 0; i < file.links; i++) {
+      const r = file.run[i]! - 1;
+      if (r >= 0 && facts.companies[map.company[i]!]!.name.startsWith(name) && (busiest < 0 || Math.abs(start.flows[r]!) > Math.abs(start.flows[busiest]!))) busiest = r;
+    }
+    net.shut(busiest, true);
+    day(1);
+    net.reset();
+  }
+}, 1_800_000);
+
+test("the Demand slider moves the day wherever it is put, by the half hour", () => {
   // Its two ends, the places between where the network once couldn't settle, and an ordinary one on each side.
   for (const need of [0.6, 0.65, 0.7, 0.85, 1.15, 1.25, 1.45, 1.6]) {
     net.need(need);

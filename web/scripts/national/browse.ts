@@ -475,6 +475,11 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     const cramped = await crowded(".nat-stand-foot");
     need(`words in the 3D view run into each other: ${cramped}`, !cramped);
     need("every reading in the 3D view says what it is", await page.locator(".nat-stand-foot dl > div").evaluateAll((rows) => rows.length > 3 && rows.every((row) => !!row.querySelector(".flag")?.getBoundingClientRect().width)));
+    const flagged = async (what: string) => (await page.locator(".nat-stand-foot dl > div").filter({ has: page.locator("dt", { hasText: what }) }).innerText()).replace(/\s+/g, " ");
+    for (const [what, want] of [["Soil over it", /3 feet, the usual depth Assumed/i], ["Pipe", /42 inches Estimated/i]] as const) {
+      const said = await flagged(what);
+      need(`the 3D view's ${what} reads ${said}`, want.test(said));
+    }
     const rate = await frames();
     need("the sharper photograph came and was not laid", await page.waitForSelector(".nat-stand[data-sharp]", { timeout: 20_000 }).then(() => true, () => false));
     await page.click(".nat-stand [data-view=air]");

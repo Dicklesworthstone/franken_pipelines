@@ -31,6 +31,10 @@ export interface Totals {
   supposed: number;
 }
 
+/** The longest step, in seconds, that the page lets the network take. A step spreads what happens in it over the whole of it, so that after a line is
+ *  shut, half an hour taken at once leaves several hundred places more than 5 psi from where short steps take them. */
+const SHORT = 600;
+
 export class FlowNet {
   private constructor(private x: Exports, readonly file: FlowFile) {}
 
@@ -67,6 +71,13 @@ export class FlowNet {
   }
   step(seconds: number) {
     return this.told(this.x.fl_step(seconds));
+  }
+  /** Runs on for this long, in even steps of ten minutes at most, and says how many rounds they took. */
+  run(seconds: number) {
+    const steps = Math.ceil(seconds / SHORT);
+    let rounds = 0;
+    for (let i = 0; i < steps; i++) rounds += this.step(seconds / steps);
+    return rounds;
   }
   reset() {
     this.told(this.x.fl_reset());

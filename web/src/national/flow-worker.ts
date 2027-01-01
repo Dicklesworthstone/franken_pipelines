@@ -51,7 +51,7 @@ page.onmessage = ({ data }) => {
       }
       const from = performance.now();
       if (data.do === "step") {
-        net.step(data.seconds);
+        net.run(data.seconds);
         state(performance.now() - from, "step");
       } else if (data.do === "reset") {
         net.reset();
