@@ -1445,6 +1445,55 @@ fn a_border_that_fills_as_demand_rises_settles_at_once() {
 }
 
 #[test]
+fn a_full_border_does_not_pump_gas_back_out_of_a_branch() {
+    // A company has two lines over a border that is all but full: a trunk line, run 1, to a town that is short of gas, and a branch, run 2, to a
+    // few homes at the end of it. Three days of cold fill the border, and the trunk line would take all of it.
+    let pipes = [(6, 0, 200.0, 1.2), (0, 1, 60.0, 0.9), (2, 3, 3.0, 0.4), (4, 1, 120.0, 0.5), (5, 2, 150.0, 0.7)];
+    let put = [0.0, -220.0, -80.0, -10.0, 20.0, 90.0, 200.0];
+    for (need, step) in [(1.25, 3600.0), (1.5, 1800.0), (1.6, 1800.0)] {
+        let mut n = bounded(&pipes, &put, &[(&PAIR, 212.1)]);
+        assert!(n.flow[1] > 195.0 && n.flow[2] > 9.0, "{:?}", n.flow);
+        n.need = need;
+        for k in 0..(72.0 * 3600.0 / step) as usize {
+            let was = n.pack();
+            let r = n.step(step).unwrap_or_else(|why| panic!("step {k} at {need}: {why:?}"));
+            assert!(r.rounds <= 40 && r.imbalance < 1e-6, "step {k} at {need}: {r:?}");
+            // The branch's gas may stand still, but there is nothing at the border to push it back. The homes take gas down to 150 lb/in² and no
+            // further, so only the border could draw the branch under that.
+            assert!(n.flow[2] > -1e-3, "step {k} at {need}: {:?}", n.flow);
+            assert!(n.pressure[3] > 150.0 * PSI, "step {k} at {need}: {}", n.pressure[3] / PSI);
+            assert!(n.over(0, &n.flow) < 1.02 * 212.1, "step {k} at {need}: {:?}", n.flow);
+            let came: f64 = put.iter().zip(&n.served).map(|(v, s)| v * s * if *v < 0.0 { need } else { 1.0 }).sum();
+            assert!((n.pack() - was - came * step).abs() < 1e-6 * step * 310.0, "step {k} at {need}: {} against {}", n.pack() - was, came * step);
+        }
+    }
+}
+
+#[test]
+fn a_pipe_that_goes_over_a_full_border_and_back_is_held_to_the_net() {
+    // It crosses, serves a town and comes back with thirty times what the border has room for. The town's share is all that counts.
+    let pipes = [(0, 1, 60.0, 0.9), (1, 2, 10.0, 0.9), (2, 3, 60.0, 0.9)];
+    let put = [300.0, 0.0, -10.0, -290.0];
+    let over: [(usize, f64); 2] = [(1, 1.0), (2, -1.0)];
+    let (mut free, mut held) = (bounded(&pipes, &put, &[]), bounded(&pipes, &put, &[(&over, 10.1)]));
+    for (a, b) in free.pressure.iter().zip(&held.pressure) {
+        close(*a, *b, 1e-6);
+    }
+    for n in [&mut free, &mut held] {
+        n.need = 1.3;
+    }
+    for k in 0..144 {
+        free.step(1800.0).unwrap();
+        let r = held.step(1800.0).unwrap();
+        assert!(r.rounds <= 40 && r.imbalance < 1e-6, "step {k}: {r:?}");
+        assert!(held.over(0, &held.flow) < 1.02 * 10.1, "step {k}: {:?}", held.flow);
+        for i in 0..3 {
+            close(held.flow[i], free.flow[i], 0.02);
+        }
+    }
+}
+
+#[test]
 fn a_line_over_two_borders_answers_to_both() {
     // Runs 1 and 2 go over the first border, and run 1 over the second too, which has less room.
     let put = [300.0, 0.0, 0.0, -300.0];

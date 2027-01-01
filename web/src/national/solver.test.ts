@@ -259,6 +259,28 @@ test("the Demand slider moves the day wherever it is put, by the half hour the p
   }
 }, 900_000);
 
+test("days of cold settle, and no full state border pumps gas back uphill", () => {
+  const { border, across, height, put } = file.arrays;
+  const over = [...new Set(Array.from(border!, (_, k) => Math.abs(across![k]!) - 1))];
+  const tilt = (r: number) => Math.tanh((9.80665 * (height![file.b[r]!]! - height![file.a[r]!]!)) / file.head.zrt);
+  // At half as much again the solver once gave up after twenty hours, and at a quarter more after 45.
+  for (const [need, step, steps] of [[1.5, HOUR / 2, 48], [1.25, HOUR, 54]] as const) {
+    net.need(need);
+    for (let s = 1; s <= steps; s++) {
+      expect(made(1, need, step, put!)).toBeLessThan(1e-4);
+      const p = net.pressures(), q = net.flows(), power = net.powers();
+      for (const r of over) {
+        // What pressure and height would have the gas do, against what it does. A line that ran the other way at rest has been turned round.
+        const head = p[file.a[r]!]! ** 2 * (1 - tilt(r)) - p[file.b[r]!]! ** 2 * (1 + tilt(r));
+        if (start.flows[r]! * q[r]! < 0 && head * q[r]! < 0 && power[r] === 0 && Math.abs(q[r]!) > 1e-3) {
+          throw Error(`at ${need}, hour ${(s * step) / HOUR}, run ${r} carries ${(q[r]! / MMCFD).toFixed(1)} MMcf/d back uphill over a border`);
+        }
+      }
+    }
+    net.reset();
+  }
+}, 1_800_000);
+
 test("every month balances, and with its busiest line shut runs on with no gas made or lost", () => {
   for (let m = 0; m < 12; m++) {
     const put = year.put(m);

@@ -17,7 +17,8 @@
 //!
 //! What one company's lines over one border may carry between them is a limit too, a [`Border`]. Where they are full, each loses as much
 //! more head as it takes to send the rest of the gas another way, in the balance and in every step. Where there is no other way, the gas
-//! goes over all the same.
+//! goes over all the same. In a step a full border can hold a line still, but it doesn't turn one round, or it would pump gas out of a pipe
+//! and back to where it came from. Where some of the lines run back at rest already, the pipe weaves over the border, and the net is what counts.
 //!
 //! What a station adds, and what a place takes, turn at corners: at its horsepower, at the pressure it holds, at a check valve.
 //! Each round of a step solves for straight lines, which say nothing of what lies past a corner, so no round leaps one.
@@ -141,6 +142,8 @@ const SOFT: f64 = 0.01;
 /// Rounds of the balance that may go straight to where they point. Borders can hand the gas over to each other for ever, so from here
 /// on each round goes only as far as saves work.
 const STRAIGHT: usize = 12;
+/// A line over a border counts in full from this share of the room on. Under it a full border holds the line all but still.
+const EDGE: f64 = 1e-3;
 /// Where a border is on its curve and what its lines carry agree once they are this close, as a share of its room.
 const PLACED: f64 = 1e-6;
 /// The most that it pushes back, which is more than the stations along any line add. Gas that has no other way goes over against it.
@@ -391,6 +394,20 @@ pub struct Border {
     /// Standard m³/s, either way.
     pub room: f64,
 }
+impl Border {
+    /// What a run that carries `on` one way counts for that way, how much of the next that comes does, and how fast that grows. What runs
+    /// the other way counts for nothing.
+    fn counts(&self, on: f64) -> (f64, f64, f64) {
+        let edge = EDGE * self.room;
+        if on <= 0.0 {
+            (0.0, 0.0, 0.0)
+        } else if on < edge {
+            (on * on / (2.0 * edge), on / edge, edge.recip())
+        } else {
+            (on - 0.5 * edge, 1.0, 0.0)
+        }
+    }
+}
 /// Borders that have a run in common, and all the runs over them. Their flows are solved together.
 struct Knot {
     runs: Vec<usize>,
@@ -516,6 +533,8 @@ pub struct Net {
     knots: Vec<Knot>,
     /// What each border is held to: its room, or what it carries in the base state where that has no other way.
     bound: Vec<f64>,
+    /// The borders that some of their lines cross against the rest at rest. Until there is a rest to go by, all of them.
+    weaves: Vec<bool>,
     /// Where on its curve, [`Net::curve`], the balance has each border, m³/s.
     stands: Vec<f64>,
     shape: Shape,
@@ -621,6 +640,7 @@ impl Net {
             station,
             hold,
             bound: borders.iter().map(|b| b.room).collect(),
+            weaves: vec![true; borders.len()],
             stands: Vec::new(),
             borders,
             knots,
@@ -656,21 +676,64 @@ impl Net {
         self.curve(g, self.over(g, q))
     }
 
-    /// What the lines over each border carry at these flows, standard m³/s, signed forward.
-    fn carried(&self, q: &[f64]) -> Vec<f64> {
-        (0..self.borders.len()).map(|g| self.over(g, q)).collect()
+    /// What counts toward the room of border `g` at these flows, standard m³/s, signed forward: the net of what its lines carry if they
+    /// weave over it, and otherwise all that goes one way, whichever is more, as what runs back makes no room.
+    fn counted(&self, g: usize, q: &[f64]) -> f64 {
+        if self.weaves[g] {
+            return self.over(g, q);
+        }
+        let border = &self.borders[g];
+        let goes = |turn: f64| border.runs.iter().map(|&(i, way)| border.counts(turn * way * q[i]).0).sum::<f64>();
+        let (on, back) = (goes(1.0), goes(-1.0));
+        if on >= back { on } else { -back }
     }
 
-    /// The head that full borders take off each run where each border `stands` on its curve.
-    fn takes(&self, stands: &[f64]) -> Vec<f64> {
-        let mut takes = vec![0.0; self.runs.len()];
+    /// The same for every border.
+    fn carried(&self, q: &[f64]) -> Vec<f64> {
+        (0..self.borders.len()).map(|g| self.counted(g, q)).collect()
+    }
+
+    /// How much of the head `push` that border `g` takes off its lines comes off one that carries `q`, where `way` is its way forward, and how
+    /// fast that grows with what it carries. All of it, but for a line that a border would turn round.
+    fn part(&self, g: usize, way: f64, push: f64, q: f64) -> (f64, f64) {
+        if self.weaves[g] {
+            return (1.0, 0.0);
+        }
+        let (_, part, bend) = self.borders[g].counts(way * q * push.signum());
+        (part, bend)
+    }
+
+    /// The head that full borders take off each run at flows `q`, where each border `stands` on its curve, and how fast that rises with the
+    /// run's own flow.
+    fn takes(&self, stands: &[f64], q: &[f64]) -> Vec<(f64, f64)> {
+        let mut takes = vec![(0.0, 0.0); self.runs.len()];
         for (g, border) in self.borders.iter().enumerate() {
             let (push, _) = self.curve(g, stands[g]);
             for &(i, way) in &border.runs {
-                takes[i] += way * push;
+                let (part, bend) = self.part(g, way, push, q[i]);
+                takes[i].0 += way * push * part;
+                takes[i].1 += push.abs() * bend;
             }
         }
         takes
+    }
+
+    /// Stops a flow over a full border on its way from `was` to `q` where it would turn round, or where the border would begin to hold it. A
+    /// straight line from one side of there says nothing of the other.
+    fn pause(&self, stands: &[f64], was: &[f64], q: &mut [f64]) {
+        for (g, border) in self.borders.iter().enumerate().filter(|(g, _)| !self.weaves[*g]) {
+            let (push, _) = self.curve(g, stands[g]);
+            if push != 0.0 {
+                let edge = EDGE * border.room;
+                for &(i, way) in &border.runs {
+                    let way = way * push.signum();
+                    let (from, to) = (way * was[i], way * q[i]);
+                    if (from >= edge && to < 0.0) || (from <= 0.0 && to > edge) {
+                        q[i] = way * 0.5 * edge;
+                    }
+                }
+            }
+        }
     }
 
     /// The same where its lines carry `over` between them. Nothing until they are nearly full.
@@ -726,9 +789,9 @@ impl Net {
         for knot in &self.knots {
             let pushes = |&g: &usize| {
                 let (push, rate) = self.curve(g, stands[g]);
-                (push != 0.0).then(|| (g, push + rate * (self.over(g, q) - stands[g]), rate))
+                (push != 0.0).then(|| (g, push, push + rate * (self.counted(g, q) - stands[g]), rate))
             };
-            let full: Vec<(usize, f64, f64)> = knot.borders.iter().filter_map(pushes).collect();
+            let full: Vec<(usize, f64, f64, f64)> = knot.borders.iter().filter_map(pushes).collect();
             let open: Vec<usize> = knot.runs.iter().copied().filter(|&i| gives[i] > 0.0).collect();
             let n = open.len();
             if full.is_empty() || n == 0 {
@@ -737,12 +800,20 @@ impl Net {
             // How each line's flow answers a unit of head on each of the others: with none full only its own. Each full border takes away
             // what would come over it (Sherman and Morrison).
             let mut answer = vec![0.0; n * n];
+            // Which way each line goes over a full border, as far as that takes head off it, and how much stiffer it is for being held there.
+            let on = |g: usize, push: f64, i: usize| {
+                self.borders[g].runs.iter().find(|r| r.0 == i).map_or((0.0, 0.0), |&(_, way)| {
+                    let (part, bend) = self.part(g, way, push, q[i]);
+                    (way * part, push.abs() * bend)
+                })
+            };
             for (x, &i) in open.iter().enumerate() {
-                answer[x * n + x] = gives[i];
+                let held: f64 = full.iter().map(|&(g, was, ..)| on(g, was, i).1).sum();
+                answer[x * n + x] = gives[i] / (1.0 + gives[i] * held);
             }
             let mut head: Vec<f64> = open.iter().map(|&i| spare[i]).collect();
-            for (g, push, rate) in full {
-                let way: Vec<f64> = open.iter().map(|&i| self.borders[g].runs.iter().find(|r| r.0 == i).map_or(0.0, |r| r.1)).collect();
+            for (g, was, push, rate) in full {
+                let way: Vec<f64> = open.iter().map(|&i| on(g, was, i).0).collect();
                 let told: Vec<f64> = answer.chunks(n).map(|row| dot(row, &way)).collect();
                 let under = rate.recip() + dot(&told, &way);
                 for (head, way) in head.iter_mut().zip(&way) {
@@ -888,6 +959,7 @@ impl Net {
         let mut q: Vec<f64> = if self.flow.iter().any(|v| *v != 0.0) { self.flow.clone() } else { vec![1e-2 * scale; self.runs.len()] };
         let mut report = Report::default();
         self.bound = self.borders.iter().map(|b| b.room).collect();
+        self.weaves.fill(true);
         let every: Vec<usize> = (0..self.borders.len()).collect();
         // A network that was balanced before goes on from there. For a new one, no push is guessed from flows that may be far off.
         let mut stands = if self.stands.is_empty() {
@@ -973,6 +1045,10 @@ impl Net {
         report.imbalance = self.accounted(&q, &put, scale)?;
         // What rests stays at rest, so where the gas had no other way a border is held to what it carries now.
         self.bound = (0..self.borders.len()).map(|g| self.borders[g].room.max(self.over(g, &q).abs() * (1.0 + 1e-9) / (1.0 - SOFT))).collect();
+        for (border, weaves) in self.borders.iter().zip(&mut self.weaves) {
+            let goes = |turn: f64| border.runs.iter().map(|&(i, way)| (turn * way * q[i]).max(0.0)).sum::<f64>();
+            *weaves = goes(1.0).min(goes(-1.0)) > EDGE * border.room;
+        }
         self.flow = q;
         Ok(report)
     }
@@ -992,12 +1068,12 @@ impl Net {
     /// so much and its store `grows` so fast with its squared pressure: what putting the worst of them right by itself would take, as
     /// a share of all the gas moving or of [`TOP`]. `does` is what each run's stations do there, and `laws` what its law is.
     fn astray(&self, p: &[f64], q: &[f64], (does, laws): (&[(f64, f64, f64)], &[(f64, f64)]), short: &[f64], grows: &[f64], dt: f64) -> f64 {
-        let (scale, takes) = (self.throughput(), self.takes(&self.carried(q)));
+        let (scale, takes) = (self.throughput(), self.takes(&self.carried(q), q));
         let (mut off, mut eases) = (vec![0.0; q.len()], vec![0.0; p.len()]);
         for (i, r) in self.runs.iter().enumerate().filter(|(i, _)| !self.fit[*i].shut) {
             let (f, (add, _, falls), (h, slope)) = (&self.fit[i], does[i], laws[i]);
-            let gives = 1.0 / (slope + falls);
-            off[i] = (p[r.a].powi(2) * (1.0 - f.tilt) - p[r.b].powi(2) * (1.0 + f.tilt) + f.way * add - takes[i] - h) * gives / scale;
+            let gives = 1.0 / (slope + falls + takes[i].1);
+            off[i] = (p[r.a].powi(2) * (1.0 - f.tilt) - p[r.b].powi(2) * (1.0 + f.tilt) + f.way * add - takes[i].0 - h) * gives / scale;
             eases[r.a] += gives;
             eases[r.b] += gives;
         }
@@ -1785,7 +1861,8 @@ impl Net {
             let flows = straight.flows(&self.runs, &square);
             let (next, moves) = self.moves(&stands, &self.carried(&flows));
             stands = next;
-            let takes = self.takes(&stands);
+            let takes = self.takes(&stands, &q);
+            let was = q.clone();
             let mut new: Vec<f64> = square.iter().map(|s| s.max(floor * floor).sqrt()).collect();
             // What this round asks for, the whole of it. When several rounds running ask for no less, they are going round in a
             // circle, and shorter strides end it. Strides lengthen again while rounds close in.
@@ -1809,7 +1886,7 @@ impl Net {
             }
             for (i, r) in self.runs.iter().enumerate().filter(|(i, _)| !self.fit[*i].shut) {
                 let (f, to) = (&self.fit[i], self.outlet(i));
-                let push = square[r.a] * (1.0 - f.tilt) - square[r.b] * (1.0 + f.tilt) + f.way * self.kept(i, adds[i] + f.part * square[to]) - takes[i];
+                let push = square[r.a] * (1.0 - f.tilt) - square[r.b] * (1.0 + f.tilt) + f.way * self.kept(i, adds[i] + f.part * square[to]) - takes[i].0;
                 let corners = (turns[i], self.sagging(i, new[to] * new[to], began[i]));
                 turns[i] = corners.1;
                 // Where a station adds more the higher its delivery, the push isn't settled yet and the square says nothing.
@@ -1817,6 +1894,7 @@ impl Net {
                 let next = self.halt(i, q[i], q[i] + goes(ran[i], asked), push, corners);
                 (ran[i], q[i]) = (next - q[i], next);
             }
+            self.pause(&stands, &was, &mut q);
             p = new;
             // Each station adds what these pressures and flows call for, and `off` is how far the round's straight line was from that.
             let mut off: f64 = 0.0;
