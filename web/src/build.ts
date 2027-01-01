@@ -162,6 +162,8 @@ emit("_headers", ["/assets/*-*.js", "/fonts/*"].map((p) => `${p}\n  Cache-Contro
 // Figures load as the reader scrolls, so a page opened before a deploy still asks for the scripts it was
 // built with. Those stay up for two days. Everything else this build didn't write is listed for wrangler to skip.
 const recent = (f: string) => /^assets\/[\w-]+-\w+\.js$/.test(f) && Date.now() - statSync(join(out, f)).mtimeMs < 2 * 86_400_000;
-const stale = walk(out).filter((f) => !written.has(f) && f !== ".assetsignore" && !recent(f));
-writeFileSync(join(out, ".assetsignore"), [".assetsignore", ...stale].join("\n") + "\n");
+const stale = walk(out).filter((f) => !written.has(f) && f !== ".assetsignore" && f !== "versions.json" && !recent(f));
+// worker.js carries this list, to know which version of each file it has.
+writeFileSync(join(out, "versions.json"), JSON.stringify(Object.fromEntries(versions)));
+writeFileSync(join(out, ".assetsignore"), [".assetsignore", "versions.json", ...stale].join("\n") + "\n");
 console.log(`Built ${out}: ${written.size} files${stale.length ? `, ${stale.length} older ones left alone and not deployed` : ""}.`);

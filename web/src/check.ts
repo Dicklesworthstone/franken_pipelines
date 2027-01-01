@@ -2,11 +2,13 @@
  * Checks the built site before it ships: one h1 and a title on every page, no leaked `undefined` or
  * `NaN`, unique ids, links and anchors that resolve, link previews at the right size, and none of the
  * words the project bars from its own output (registries and ANTIGOAL-005), in the pages or in what the
- * figures write once they run.
+ * figures write once they run. Every address with a version in it names the version that was built, and
+ * worker.js lets a browser keep only that one.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { refusals } from "./data";
+import { origin } from "./layout";
 
 const out = resolve(import.meta.dir, "..", process.env.OUT_DIR ?? "out");
 const problems: string[] = [];
@@ -77,8 +79,28 @@ for (const css of files.filter((f) => f.endsWith(".css")))
   for (const [, url] of readFileSync(css, "utf8").replace(/url\((["'])data:[\s\S]*?\1\)/g, "").matchAll(/url\(["']?([^"')]+)["']?\)/g))
     if (isLocal(url!) && !target(url!)) problems.push(`${relative(out, css)}: ${url} does not resolve`);
 
+const versions: Record<string, string> = JSON.parse(readFileSync(join(out, "versions.json"), "utf8"));
+const asked = new Map<string, string>();
+for (const file of Object.keys(versions).filter((f) => /\.(html|js|css|json|svg)$/.test(f)))
+  for (const [, path, v] of readFileSync(join(out, file), "utf8").replaceAll(origin, "").matchAll(/(\/[\w./-]+)\?v=(\w+)/g)) {
+    asked.set(path!, v!);
+    if (versions[path!] !== v) problems.push(`${file}: asks for ${path}?v=${v}, and ${versions[path!] ?? "no such file"} was built`);
+  }
+if (asked.size < 50) problems.push(`only ${asked.size} addresses with a version in them were found`);
+// The server's own script, on the files that were built.
+const path = join(import.meta.dir, "../worker.js");
+const worker: { fetch(r: Request, env: object): Promise<Response> } = (await import(path)).default;
+const ASSETS = { fetch: async (r: Request) => new Response(Bun.file(target(new URL(r.url).pathname)!)) };
+const caching = async (file: string, v: string) => (await worker.fetch(new Request(`${origin}${file}?v=${v}`), { ASSETS })).headers.get("Cache-Control");
+for (const [file, v] of asked) {
+  if (!versions[file]) continue;
+  const [same, other] = [await caching(file, v), await caching(file, "0000000000")];
+  if (same !== "public, max-age=31536000, immutable") problems.push(`worker.js sends ${file} with ${same}`);
+  if (other !== "no-store") problems.push(`worker.js sends another version of ${file} with ${other}`);
+}
+
 if (problems.length) {
   console.error([...new Set(problems)].map((p) => `  ✗ ${p}`).join("\n"));
   process.exit(1);
 }
-console.log(`check: ${pages.length} pages, ${files.length} files; links, ids and wording pass`);
+console.log(`check: ${pages.length} pages, ${files.length} files; links, ids, wording and ${asked.size} versions pass`);

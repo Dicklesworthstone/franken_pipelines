@@ -1,4 +1,6 @@
 // Runs before the static assets: one canonical https host, and long caching for versioned addresses.
+import versions from "./out/versions.json";
+
 const HEADERS = {
   "Strict-Transport-Security": "max-age=31536000",
   "X-Content-Type-Options": "nosniff",
@@ -21,7 +23,9 @@ export default {
     const found = await env.ASSETS.fetch(request);
     const response = new Response(found.body, found);
     for (const [name, value] of Object.entries(HEADERS)) response.headers.set(name, value);
-    if (found.ok && url.searchParams.has("v")) response.headers.set("Cache-Control", "public, max-age=31536000, immutable");
+    // While a deploy spreads, a new page can ask an old server for a file, or the other way round. A browser may keep only the very version it asked for.
+    const asked = url.searchParams.get("v");
+    if (found.ok && asked !== null) response.headers.set("Cache-Control", versions[url.pathname] === asked ? "public, max-age=31536000, immutable" : "no-store");
     if (found.ok && url.pathname.endsWith(".wasm")) response.headers.set("Content-Type", "application/wasm");
     return response;
   },
