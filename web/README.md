@@ -45,7 +45,7 @@ FERC filings are public records. Values are as filed. Each pipeline carries the 
 | Path | What it does |
 |---|---|
 | `scripts/national/` | Builds the map's files in Python with numpy and scipy. `network.py` joins the lines, `facts.py` reads the public sources, `model.py` sizes the pipes from what each operator reports in each state and balances the flows, `check.py` scores the flows against EIA, `fit.py` fits them to EIA's border reports and to what each company filed there, which `filings.py` reads |
-| `data/national/` | What the page downloads: `lines.bin.gz`, `flow.bin.gz`, `months.bin.gz` (each month's gas at every place, and the underground stores of the United States), `facts.json`, `states.json`, `canada.json`, the flows Canada's pipelines report, and `sites.json.gz`, the plants. `finer/` has every pipeline in Texas and under federal waters, in squares 100 km wide that are fetched as they come into view. `added.json.gz` and `listed.json.gz` aren't downloaded: they give the build the large lines that EIA never drew, and the listed size of each line that has one |
+| `data/national/` | What the page downloads: `lines.bin.gz`, `flow.bin.gz`, `months.bin.gz` (each month's gas at every place, and the underground stores of the United States), `crude.bin.gz` (the crude oil in every line by month, with what goes in and out at each place), `facts.json`, `states.json`, `canada.json`, the flows Canada's pipelines report, and `sites.json.gz`, the plants. `finer/` has every pipeline in Texas and under federal waters, in squares 100 km wide that are fetched as they come into view. `added.json.gz` and `listed.json.gz` aren't downloaded: they give the build the large lines that EIA never drew, and the listed size of each line that has one |
 | `data/openstreetmap/` | Lines in Canada and Mexico, `tanks.bin.gz`, the storage tanks beside the plants, and `close/`, the routes in the states other than Texas once the map is near. All are under the Open Database License, so keep them in files of their own, and never size a pipe or make a national file from them |
 | `data/overhead/` | The ground round each plant abroad that has a 3D view, from space: ESA WorldCover's picture of 2021, under CC BY 4.0 (`credit.json`) |
 | `flow/` | The network solver, in Rust. FrankenSim's sparse factorization makes the first round of the opening balance, and finds the order that `net.rs` eliminates every later round and time step in. `bun run wasm flow` builds it |
@@ -60,6 +60,7 @@ python3 -B scripts/national/years.py TWIN SOURCES            # then score the fi
 python3 -B scripts/national/abroad.py TWIN SOURCES           # rebuild data/openstreetmap
 python3 -B scripts/national/canada.py TWIN                   # rebuild data/national/canada.json
 python3 -B scripts/national/join.py TWIN SOURCES             # then put Canada's gas network into the files that build.py, fit.py and years.py wrote, after abroad.py and canada.py. Needs bun, several minutes
+python3 -B scripts/national/crude.py TWIN SOURCES            # then send the crude oil over its lines: data/national/crude.bin.gz, and its lines' pipe in lines.bin.gz. Twenty seconds
 python3 -B scripts/national/sites.py TWIN SOURCES            # rebuild data/national/sites.json.gz, the plants on the map
 python3 -B scripts/national/tanks.py SOURCES                 # then rebuild data/openstreetmap/tanks.bin.gz, which counts tanks by plant
 python3 -B scripts/national/finer.py SOURCES                 # rebuild data/national/finer, the lines of Texas and federal waters, after build.py. Several minutes
@@ -128,6 +129,18 @@ The ground under the map and in the 3D view loads in the reader's browser from T
 - **`brim`.** Gas that stands still is denser at the foot of a hill. Kingsgate lies 600 m below the station at Crowsnest, so a line filled to its limit up there would be 5% over it down here. Each Canadian place has the most that wells, stations and regulators may fill it to. Keep it unrounded: rounded to whole psi, wells on a slope start to ease off at once and the network creeps. US places have none yet.
 
 What is missing: Maritimes & Northeast, the Brunswick Pipeline, Coastal GasLink and NGTL's newest lines, which are younger than the maps.
+
+### Crude oil
+
+`crude.py` sends the crude oil of 2025 over the lines of the map, each month by itself. Nobody publishes what a line carries, but EIA counts what every state pumps and what every part of the country lands, refines, ships and stores. So each barrel takes the cheapest way from where it is pumped or landed to where it is used. A line costs more as it fills, and never takes more than it can carry. It is a linear program, solved by SciPy's HiGHS in under a second a month. The file has every flow, and everything that goes in or out at each place, so a test can add up every junction from what is shipped.
+
+- **Held out.** EIA's pipeline movements between districts (`MCRMP…`), the companies' barrel-miles and the Canada Energy Regulator's measured flows never size a pipe, place oil or set a cost. `compared` sets the answer beside them, and a test solves it again with the barrel-miles made ten times larger and gets the same file. `FIRST` keeps what the very first answer said, before any of them was looked at. Everything since was mended with them in view, so the page calls the comparison a check. Don't tune anything to lower the miss.
+- **The lines.** `FILED` says which way each line runs and the pipe its company files with FERC, by the line's number in EIA's drawing, and the build stops if a number no longer has the name it was written for. `UNDRAWN` has the lines that companies file and EIA leaves out. They carry oil but aren't drawn. `IDLE` has the ones that carried none, and why.
+- **Limits.** `CAPACITY` and `TOGETHER` have the published ones and whose they are. Every other line is held to the speed at which the middle one of those is full, 8.8 feet a second. A few lines with a published limit go faster than ten when full, up to Wink to Webster's 14.5.
+- **Two oils.** Canada's is kept apart, because most of it is heavy and a refinery built for light oil can't take it. What EIA's list of cargoes has with no buyer named, or with a Midwest refinery that says it got less, goes on to the Gulf.
+- **What doesn't fit.** About 0.6% of the oil finds no way, mostly at small refineries and wells that no line on the map reaches, and is in the file as `other`. Refineries on the East Coast and at Pascagoula get theirs by ship.
+
+What is missing: pressure and pumps along the oil lines, Canada's own lines, and the same for fuels and gas liquids, which still move at their company's average speed.
 
 ## Pictures
 
