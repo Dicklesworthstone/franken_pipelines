@@ -49,6 +49,7 @@ SIDE = 100_000  # metres along a square's side
 UNIT, TOLERANCE = 2, 2.5  # metres to a step of a stored position, and that a line is thinned by: within 4 of its source in all
 BESIDE, ALONG = 3000, 1000  # metres within which two lines may be one pipe, and for how far they must run together
 STRAY = 35_000  # metres that EIA's drawing of a line may be from the filed route, if both have its name
+UPON = 150  # and that one which `added.py` drew on the filed route may be, by how both are thinned and sampled
 LONE = 5000  # metres: a stretch of the national map's line this long with no listed one beside it is still drawn
 # Lines on EIA's map that were sold, and who has them now, by how their names begin. The lists show the buyer's line beside the
 # old owner's in each case, but beside less than a quarter of all it had.
@@ -366,9 +367,10 @@ class Twins:
     beside a quarter of all it has where the list applies. `covered` says which of the national map's lines are there.
 
     A line with a name of its own on both, `called` on the national map and among `systems` in the list, is the line of that name and no
-    other, however far off EIA drew it."""
+    other, however far off EIA drew it. If it is one of `added`, it was drawn on its filed route, and where the list has nothing just there,
+    as in the next state, it isn't the list's."""
 
-    def __init__(self, shapes, links, companies, covered, lines, operators, product="", called=(), systems=()):
+    def __init__(self, shapes, links, companies, covered, lines, operators, product="", called=(), systems=(), added=()):
         self.lines, links = lines, np.asarray(links)
         names, company = np.unique(np.asarray(companies), return_inverse=True)
         runners, operator = np.unique(np.asarray(operators), return_inverse=True)
@@ -397,7 +399,7 @@ class Twins:
         for name in named:
             mine, others = np.flatnonzero(ours_called == name), np.flatnonzero(theirs_called == name)
             back = cKDTree(theirs[others]).query(points[mine])[0]
-            twin[mine] = back < STRAY
+            twin[mine] = back < (UPON if name in added else STRAY)
             far, at = cKDTree(points[mine]).query(theirs[others])
             # A branch that EIA left out is nearest to where it leaves the line, and the farther along it the less the two are one.
             its = (far < STRAY) & (far <= 1.5 * back[at] + 2000)
@@ -546,11 +548,68 @@ def names(data):
     return out
 
 
+def added(data):
+    """The names of the lines that `added.py` drew on their filed routes, since EIA never drew them."""
+    with open(f"{data}/facts.json") as f:
+        return {line["name"] for line in json.load(f)["added"]}
+
+
+def missing(shape, listed):
+    """Where a line that `added.py` drew on listed routes runs on none of them, as under a river between what one state's list has and what is
+    mapped in the next: [the piece that is missing, from the end of one listed line to the start of the other]. None if no part is listed."""
+    def dense(line):
+        along = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
+        at = np.union1d(np.linspace(0, along[-1], int(along[-1] / 25) + 2), along)
+        return np.column_stack([np.interp(at, along, line[:, k]) for k in (0, 1)])
+
+    if not listed:
+        return None
+    points, theirs = dense(shape), np.concatenate([dense(line) for line in listed])
+    off, at = cKDTree(theirs).query(points)
+    bare = off > UPON
+    if bare.all():
+        return None
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], bare.astype(int), [0]])))
+    out = []
+    for a, b in zip(edges[::2], edges[1::2]):
+        before, after = ([theirs[at[a - 1]]] if a else []), ([theirs[at[b]]] if b < len(points) else [])
+        out.append(np.array(thin(np.array([*before, *points[a:b], *after]), TOLERANCE)))
+    return out
+
+
+def stubs(shapes, links, gone, rest):
+    """The links too short for a sample to fall on them, which give way with the lines they join: {link}. `gone` has those that do already,
+    and `rest` the pieces of those that are carried over: what joins one of these is still needed."""
+    ends = [(tuple(s[0].tolist()), tuple(s[-1].tolist())) for s in shapes]
+    needed = {tuple(line[k].tolist()) for line in rest for k in (0, -1)}
+    meet = defaultdict(list)
+    for i, pair in enumerate(ends):
+        for end in pair:
+            meet[end].append(i)
+    short = {i for i, s in enumerate(shapes) if miles(s) * MILE <= 100 and links[i] not in gone}
+    out = set()
+    while short:
+        # A run of them goes as one.
+        run, todo, beside_it = set(), [short.pop()], set()
+        while todo:
+            i = todo.pop()
+            run.add(i)
+            for j in {j for end in ends[i] for j in meet[end]} - run:
+                if j in short:
+                    short.discard(j)
+                    todo.append(j)
+                elif j not in todo:
+                    beside_it.add(links[j])
+        if beside_it and beside_it <= gone and not any(end in needed for i in run for end in ends[i]):
+            out |= {links[i] for i in run}
+    return out
+
+
 def main(sources, data):
     fetch(sources)
-    ours, called = national(data), names(data)
+    ours, called, drawn = national(data), names(data), added(data)
     about = {"retrieved": "2026-12-26", "side": SIDE, "tiles": [], "sources": {}}
-    rows, kept, hidden = [], [], set()
+    rows, kept, hidden, rest = [], [], set(), defaultdict(list)
     for folder, reads, state in (("texas-pipelines", texan, "TX"), ("offshore-pipelines", offshore, "")):
         found, left = records(sources, folder, reads)
         tally = {p: {"miles": 0.0, "repeated": 0.0, "ours": 0.0} for p in PRODUCTS}
@@ -570,15 +629,16 @@ def main(sources, data):
                 continue
             shapes, links, owners = ours[product]
             twins = Twins(shapes, links, [q[0] for q in owners], [q[2] == state for q in owners], [line for _, line in some], [row[0] for row, _ in some], product,
-                          [called.get(i, "") for i in links], [row[1] for row, _ in some]) if shapes else None
+                          [called.get(i, "") for i in links], [row[1] for row, _ in some], drawn) if shapes else None
             if twins:
                 hidden.update(twins.hidden)
+                rest[product] += [line for _, line in twins.rest]
                 for link, line in twins.rest:
                     name, inches, _ = owners[links.index(link)]
                     rows.append((name, "", p, KINDS.index("federal"), inches, inches))
                     kept.append((len(rows) - 1, link, line))
                 print(f"{folder}: {len(twins.hidden)} {product} links give way, {sum(miles(q) for _, q in twins.rest):.0f} miles of them are carried over, and {twins.lost:.0f} in short stretches are not", flush=True)
-            place = {}
+            place, before = {}, len(kept)
             for i, (row, line) in enumerate(some):
                 if row not in place:
                     place[row] = len(rows)
@@ -586,6 +646,13 @@ def main(sources, data):
                 for link, part in twins.parts(i) if twins else [(-1, line)]:
                     tally[product]["ours"] += miles(part) if link >= 0 else 0
                     kept.append((place[row], link, np.array(thin(part, TOLERANCE))))
+            filed = defaultdict(list)
+            for _, link, line in kept[before:]:
+                if called.get(link) in drawn:
+                    filed[called[link]].append(line)
+            # One that was drawn on its filed route, and is so short that no sample of it lay beside that.
+            hidden.update(link for shape, link in zip(shapes, links) if called.get(link) in drawn and missing(shape, filed[called[link]]) == [])
+            hidden.update(stubs(shapes, links, hidden, rest[product]))
         about["sources"][folder] = {"left": {k: round(v, 3) for k, v in left.items()}, "products": {p: {k: round(v, 3) for k, v in t.items()} for p, t in tally.items() if t["miles"]}}
         print(folder, json.dumps(about["sources"][folder]), flush=True)
     out = f"{data}/finer"

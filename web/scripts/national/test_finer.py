@@ -233,6 +233,24 @@ class OnePipeDrawnTwice(unittest.TestCase):
         self.assertEqual((near, off), (7, -1))
         self.assertGreater(finer.miles(branch), 34)
 
+    def test_a_line_drawn_on_its_filed_route_isnt_the_lists_where_that_ends(self):
+        # Eagle is filed for its first 40 km, to the state's edge. 20 km more of it run on in the next state, where somebody else mapped it.
+        shapes, filed = [self.ours, np.array([[40_000, 0], [60_000, 0]], float)], [np.array([[0, 40], [40_000, 40]], float)]
+        for added, hidden in (({"Eagle"}, [7]), ((), [7, 8])):
+            t = finer.Twins(shapes, [7, 8], ["Acme Pipeline"] * 2, [True, False], filed, ["Acme Operating"], "gas", ["Eagle"] * 2, ["Eagle"], added)
+            self.assertEqual((t.hidden, t.rest), (hidden, []), added)
+
+    def test_a_link_too_short_to_see_goes_with_the_lines_it_joins(self):
+        # 7 - two stubs - 10, and a stub that leaves 7 for a line that stays.
+        shapes = [np.array(q, float) for q in ([[0, 0], [5000, 0]], [[5000, 0], [5060, 0]], [[5060, 0], [5060, 90]], [[5060, 90], [9000, 90]], [[0, 0], [0, 80]], [[0, 80], [0, 9000]])]
+        links = [7, 8, 9, 10, 11, 12]
+        self.assertEqual(finer.stubs(shapes, links, {7, 10}, []), {8, 9})
+        self.assertEqual(finer.stubs(shapes, links, {7, 10, 12}, []), {8, 9, 11})
+        self.assertEqual(finer.stubs(shapes, links, {7}, []), set())
+        self.assertEqual(finer.stubs(shapes, links, set(), []), set())
+        # Where a piece of 10 is carried over up to them, they are still what joins it.
+        self.assertEqual(finer.stubs(shapes, links, {7, 10}, [np.array([[5060.0, 90], [8000, 90]])]), set())
+
     def test_names_are_alike_by_the_first_word_that_tells(self):
         for a, b in (("Kinder Morgan Texas Pipeline Co", "Kinder Morgan Tejas Pipeline"), ("ONEOK", "ONEOK NGL Pipeline"), ("NuStar Energy", "NuStar Logistics"), ("Northern Natural Gas Co", "Northern Natural Gas Co."), ("Texas Eastern Transmission Co", "Texas Eastern Transmission")):
             self.assertTrue(finer.alike(a, b), (a, b))
@@ -245,6 +263,26 @@ class OnePipeDrawnTwice(unittest.TestCase):
             self.assertEqual(finer.Twins([self.ours], [7], ["Koch Pipeline Co"], [True], listed, ["Flint Hills Resources"], product).hidden, hidden, product)
         # One that `names.py` knows was sold whole counts as the buyer's from the start.
         self.assertEqual(finer.Twins([self.ours], [7], ["El Paso Texas Pipeline Co"], [True], listed, ["Enterprise Products Operating"], "gas").hidden, [7])
+
+
+class Missing(unittest.TestCase):
+    """A line that was drawn on two states' lists, and the river between them that neither has."""
+    line = np.array([[0, 0], [10_000, 0], [20_000, 0]], float)
+    west, east = np.array([[0, 30], [9000, 30]], float), np.array([[10_400, -20], [20_000, -20]], float)
+
+    def test_the_piece_runs_from_the_end_of_one_to_the_start_of_the_other(self):
+        (piece,) = finer.missing(self.line, [self.west, self.east])
+        self.assertEqual((piece[0].tolist(), piece[-1].tolist()), ([9000, 30], [10_400, -20]))
+        self.assertLess(finer.miles(piece) * finer.MILE, 1450)
+
+    def test_where_there_is_no_other_it_runs_to_the_lines_own_end(self):
+        (piece,) = finer.missing(self.line, [self.west])
+        self.assertEqual((piece[0].tolist(), piece[-1].tolist()), ([9000, 30], [20_000, 0]))
+
+    def test_nothing_is_missing_of_a_line_that_is_all_there_and_none_of_one_that_isnt_is_listed(self):
+        self.assertEqual(finer.missing(self.line, [self.line + [0, 40]]), [])
+        self.assertIsNone(finer.missing(self.line, [self.line + [0, 400]]))
+        self.assertIsNone(finer.missing(self.line, []))
 
 
 class Emptied(unittest.TestCase):

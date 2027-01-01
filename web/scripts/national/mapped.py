@@ -29,6 +29,7 @@ from collections import defaultdict
 import numpy as np
 from PIL import Image, ImageDraw
 
+import added
 import facts
 import finer
 from build import thin
@@ -62,6 +63,8 @@ INITIALS = {"Aecc", "Bge", "Faa", "Nipsco", "Peco", "Tpco", "Ucar"}
 # A name that a line is known by has one of these in it. The rest say from where to where a stretch runs, or are a valve's or a station's.
 A_NAME = re.compile(r"pipe ?line|main ?line|\bline\b|system|transmission|lateral|loop|express|header|mariner", re.I)
 NO_NAME = re.compile(r"[=\-]>|\||\bvalve|\bMLV|\bstation\b|discharge|constraint|^(high.pressure )?(natural |fuel )?(gas )?(pipe)?line$", re.I)
+# The lines that `added.py` drew on the filed routes and on the ones here. Mountain Valley's is a county's.
+ON_THEM = {*added.LINES, *(name for name, r in added.ELSEWHERE.items() if all(p == added.TEXAN or isinstance(p, int) for p in r.pieces))}
 KNOWN = 25  # miles that lines of one name must have in all for the name to be used. Shorter ones may be called after a landowner
 CELL = 500  # metres to a cell of the map of the states
 COAST = 5556  # metres, three nautical miles: how far out a state's waters go
@@ -210,13 +213,25 @@ def main(twin, sources, data=os.path.join(HERE, "../../data")):
     lines = defaultdict(list)
     for row, some in rows.items():
         lines[(row[0], row[1] if long[row[1]] >= KNOWN else "", *row[2:])] += some
-    given = {int(k) for path in glob.glob(f"{data}/national/finer/*.bin.gz") for k in unpack(path)[1]["hidden"]}
+    # What the filed lists have drawn already: the links that gave way, and the lines that took the place of each that `added.py` drew on them.
+    filed, given, rest = defaultdict(list), set(), []
+    drawn = {link: name for link, name in finer.names(f"{data}/national").items() if name in ON_THEM}
+    for path in glob.glob(f"{data}/national/finer/*.bin.gz"):
+        head, a = unpack(path)[:2]
+        given.update(a["hidden"].tolist())
+        ends, points = np.cumsum(a["count"].astype(int)), np.column_stack([a["x"], a["y"]]) * float(head["unit"])
+        for row, link, n, end in zip(a["row"].tolist(), a["link"].astype(int).tolist(), a["count"].tolist(), ends):
+            if link - 1 in drawn:
+                filed[drawn[link - 1]].append(points[end - n : end])
+            if head["rows"][row][3] == KINDS.index("federal"):
+                rest.append(points[end - n : end])
     ours, about = national(f"{data}/national"), {**CREDIT, "as_of": as_of[:10], "side": SIDE, "tiles": [], "products": {}, "left": {k: round(v) for k, v in sorted(left.items())}}
     out, kept, hidden = [], [], set()
     for p, product in enumerate(PRODUCTS):
         some = [(row, line) for row, those in lines.items() if row[2] == p for line in those]
         if not some:
             continue
+        before = len(kept)
         # A line that already gives way to a list, or that lies where the lists are, isn't looked for here.
         free = [i for i, (link, owner) in enumerate(zip(*ours[product][1:])) if link not in given and owner[2] != "TX"]
         shapes, links, owners = ([part[i] for i in free] for part in ours[product])
@@ -237,6 +252,20 @@ def main(twin, sources, data=os.path.join(HERE, "../../data")):
             for link, part in twins.parts(i) if twins else [(-1, line)]:
                 tally["ours"] += miles(part) if link >= 0 else 0
                 kept.append((place[row], link, np.array(thin(part, TOLERANCE))))
+        for _, link, line in kept[before:]:
+            if link in drawn:
+                filed[drawn[link]].append(line)
+        for shape, link, (name, inches, _) in zip(*ours[product]):
+            bare = finer.missing(shape, filed[drawn[link]]) if link in drawn else None
+            if bare is None:
+                continue
+            if link not in given:
+                hidden.add(link)
+            for line in bare:
+                out.append((name, "", p, KINDS.index("federal"), inches, inches))
+                kept.append((len(out) - 1, link, line))
+                print(f"{name}: {miles(line):.2f} miles that no list has are carried over", flush=True)
+        hidden.update(finer.stubs(*ours[product][:2], given | hidden, rest + [line for _, line in (twins.rest if twins else ())]) - given)
         about["products"][product] = {k: round(v) for k, v in tally.items()}
         print(product, about["products"][product], f"{len(twins.hidden) if twins else 0} of the national map's lines give way", flush=True)
     folder = f"{data}/openstreetmap/close"

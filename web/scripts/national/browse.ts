@@ -28,9 +28,10 @@ const KINDS: [name: string, type: BrowserType, launch: Parameters<BrowserType["l
   ["firefox", firefox, { firefoxUserPrefs: { "webgl.force-enabled": true } }],
 ];
 /** Where a gathering line is, a gas trunk line that both EIA and the state have, one from far out, one that isn’t open yet, and one that EIA never drew.
- *  VALLEY is on another of those, outside Texas, and BAYOU on one that OpenStreetMap's volunteers mapped.
+ *  VALLEY is on another of those, outside Texas, and BAYOU on one that OpenStreetMap's volunteers mapped. Golden Pass is filed with Texas as
+ *  far as the SABINE, and mapped from there to STARKS.
  *  MAPPED and OURS are lines outside Texas that OpenStreetMap has: one that EIA hasn’t, and one that it has. */
-const GATHERS = "-102.0676,31.8974,15", TRUNK = "-102.0890,31.1505,15", LISTED = "-104.1003,31.4369,300", COMING = "-96.2030,29.7303,15", ADDED = "-98.2743,30.0713", VALLEY = "-80.6910,38.2767", BAYOU = "-93.4506,31.7738", MAPPED = "-97.7695,40.9655,15", OURS = "-99.2567,45.8292,15";
+const GATHERS = "-102.0676,31.8974,15", TRUNK = "-102.0890,31.1505,15", LISTED = "-104.1003,31.4369,300", COMING = "-96.2030,29.7303,15", ADDED = "-98.2743,30.0713", VALLEY = "-80.6910,38.2767", BAYOU = "-93.4506,31.7738", SABINE = "-93.6995,30.2660", STARKS = "-93.6046,30.3134", MAPPED = "-97.7695,40.9655,15", OURS = "-99.2567,45.8292,15";
 const SIZES: [name: string, width: number, height: number][] = [["desk", 1440, 900], ["phone", 390, 844]];
 
 /** Waits until everything the page asked for has come. Playwright's own "networkidle" is met once a page and stays met. */
@@ -249,6 +250,16 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await near(`${BAYOU},15`)();
     const beside = await enter();
     need(`close up it reads ${beside.slice(0, 400)}`, /Gas moving [\d.]+ (m|b)illion ft³ a day Simulated .*Pipe 42 inches across Mapped/i.test(beside) && !/federal map has it/.test(beside));
+    await page.click('[data-slot="side"] [data-do="close"]');
+    // Golden Pass is there from one side of the river to the other, with its gas.
+    await near(`${SABINE},15`)();
+    const river = await enter();
+    need(`under the Sabine it reads ${river.slice(0, 400)}`, /Golden Pass Pipeline [\d,.]+ miles drawn here in .*EIA hasn’t drawn it, .*Gas moving [\d.]+ (m|b)illion ft³ a day Simulated/i.test(river));
+    await shot("1-sabine");
+    await page.click('[data-slot="side"] [data-do="close"]');
+    await near(`${STARKS},15`)();
+    const starks = await enter();
+    need(`past the Sabine it reads ${starks.slice(0, 400)}`, /Gas moving [\d.]+ (m|b)illion ft³ a day Simulated .*Pipe 42 inches across Mapped/i.test(starks) && !/federal map has it/.test(starks));
     await page.click('[data-slot="side"] [data-do="close"]');
     // Mountain Valley isn't on EIA's map either, and its route is a county's.
     await page.goto(`${server.url.href}map/#at=${VALLEY},300`);

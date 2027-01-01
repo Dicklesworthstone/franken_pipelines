@@ -107,6 +107,55 @@ class Shipped(unittest.TestCase):
         self.assertEqual({system: len(w) for system, w in ways.items() if w}, {"Golden Pass": 1, "Gulf Run": 2, "Louisiana Energy Access": 7, "TransCameron": 1})
         self.assertEqual({r.layer for r in added.ELSEWHERE.values()}, {"gas"})
 
+    def test_each_line_drawn_on_these_routes_is_there_close_up_once(self):
+        """Every 50 metres along the lines that EIA never drew, either the national map's line is still drawn, or one of its own name runs there in
+        its place: as Texas lists it, as volunteers mapped it, or under the Sabine, where neither has it, as it was drawn."""
+        names, ours = finer.names(f"{DATA}/national"), finer.national(f"{DATA}/national")
+        gone, near = set(), finer.defaultdict(list)
+        for path in glob.glob(f"{DATA}/national/finer/*.bin.gz") + glob.glob(f"{DATA}/openstreetmap/close/*.bin.gz"):
+            head, a = unpack(path)[:2]
+            gone.update(a["hidden"].tolist())
+            points, ends = np.column_stack([a["x"], a["y"]]) * float(head["unit"]), np.cumsum(a["count"].astype(int))
+            for link, n, end in zip(a["link"].astype(int).tolist(), a["count"].tolist(), ends):
+                if names.get(link - 1) in mapped.ON_THEM:
+                    near[names[link - 1]].append(points[end - n : end])
+        trees, walked = {name: finer.cKDTree(finer.sampled(lines, 20)[0]) for name, lines in near.items()}, finer.defaultdict(float)
+        self.assertEqual(set(trees), mapped.ON_THEM)
+        for product in finer.network.LAYERS:
+            for shape, link in zip(*ours[product][:2]):
+                name = names.get(link)
+                if name not in mapped.ON_THEM:
+                    continue
+                off = trees[name].query(finer.sampled([shape], min(50, finer.miles(shape) * finer.MILE))[0])[0]
+                if link in gone:
+                    self.assertLess(off.max(), finer.UPON + 20, (name, link))
+                else:
+                    self.assertGreater(off.max(), finer.UPON, (name, link))
+                walked[name] += finer.miles(shape)
+        self.assertEqual(set(walked), mapped.ON_THEM)
+        self.assertGreater(walked["Golden Pass"], 66)
+
+    def test_what_is_mapped_of_golden_pass_has_the_solvers_gas(self):
+        head, a = finer.alone(*unpack(f"{DATA}/national/lines.bin.gz")[:2])
+        names, tied = finer.names(f"{DATA}/national"), 0.0
+        for path in glob.glob(f"{DATA}/openstreetmap/close/*.bin.gz"):
+            one, b = unpack(path)[:2]
+            points, ends = np.column_stack([b["x"], b["y"]]) * float(one["unit"]), np.cumsum(b["count"].astype(int))
+            tied += sum(finer.miles(points[end - n : end]) for link, n, end in zip(b["link"].astype(int).tolist(), b["count"].tolist(), ends) if names.get(link - 1) == "Golden Pass")
+        louisiana = sum(a["miles"][k] / 1000 for k, name in names.items() if name == "Golden Pass" and head["states"][a["state"][k]] == "LA")
+        # And the piece under the river, which is drawn from here.
+        self.assertAlmostEqual(tied, louisiana + 0.8, delta=0.5)
+
+    def test_no_stub_is_left_where_the_lines_it_joined_have_given_way(self):
+        gone, rest = set(), []
+        for path in glob.glob(f"{DATA}/national/finer/*.bin.gz") + glob.glob(f"{DATA}/openstreetmap/close/*.bin.gz"):
+            head, a = unpack(path)[:2]
+            gone.update(a["hidden"].tolist())
+            points, ends = np.column_stack([a["x"], a["y"]]) * float(head["unit"]), np.cumsum(a["count"].astype(int))
+            rest += [points[end - n : end] for row, n, end in zip(a["row"], a["count"].tolist(), ends) if finer.KINDS[head["rows"][row][3]] == "federal"]
+        for product in finer.network.LAYERS:
+            self.assertEqual(finer.stubs(*finer.national(f"{DATA}/national")[product][:2], gone, rest), set(), product)
+
     def test_no_line_gives_way_twice(self):
         filed = {int(k) for p in glob.glob(f"{DATA}/national/finer/*.bin.gz") for k in unpack(p)[1]["hidden"]}
         ours = {int(k) for _, a in self.files.values() for k in a["hidden"]}
