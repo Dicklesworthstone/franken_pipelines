@@ -378,7 +378,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     // Cards that lie on one another hide each other's buttons. On a phone the panel is meant to cover the foot until it is closed.
     const piled = () =>
       page.evaluate((small) => {
-        const cards = [...document.querySelectorAll<HTMLElement>(".nat > .nat-card, .nat-low > .nat-card, .nat-foot > *")].filter((c) => c.getClientRects().length && !(small && c.matches(".nat-side, .nat-scale")));
+        const cards = [...document.querySelectorAll<HTMLElement>(".nat > .nat-card, .nat-top, .nat-low > .nat-card, .nat-foot > *")].filter((c) => c.getClientRects().length && !(small && c.matches(".nat-side, .nat-scale, .nat-top")));
         const over = (a: DOMRect, b: DOMRect) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
         return cards.flatMap((a, i) => cards.slice(i + 1).filter((b) => over(a.getBoundingClientRect(), b.getBoundingClientRect())).map((b) => `${a.className} and ${b.className}`)).join("; ");
       }, phone);
@@ -412,7 +412,7 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     // Windows between a phone's and a desk's, and low ones, with every card out and the widest key.
     if (!phone) {
       await page.click('[data-colour="flow"]');
-      for (const [w, h] of [[768, 700], [1024, 768], [1366, 650]] as const) {
+      for (const [w, h] of [[768, 700], [1024, 768], [1366, 650], [1440, 800], [width, height]] as const) {
         await page.setViewportSize({ width: w, height: h });
         await page.waitForTimeout(400);
         const tight = await piled();
@@ -518,11 +518,22 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.keyboard.press("Escape");
     await page.waitForSelector(".nat-stand", { state: "detached" });
 
-    // Sunoco's crude line in Tennessee, with no other line within 40 km, and no plant's mark on it here.
-    await fresh(page, "-88.260,35.748,300");
-    await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
-    await page.locator(".nat-map").focus();
-    await page.keyboard.press("Enter");
+    // Pegasus in Arkansas has carried no oil for years, and says so. Keystone in Kansas carries Canada's: as much as the month has, at its own speed.
+    await fresh(page, "-91.843,35.361,300");
+    await page.waitForSelector("[data-national][data-solved][data-oiled]", { timeout: 90_000 });
+    const empty = await enter();
+    need(`a line with no oil in it reads ${empty.slice(0, 300)}`, /Oil moving None Reported Pegasus No company files it with FERC for \d{4} Reported/i.test(empty) && !(await page.locator('[data-do="slam"]').count()));
+    await fresh(page, "-97.042,37.074,300");
+    await page.waitForSelector("[data-national][data-solved][data-oiled]", { timeout: 90_000 });
+    const filled = await enter(), barrels = (said: string) => Number(said.match(/Oil moving ([\d,]+) barrels a day Simulated/i)?.[1]?.replaceAll(",", ""));
+    need(`a crude line reads ${filled.slice(0, 500)}`, barrels(filled) > 1e5 && /Oil speed [\d.]+ mph: 100 miles in \d+ hours Simulated From Canada \d+% of it Simulated It can carry, says the Canada Energy Regulator 630,000 barrels a day Published .*Pipe, as its company files it 36 inches Listed/i.test(filled));
+    await page.waitForSelector('[data-slot="year"]:not([hidden])', { timeout: 20_000 });
+    await page.click('[data-month="0"]');
+    need("January is solved with a crude line picked", await dated(0));
+    const january = (await text("side")).replace(/\s+/g, " ");
+    need(`in January the same line reads ${january.slice(0, 300)}`, barrels(january) > 1e5 && barrels(january) !== barrels(filled));
+    await page.click('[data-month="0"]');
+    need("the year comes back with a crude line picked", await dated(-1));
     await page.click('[data-do="slam"]', { timeout: 5000 });
     await page.waitForSelector("[data-national][data-slammed]", { timeout: 30_000 });
     await page.waitForFunction(() => /Rise at the valve after ([1-9]\d*:|0:[2-5])/.test(document.querySelector('[data-slot="side"]')!.textContent ?? ""), undefined, { timeout: 30_000 });
