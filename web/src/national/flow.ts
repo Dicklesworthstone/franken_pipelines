@@ -149,7 +149,7 @@ export function painted(file: FlowFile, flows: ArrayLike<number>, pressures?: Ar
 }
 
 /** How far downstream each link's start lies, km, so that marks moving with the gas pass from link to link unbroken. */
-export function downstream(file: FlowFile, flows: ArrayLike<number>, lengths: ArrayLike<number>): Float32Array {
+export function downstream(file: Pick<FlowFile, "places" | "runs" | "links" | "a" | "b" | "run" | "sign" | "before" | "k">, flows: ArrayLike<number>, lengths: ArrayLike<number>): Float32Array {
   const out: number[][] = Array.from({ length: file.places }, () => []);
   const waiting = new Uint32Array(file.places), far = new Float32Array(file.places), best = new Float32Array(file.places);
   const length = new Float32Array(file.runs), first = new Float32Array(file.links);

@@ -41,7 +41,7 @@ export interface Slam {
 }
 
 /** How far along a shape the nearest point to (x, y) lies, from 0 to 1. */
-function share(p: ArrayLike<number>, x: number, y: number): number {
+export function share(p: ArrayLike<number>, x: number, y: number): number {
   let best = 0, near = Infinity, gone = 0;
   for (let i = 0; i + 3 < p.length; i += 2) {
     const dx = p[i + 2]! - p[i]!, dy = p[i + 3]! - p[i + 1]!, long = Math.hypot(dx, dy);
@@ -70,7 +70,8 @@ function trace(p: ArrayLike<number>, from: number, to: number, marks: number, fi
 
 /**
  * The line cut at the point of `link` nearest (x, y), with everything of the same company and product the wave can reach. A
- * drawn line's end is taken for a tank. `speed` is how fast the company's oil moves, m/s, and `rough` the steel's roughness, m.
+ * drawn line's end is taken for a tank. `speed` is how fast the oil moves, m/s, above zero the way that the line is drawn, and `rough` the
+ * steel's roughness, m.
  */
 export function valve(net: Lines, link: number, x: number, y: number, speed: number, rough: number): Valve {
   const shape = (i: number) => net.points.subarray(net.starts[i]! * 2, net.starts[i + 1]! * 2);
@@ -113,12 +114,14 @@ export function valve(net: Lines, link: number, x: number, y: number, speed: num
     const long = Math.abs(end - start) * metres(i);
     // A valve right where lines join has none of its own line on one side. A centimetre is no more than a place to stand.
     const n = Math.max(1, Math.ceil(long / APART));
-    rows.push([from, to, Math.max(0.01, long), bore(net.inches[i]!), net.strands[i]!, speed, n]);
+    rows.push([from, to, Math.max(0.01, long), bore(net.inches[i]!), net.strands[i]!, Math.abs(speed), n]);
     trace(shape(i), start, end, n, marks, strokes);
     marks += n + 1;
   };
-  lay(0, place(a), link, cut, 0);
-  lay(1, place(b), link, cut, 1);
+  // The side that the oil comes from is first.
+  const sides: [end: number, share: number][] = [[a, 0], [b, 1]];
+  if (speed < 0) sides.reverse();
+  sides.forEach(([end, to], side) => lay(side, place(end), link, cut, to));
   for (const i of found) lay(place(net.a[i]!), place(net.b[i]!), i, 0, 1);
 
   const { rho, mu, sound } = LIQUID[LAYERS[net.layer[link]!] as Exclude<Layer, "gas">];

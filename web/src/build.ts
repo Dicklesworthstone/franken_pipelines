@@ -52,7 +52,7 @@ for (const [font, pkg, file] of [
   emit(`fonts/${pkg}-license.txt`, readFileSync(join(dir, "LICENSE")));
 }
 
-for (const file of ["lines.bin.gz", "flow.bin.gz", "months.bin.gz", "facts.json", "states.json", "canada.json", "sites.json.gz"]) emit(`data/national/${file}`, readFileSync(join(root, "data/national", file)));
+for (const file of ["lines.bin.gz", "flow.bin.gz", "months.bin.gz", "crude.bin.gz", "facts.json", "states.json", "canada.json", "sites.json.gz"]) emit(`data/national/${file}`, readFileSync(join(root, "data/national", file)));
 for (const file of ["canada-mexico.geojson.gz", "tanks.bin.gz"]) emit(`data/openstreetmap/${file}`, readFileSync(join(root, "data/openstreetmap", file)));
 const close = readdirSync(join(root, "data/national/finer")).filter((f) => f.endsWith(".bin.gz"));
 for (const file of close) emit(`data/national/finer/${file}`, readFileSync(join(root, "data/national/finer", file)));
@@ -98,6 +98,7 @@ const bundle = await Bun.build({
     LINES_URL: JSON.stringify(version("/data/national/lines.bin.gz")),
     FLOW_URL: JSON.stringify(version("/data/national/flow.bin.gz")),
     MONTHS_URL: JSON.stringify(version("/data/national/months.bin.gz")),
+    CRUDE_URL: JSON.stringify(version("/data/national/crude.bin.gz")),
     FACTS_URL: JSON.stringify(version("/data/national/facts.json")),
     STATES_URL: JSON.stringify(version("/data/national/states.json")),
     SITES_URL: JSON.stringify(version("/data/national/sites.json.gz")),

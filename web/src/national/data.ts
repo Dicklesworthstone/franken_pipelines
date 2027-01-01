@@ -237,6 +237,36 @@ export interface Facts {
     /** EIA's flow into the US at each place where the networks meet, over the year and in each month. */
     crossings: { town: string; into_us: number; months: number[] }[];
   };
+  /** The crude oil that the lines carry, thousands of barrels a day, as scripts/national/crude.py shares it out. */
+  crude: {
+    year: number;
+    links: number;
+    /** Miles of line: all of it, what has oil moving in it, what the cheapest ways leave empty, and what carried none, by name. */
+    miles: number;
+    moving: number;
+    unused: number;
+    still: { name: string; why: string; miles: number }[];
+    /** Oil that found no way, and all that is refined. */
+    other: number;
+    refined: number;
+    /** Lines whose limit is published, and miles whose pipe a company files. */
+    counted: number;
+    filed: number;
+    /** Lines that only the filings have. */
+    undrawn: { from: string; to: string; miles: number; inches: number; company: string }[];
+    /** Each of EIA's five districts' accounts, over the year and then in each month. */
+    districts: Record<string, Record<"pumped" | "adjusted" | "blended" | "landed" | "lines" | "rail" | "ships" | "refined" | "sent" | "stored" | "missing", number[]>>;
+    /** What was held out: the first answer, the one on the map, and the figure itself. */
+    beside: {
+      moves: Record<string, [first: number, here: number, reported: number]>;
+      moves_error: [first: number, here: number];
+      points: Record<string, [first: number, here: number, measured: number]>;
+      points_error: [first: number, here: number];
+      companies: number;
+      companies_error: [first: number, here: number];
+      near: number;
+    };
+  };
   /** The large lines that EIA never drew: what each is called, the company that has it here, and whose route it follows, as the end of a sentence. */
   added: { name: string; layer: Layer; company: string; route: string; miles: number }[];
   checks: {

@@ -5,7 +5,8 @@ import { type Abroad, abroad, type Canada, ceiling, type Facts, fetched, filingA
 import { coming, Finer, follows, pieces, shows, type Square, tints, told } from "./finer";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
-import { albers, basis, bore, type Colour, drag, gasFlow, HP, LEGEND, lonlat, long, MMCFD, MOST, nearestOn, pace, past, onList, PRODUCT, PSI, RAMP, sized, sizeTag, speed, stroll, style, wide, within } from "./look";
+import { albers, basis, bore, capital, type Colour, drag, gasFlow, HP, LEGEND, lonlat, long, MMCFD, MOST, nearestOn, oilFlow, pace, past, onList, PRODUCT, PSI, RAMP, sized, sizeTag, speed, stroll, style, wide, within } from "./look";
+import { crudeFile, type Crude, flowing, here as carried, rubs } from "./crude";
 import { liquids, moving } from "./oil";
 import { patch } from "./patch";
 import type { Visit } from "./stand";
@@ -15,7 +16,7 @@ import { packed } from "./signs";
 import { about, barrels, brief, type Kind, KINDS, ORDER, QUIET, Shown, type Site, siteAt, sites, type SitesFile, tint, volume, whereabouts } from "./sites";
 import { holds, spread, Tanks } from "./tanks";
 
-declare const LINES_URL: string, FLOW_URL: string, MONTHS_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, CANADA_URL: string, SITES_URL: string, TANKS_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
+declare const LINES_URL: string, FLOW_URL: string, MONTHS_URL: string, CRUDE_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, CANADA_URL: string, SITES_URL: string, TANKS_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
 declare const FINER: { side: number; urls: Record<string, string> };
 
 /** Seconds of the network's own time that pass at once on the page. The solver gets there in shorter steps. */
@@ -81,7 +82,14 @@ async function start() {
   const moves = (c: number, layer: Layer) => oil.get(c * LAYERS.length + LAYERS.indexOf(layer));
   /** What friction takes in each line past the gas ones, Pa a metre, once the solver has said. */
   let loss: Float64Array | undefined;
-  const lost = (link: number) => (moves(net.company[link]!, layerOf(link)) && loss?.[link - net.gas]) || undefined;
+  /** The crude oil in each line, once it has come, and what the map shows of it in the month that is picked. */
+  let crude: Crude | undefined, ran: ReturnType<typeof flowing> | undefined;
+  /** What a crude line carries where it is picked. */
+  const oilAt = (link: number, x: number, y: number) => (crude && layerOf(link) === "crude" ? carried(crude, net, link, x, y, month) : undefined);
+  const lost = (link: number, load?: ReturnType<typeof oilAt>) =>
+    (load ? loss?.[net.links - net.gas + (month + 1) * crude!.parts + load.part] : moves(net.company[link]!, layerOf(link)) && loss?.[link - net.gas]) || undefined;
+  /** Barrels a day for the map's colours: a crude line's own, and for the rest their company's average. */
+  const daily = (link: number) => (crude && layerOf(link) === "crude" ? Math.abs(ran!.barrels[link - crude.first]!) || undefined : moves(net.company[link]!, layerOf(link))?.barrels);
   /** Every pipeline in Texas and under federal waters, and those that volunteers have mapped elsewhere, once the map is near. Its lines
    *  take the place of the federal map's drawings of the same pipe, `given`, and each square is painted again when what it was painted for, `worn`, has changed. */
   const finer = new Finer(FINER.urls, FINER.side, () => looked(), (name, s) => {
@@ -122,17 +130,20 @@ async function start() {
     strokes();
   };
   const paint = () => {
-    const out = style(net, colour, shown, now, (c, layer) => moves(c, layer)?.barrels, company);
+    const out = style(net, colour, shown, now, daily, company);
     for (const link of given) out[link * 4 + 3] = 0;
     map.setStyle(out);
     dress();
   };
+  let latest: ArrayLike<number> = flow.flow;
   const move = (flows: ArrayLike<number>) => {
+    latest = flows;
     const at = downstream(flow, flows, lengths), v = new Float32Array(net.links * 2);
     for (let i = 0; i < net.gas; i++) {
       v[i * 2] = at[i]!;
       v[i * 2 + 1] = pace(now.flow[i]!);
     }
+    if (crude) v.set(ran!.motion, crude.first * 2);
     map.setMotion(v);
   };
   let away: Abroad | undefined, awayOn = -1;
@@ -283,11 +294,14 @@ async function start() {
     if (colour === "product") at.innerHTML = "";
     else if (colour === "company") at.innerHTML = "<b>By company</b><p>Each owner has a colour of its own. Pick a line for its name.</p>";
     else {
-      const { name, marks } = LEGEND[colour];
-      const note = { flow: `Gas ${tag("modelled", "Simulated")} Liquids ${tag("reported", "Company average")}`, pressure: tag("modelled", "Simulated"), size: `Texas and the sea ${tag("reported", "Listed")} Elsewhere ${tag("assumed", "Estimated")}` }[colour];
-      at.innerHTML = `<b>${name}</b><div class="nat-ramp" style="background:linear-gradient(90deg,${RAMP.map((c) => `rgb(${c})`).join()})"></div><div class="nat-marks">${marks.map(([x, text]) => `<span style="--x:${x}">${text}</span>`).join("")}</div><p>${note}</p>`;
+      const { name, marks, also } = LEGEND[colour];
+      const note = { flow: `Gas, crude ${tag("modelled", "Simulated")} Others ${tag("reported", "Company average")}`, pressure: tag("modelled", "Simulated"), size: `Texas and the sea ${tag("reported", "Listed")} Elsewhere ${tag("assumed", "Estimated")}` }[colour];
+      at.innerHTML = `<b>${name}</b><div class="nat-ramp" style="background:linear-gradient(90deg,${RAMP.map((c) => `rgb(${c})`).join()})"></div>${[marks, also].map((row) => (row ? `<div class="nat-marks">${row.map(([x, text]) => `<span style="--x:${x}">${text}</span>`).join("")}</div>` : "")).join("")}<p>${note}</p>`;
     }
   };
+
+  for (const [name, card] of [["--key", ".nat-legend"], ["--foot", ".nat-low"]] as const)
+    new ResizeObserver(([seen]) => el.style.setProperty(name, `${seen!.target.getBoundingClientRect().height}px`)).observe($(el, card));
 
   /* ---------- The solver ---------- */
   const worker = new Worker(FLOW_WORKER_URL, { type: "module" });
@@ -439,6 +453,7 @@ async function start() {
   const to = (m: number) => {
     if (!year || !ready || m === month) return;
     month = m;
+    if (crude) ran = flowing(crude, net, month);
     undo();
     ask(m < 0 ? { do: "month" } : { do: "month", put: year.put(m), push: year.push(m) });
     dated();
@@ -464,6 +479,21 @@ async function start() {
       strokes();
     })
     .catch((e) => console.error("The calendar didn’t load.", e));
+
+  // The oil comes after the map has opened, because the map can be read without it.
+  storing
+    .then(() => fetched(CRUDE_URL))
+    .then((file) => {
+      crude = crudeFile(file);
+      ran = flowing(crude, net, month);
+      ask({ do: "friction", lines: Float64Array.from([...liquids(net, oil), ...rubs(crude, net)]) });
+      move(latest);
+      paint();
+      legend();
+      if (chosen) facing();
+      el.dataset.oiled = "";
+    })
+    .catch((e) => console.error("The oil didn’t load.", e));
 
   /** Runs the film of a slammed valve. With less motion asked for, it shows how the line stands at the end. */
   const roll = (slam: Slam) => {
@@ -514,12 +544,17 @@ async function start() {
   const sourced = (s: Site) => `<p class="nat-from">${esc(s.source)}, ${s.year}.${s.known === 2 ? " They give only its ZIP code or town, so its mark is at the middle of that." : s.known === 1 ? " It stands within about a mile of its mark." : ""}</p>`;
   /** Whether two names begin with the same word, and so are one business's. */
   const known = (a: string, b: string) => a.split(" ")[0]!.toLowerCase() === b.split(" ")[0]!.toLowerCase();
+  /** How fast the oil or fuel in a line moves where it is picked, m/s, above zero the way it is drawn. Only for crude is the way known. */
+  const paced = (link: number) => {
+    const load = oilAt(link, chosen!.x, chosen!.y);
+    return load ? (load.runs ? load.quickest : 0) : (moves(net.company[link]!, layerOf(link))?.speed ?? 0);
+  };
   const facing = () => {
     if (!chosen) return;
     // A compressor station is shown with the line it stands on.
     const works = plantOn < 0 ? undefined : plants[plantOn]!;
     const i = chosen.link, layer = layerOf(i), owner = ownerOf(i), r = runOf(i), shut = shutRuns.has(r), place = pumped(i);
-    const rows: [name: string, value: string, tag: string][] = [], listed = chosen.fine && listing(chosen.fine);
+    const rows: [name: string, value: string, tag: string][] = [], listed = chosen.fine && listing(chosen.fine), load = oilAt(i, chosen.x, chosen.y);
     if (i < net.gas) {
       const q = now.flow[i]!, p = now.pressure[i] ?? 0;
       const beside = net.strands[i]!;
@@ -529,8 +564,17 @@ async function start() {
       rows.push([MOST, `${fmt(most.psi)} psi`, tag(most.kind, most.says)]);
       if (p && !shut && (!listed?.size || onList(net.known[i]!) || listed.fits(net.inches[i]!))) rows.push(["Gas speed", `${fmt(speed(q, p, pipesOf(net, i), flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
     } else {
-      const m = moves(net.company[i]!, layer), l = lost(i), year = facts.companies[net.company[i]!]!.barrels_year?.[layer];
-      if (m) rows.push(["In the company’s average pipe", `${fmt(m.barrels)} barrels a day`, tag("reported", `Reported${year ? ` for ${year}` : ""}`)], ["Average speed", stroll(m.speed), tag("modelled", "Worked out")]);
+      const m = moves(net.company[i]!, layer), l = lost(i, load), year = facts.companies[net.company[i]!]!.barrels_year?.[layer];
+      if (load) {
+        const moved = load.runs, beside = load.sizes.length;
+        rows.push([moved && beside > 1 ? `Oil moving in ${beside === 2 ? "both" : `all ${beside}`} pipes` : "Oil moving", moved ? oilFlow(load.barrels) : load.why ? "None" : "Next to none. Cheaper ways pass it by", load.why ? tag("reported", "Reported") : tag("modelled", "Simulated")]);
+        if (load.why) rows.push([capital(load.why[0]), capital(load.why[1]), tag("reported", "Reported")]);
+        if (moved) rows.push(["Oil speed", stroll(Math.abs(load.speed)), tag("modelled", "Simulated")]);
+        if (moved && load.canada >= 0.005) rows.push(["From Canada", load.canada > 0.995 ? "All of it" : `${fmt(load.canada * 100)}% of it`, tag("modelled", "Simulated")]);
+        if (load.most) rows.push([load.by ? `It can carry, says ${esc(load.by)}` : "It can carry", oilFlow(load.most), load.by ? tag("reported", "Published") : tag("assumed", "Estimated")]);
+      }
+      if (m) rows.push(["In the company’s average pipe", `${fmt(m.barrels)} barrels a day`, tag("reported", `Reported${year ? ` for ${year}` : ""}`)]);
+      if (m && !load) rows.push(["Average speed", stroll(m.speed), tag("modelled", "Worked out")]);
       if (l) rows.push(["Lost to friction", drag(l), tag("modelled", "Simulated")]);
       if (slammed?.slam) {
         const { valve: v, slam, seconds } = slammed, rise = atValve(v, slam, seconds) / PSI, time = `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
@@ -540,7 +584,7 @@ async function start() {
       }
     }
     if (listed?.size) rows.push(["Pipe", listed.size, tag("reported", listed.says)]);
-    else rows.push([basis(net.known[i]!), sized(pipesOf(net, i)), tag(...sizeTag(net.known[i]!))]);
+    else rows.push([basis(net.known[i]!), sized(load?.sizes ?? pipesOf(net, i)), tag(...sizeTag(net.known[i]!))]);
     const file = i < net.gas && !works ? filingAt(facts.filed, net, i, chosen.x, chosen.y) : undefined;
     if (file) {
       // Named the way the company's gas went. On the map it can go the other way.
@@ -589,7 +633,7 @@ async function start() {
 ${works ? headed({ ...works, state: here }) : `<p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}${kind ? ` · ${kind}` : ""}</p>
 ${listed ? `<h2>${esc(listed.operator)}</h2><p>${esc(listed.words)}${extra || known(listed.operator, owner.name) ? "" : ` The federal map has it under ${esc(owner.name)}.`}</p>` : `<h2>${esc(owner.name)}</h2><p>${long(net.miles[i]! / 1000)} drawn here${where}, of ${long(owner.miles[layer] ?? 0)} on the map${filed ? `. EIA hasn’t drawn it, so this is the route ${esc(extra.route)}` : ""}</p>`}`}
 <dl>${rows.map(([k, v, t]) => `<div><dt>${k}</dt><dd>${v}</dd>${t}</div>`).join("")}</dl>${works ? sourced(works) : listed ? `<p class="nat-from">${listed.source}, December 2026.</p>` : ""}
-<div class="nat-acts"><button type="button" class="btn go sm" data-do="stand"${standing ? ' aria-busy="true"' : ""}>${standing ? "Loading the ground…" : "Stand here in 3D"}</button>${works ? stop : ""}${i >= net.gas && ready && moves(net.company[i]!, layer) ? act("slam", slammed ? "Open the valve" : "Slam a valve shut", !!slammed) : ""}${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${works ? "" : stop}${works ? act("closer", "See it from the air") : ""}${act("whole", "Whole company")}</div>
+<div class="nat-acts"><button type="button" class="btn go sm" data-do="stand"${standing ? ' aria-busy="true"' : ""}>${standing ? "Loading the ground…" : "Stand here in 3D"}</button>${works ? stop : ""}${i >= net.gas && ready && paced(i) ? act("slam", slammed ? "Open the valve" : "Slam a valve shut", !!slammed) : ""}${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${works ? "" : stop}${works ? act("closer", "See it from the air") : ""}${act("whole", "Whole company")}</div>
 <p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
     side.hidden = false;
   };
@@ -967,7 +1011,7 @@ ${sourced(s)}${s.known < 2 ? `
     else if (what === "slam") {
       if (slammed) slammed = undefined;
       else {
-        const { link, x, y } = chosen, m = moves(net.company[link]!, layerOf(link))!, v = valve(net, link, x, y, m.speed, flow.head.rough);
+        const { link, x, y } = chosen, v = valve(net, link, x, y, paced(link), flow.head.rough);
         slammed = { valve: v, call: ++calls, seconds: 0 };
         ask({ do: "wave", room: v.room, places: v.places, pieces: v.pieces, marks: v.marks, call: calls });
         // Wide enough to see it fade, and near enough to see it move, clear of the panel.
@@ -1200,6 +1244,7 @@ ${sourced(s)}${s.known < 2 ? `
         const q = nearestOn(map.shape(i), at.x, at.y);
         return Math.hypot(q.x - at.x, q.y - at.y) < reach;
       });
+      const load = oilAt(link, at.x, at.y);
       map.moving = false;
       await open({
         at,
@@ -1214,7 +1259,8 @@ ${sourced(s)}${s.known < 2 ? `
         pressure: link < net.gas ? (now.pressure[link] ?? 0) : 0,
         most: link < net.gas ? ceiling(net, facts, link) : undefined,
         oil: moves(net.company[link]!, layerOf(link)),
-        loss: lost(link),
+        crude: load?.runs ? { barrels: load.barrels, speed: load.speed } : undefined,
+        loss: lost(link, load),
         running: !stopped.has(pumped(link)),
         gas: flow.gas,
         tanks: round?.near(at.x, at.y, reach) ?? [],

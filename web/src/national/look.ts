@@ -30,18 +30,18 @@ export const flowShare = (q: number) => Math.log(Math.max(Math.abs(q) / MMCFD, 1
 /** The same over the pressures that gas lines run at, 400 to 2,200 lb/in², again by equal ratios. */
 export const pressureShare = (p: number) => Math.log(Math.max(p / PSI, 1) / 400) / Math.log(5.5);
 export const sizeShare = (inches: number) => (inches - 4) / 38;
-/** The same scale for a liquids company's average, 10,000 to 2 million barrels a day. */
+/** The same scale for a crude line's own flow or a liquids company's average, 10,000 to 2 million barrels a day. */
 export const barrelShare = (b: number) => Math.log(Math.max(b, 1) / 1e4) / Math.log(200);
 
-export const LEGEND: Record<Exclude<Colour, "product" | "company">, { name: string; marks: [share: number, text: string][] }> = {
-  flow: { name: "Gas flow a day", marks: [[0, "10 million ft³"], [flowShare(170 * MMCFD), "170 million"], [1, "3 billion"]] },
+export const LEGEND: Record<Exclude<Colour, "product" | "company">, { name: string; marks: [share: number, text: string][]; also?: [share: number, text: string][] }> = {
+  flow: { name: "Flow a day", marks: [[0, "10 million ft³"], [flowShare(170 * MMCFD), "170 million"], [1, "3 billion"]], also: [[0, "10,000 barrels"], [barrelShare(140_000), "140,000"], [1, "2 million"]] },
   pressure: { name: "Gas pressure", marks: [[0, "400 psi"], [pressureShare(1000 * PSI), "1,000"], [1, "2,200"]] },
   size: { name: "Pipe size", marks: [[0, "4 in"], [sizeShare(24), "24 in"], [1, "42 in"]] },
 };
 
 /** One texel a link: colour, and width in sixteenths of a pixel. Lines left out get no width, and when one company is
  *  picked out the others step back. */
-export function style(net: Lines, by: Colour, shown: ReadonlySet<Layer>, painted: Painted, barrels: (company: number, layer: Layer) => number | undefined, only = -1): Uint8Array {
+export function style(net: Lines, by: Colour, shown: ReadonlySet<Layer>, painted: Painted, barrels: (link: number) => number | undefined, only = -1): Uint8Array {
   const out = new Uint8Array(Math.ceil(net.links / 512) * 512 * 4);
   const plain = LAYERS.map((l) => rgb(PRODUCT[l].colour));
   const hues = new Map<number, RGB>();
@@ -55,7 +55,7 @@ export function style(net: Lines, by: Colour, shown: ReadonlySet<Layer>, painted
       if (!hues.has(id)) hues.set(id, hue(id));
       c = hues.get(id)!;
     } else if (by === "flow" || by === "pressure") {
-      const v = i >= net.gas ? (by === "flow" ? barrels(net.company[i]!, layer) : undefined) : by === "flow" ? painted.flow[i]! : painted.pressure[i];
+      const v = i >= net.gas ? (by === "flow" ? barrels(i) : undefined) : by === "flow" ? painted.flow[i]! : painted.pressure[i];
       const share = v === undefined || (i < net.gas && !v) ? undefined : i >= net.gas ? barrelShare(v) : by === "flow" ? flowShare(v) : pressureShare(v);
       c = share === undefined ? FAINT : ramp(share);
       width = by === "flow" ? 0.6 + Math.max(0, Math.min(1, share ?? 0)) * 2.2 : width;
@@ -81,10 +81,10 @@ export const pace = (q: number) => (q === 0 ? 0 : Math.sign(q) * Math.max(0.04, 
 /** Inside diameter in metres for a nominal size, as scripts/national/model.py takes it. */
 export const bore = (inches: number) => (inches < 14 ? inches + 0.6 : inches) * 0.0254 * 0.975;
 /** The name of a line's size, with where it is from (`known` in data.ts): the pipe its own company reports, or for a company that reports none, everyone's. */
-export const basis = (known: number) => ["Pipe, from common sizes", "Pipe, from the company’s own sizes", "Pipe, as listed by Texas", "Pipe, as listed by BSEE", "Pipe, as listed for the rest of this line", "Pipe, as approved by FERC", "Pipe, as OpenStreetMap has it", "Pipe, as its papers give it", "Pipe, as wide as its gas needs"][known]!;
+export const basis = (known: number) => ["Pipe, from common sizes", "Pipe, from the company’s own sizes", "Pipe, as listed by Texas", "Pipe, as listed by BSEE", "Pipe, as listed for the rest of this line", "Pipe, as approved by FERC", "Pipe, as OpenStreetMap has it", "Pipe, as its papers give it", "Pipe, as wide as its gas needs", "Pipe, as its company files it"][known]!;
 /** Whether a size is the pipe's own, off a public list or from its permit, and the tag it wears. One from the rest of the line is only as good as
  *  the line is even. */
-export const onList = (known: number) => known === 2 || known === 3 || (known >= 5 && known <= 7);
+export const onList = (known: number) => known === 2 || known === 3 || (known >= 5 && known <= 7) || known === 9;
 /** What a panel calls the most pressure that a line may hold. */
 export const MOST = "The most it may hold";
 export const sizeTag = (known: number): [kind: string, name: string] => (known === 6 ? ["reported", "Mapped"] : onList(known) ? ["reported", "Listed"] : ["assumed", "Estimated"]);
@@ -99,12 +99,18 @@ export function stroll(v: number) {
   const mph = v * 2.236936, hours = 100 / mph;
   return `${mph.toFixed(mph < 0.095 ? 2 : 1)} mph: 100 miles in ${hours < 72 ? `${Math.round(hours)} hours` : `${Math.round(hours / 24)} days`}`;
 }
+/** A flow of oil to the nearest thousand barrels a day, or the nearest hundred of a small one. */
+export function oilFlow(barrels: number) {
+  const v = Math.abs(barrels), to = v < 9950 ? 100 : 1000;
+  return `${n0(Math.round(v / to) * to)} barrels a day`;
+}
 /** What friction takes, Pa a metre, as pounds a square inch over a mile. */
 export function drag(loss: number) {
   const psi = (loss * 1609.344) / PSI;
   return `${psi < 0.1 ? "Under 0.1" : psi.toFixed(psi < 10 ? 1 : 0)} psi a mile`;
 }
 
+export const capital = (words: string) => words[0]!.toUpperCase() + words.slice(1);
 const n0 = (v: number) => Math.round(v).toLocaleString("en-US");
 /** A gas flow as people in the business say it. */
 export function gasFlow(q: number) {

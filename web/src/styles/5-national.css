@@ -43,8 +43,9 @@
   left: 1rem;
   top: 1rem;
   width: min(21rem, calc(100% - 2rem));
-  /* The plants' card gives way, and scrolls, so that the column never reaches the cards at the foot. */
-  max-height: calc(100% - 9rem);
+  /* The plants' card gives way, and scrolls, so that the column never reaches the cards at the foot.
+     --key is how tall the key is now, and --foot all that is at the foot with the clock. */
+  max-height: calc(100% - max(9rem, var(--key, 0px) + 2.6rem));
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
@@ -134,7 +135,7 @@
 /* The panel stops above the foot where the two would meet, and above the clock as well where that is as wide. */
 @media (min-width: 47.51rem) and (max-width: 82rem) {
   .nat-clock { justify-self: start; }
-  .nat:has(.nat-clock:not([hidden])) .nat-top { max-height: calc(100% - 13rem); }
+  .nat:has(.nat-clock:not([hidden])) .nat-top { max-height: calc(100% - max(13rem, var(--foot, 0px) + 2.6rem)); }
   .nat .nat-side { max-height: calc(100% - 13rem); }
 }
 @media (min-width: 47.51rem) and (max-width: 62rem) {
@@ -146,6 +147,7 @@
 .nat-legend li { display: flex; align-items: center; gap: 0.4rem; }
 .nat-legend li::before { content: ""; width: 0.9rem; height: 0.25rem; border-radius: 2px; background: var(--c); }
 .nat-legend p { color: var(--muted); }
+.nat-legend .flag { padding-inline: 0.35rem; letter-spacing: -0.02em; }
 .nat-legend:not(:has(b, li)) { display: none; }
 .nat-spots { color: var(--soft); }
 .nat-spots:empty { display: none; }
@@ -258,7 +260,7 @@
   .nat-side dl { grid-template-columns: 1fr 1fr; gap: 0 1rem; }
   .nat-side dl > div { grid-template-columns: 1fr; justify-items: start; align-content: start; }
   .nat-low { display: contents; }
-  .nat-foot { position: absolute; left: 0.5rem; right: 0.5rem; bottom: 1.35rem; flex-wrap: wrap; gap: 0.4rem; pointer-events: none; }
+  .nat-foot { position: absolute; left: 0.5rem; right: 0.5rem; bottom: 2.05rem; flex-wrap: wrap; gap: 0.4rem; pointer-events: none; }
   .nat-legend { order: 3; width: 100%; max-width: none; padding: 0.45rem 0.7rem; }
   .nat-need { flex: 1; }
   .nat-year { order: 2; width: 100%; }

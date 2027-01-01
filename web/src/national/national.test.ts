@@ -329,14 +329,16 @@ test("gas speed: 1 billion cubic feet a day at 800 psi in a 36-inch line is abou
 
 test("pipes side by side each have their own size, and are told by it", () => {
   expect([[42], [36, 36], [36, 30], [42, 36, 36], [24, 24, 24]].map(sized)).toEqual(["42 inches", "36 inches, 2 side by side", "36 and 30 inches, side by side", "42, 36 and 36 inches, side by side", "24 inches, 3 side by side"]);
-  expect(net.mix.length).toBe(net.gas);
+  expect(net.mix.length).toBe(net.gas + facts.crude.links);
   let unlike = 0;
   for (let i = 0; i < net.links; i++) {
     const pipes = pipesOf(net, i);
     if (pipes.length !== net.strands[i] || pipes[0] !== net.inches[i]) throw Error(`link ${i} has ${pipes} for ${net.strands[i]} of ${net.inches[i]}`);
     if (new Set(pipes).size === 1) continue;
-    // The widest first, and none so thin that it would be no loop of it.
-    if (i >= net.gas || !net.mix[i] || pipes.some((d, k) => k && (d > pipes[k - 1]! || d < pipes[0]! / 2))) throw Error(`link ${i} has pipes of ${pipes} inches`);
+    // The widest first, and none so thin that it would be no loop of it. A crude line has only what its company files: Lakehead has 18 inches beside 48.
+    const real = net.known[i] === 9;
+    if (i >= net.gas && !real) throw Error(`link ${i} is no gas line, and nobody files its ${pipes} inches`);
+    if (!net.mix[i] || pipes.some((d, k) => k && (d > pipes[k - 1]! || (!real && d < pipes[0]! / 2)))) throw Error(`link ${i} has pipes of ${pipes} inches`);
     unlike += net.miles[i]! / 1000;
   }
   // Of 227,322 miles of gas line, 34,696 have more than one pipe, and on 22,029 of those the pipes aren't alike.
@@ -362,8 +364,9 @@ test("oil moves as fast as the companies' own figures say it does", () => {
   // https://www.spglobal.com/commodity-insights/en/news-research/latest-news/refined-products/040425-colonial-pipeline-shippers-face-off-in-gasoline-liquidity-grade-volatility-tariff-feud
   expect(colonial).toBeLessThan(1.37e6 / volume(40, 1, 1) / 24);
   // The map's own average, which stands in for a company that reports no volume. It moves with the pipe sizes:
-  // it was 3.44 mph with every size an estimate, and is 3.34 with those that Texas lists, and with Wink to Webster on the map.
-  expect(average(net, of) * 2.236936).toBeCloseTo(3.34, 1);
+  // it was 3.44 mph with every size an estimate, and 3.34 with those that Texas lists, and with Wink to Webster on the map. It is 2.89 with the
+  // pipe that crude oil's companies file with FERC, which is wider, and has more lines side by side, than the estimates were.
+  expect(average(net, of) * 2.236936).toBeCloseTo(2.89, 1);
 });
 
 test("two pipes side by side carry twice as much, no faster", () => {

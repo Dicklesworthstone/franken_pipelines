@@ -21,7 +21,7 @@ import { earthworks, type Heap, heap, rounded } from "./earthwork";
 import { CLEAR, farm, foot, footprints, settle } from "./farm";
 import { grass } from "./grass";
 import { type Cut, flat, type Ground, ground, laid, shores } from "./ground";
-import { albers, basis, drag, gasFlow, lonlat, MOST, PRODUCT, PSI, sized, sizeTag, speed, stroll } from "./look";
+import { albers, basis, drag, gasFlow, lonlat, MOST, oilFlow, PRODUCT, PSI, sized, sizeTag, speed, stroll } from "./look";
 import type { Moving } from "./oil";
 import type { Tank } from "./tanks";
 import { ashore } from "./water";
@@ -48,6 +48,8 @@ export interface Spot {
   most?: { psi: number; kind: string; says: string };
   /** What the company moves on average in a liquids line, and what friction takes there, Pa a metre. */
   oil?: Moving;
+  /** What a crude line carries itself, barrels a day, and how fast, m/s, along the way it is drawn. */
+  crude?: { barrels: number; speed: number };
   loss?: number;
   gas: { rho: number; zrt: number };
   /** A compressor station listed close by, and whether it is running. */
@@ -265,7 +267,7 @@ export async function open(spot: Spot): Promise<void> {
   const gone = new AbortController();
   /* Speed of what is in the pipe, along the way the line is drawn. */
   const gas = spot.layer === "gas";
-  const pace = gas ? (spot.pressure && spot.flow ? speed(spot.flow, spot.pressure, spot.pipes, spot.gas) * Math.sign(spot.flow) : 0) : (spot.oil?.speed ?? 0);
+  const pace = gas ? (spot.pressure && spot.flow ? speed(spot.flow, spot.pressure, spot.pipes, spot.gas) * Math.sign(spot.flow) : 0) : (spot.crude?.speed ?? spot.oil?.speed ?? 0);
   const stream = pace && !bare ? new Stream(dug.window, spot.bore, pace, PRODUCT[spot.layer].colour, spot.layer) : undefined;
   if (stream) {
     stream.mesh.position.set(0, 0, dug.z);
@@ -276,7 +278,8 @@ export async function open(spot: Spot): Promise<void> {
   if (gas && spot.pressure) rows.push(["Pressure", `${fmt(spot.pressure / PSI)} psi`, "modelled", "Simulated"]);
   if (spot.most) rows.push([MOST, `${fmt(spot.most.psi)} psi`, spot.most.kind, spot.most.says]);
   if (gas && pace) rows.push(["Gas speed", `${fmt(Math.abs(pace) * 2.23694, 1)} mph`, "modelled", "Simulated"]);
-  if (spot.oil) rows.push(["In the company’s average pipe", `${fmt(spot.oil.barrels)} barrels a day`, "reported", "Reported"], ["Average speed", stroll(spot.oil.speed), "modelled", "Worked out"]);
+  if (spot.crude) rows.push(["Oil moving", oilFlow(spot.crude.barrels), "modelled", "Simulated"], ["Oil speed", stroll(Math.abs(spot.crude.speed)), "modelled", "Simulated"]);
+  else if (spot.oil) rows.push(["In the company’s average pipe", `${fmt(spot.oil.barrels)} barrels a day`, "reported", "Reported"], ["Average speed", stroll(spot.oil.speed), "modelled", "Worked out"]);
   if (spot.loss) rows.push(["Lost to friction", drag(spot.loss), "modelled", "Simulated"]);
   rows.push([basis(spot.known), sized(spot.pipes), ...sizeTag(spot.known)], ...(afloat ? [] : ([["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]] as [string, string, string, string][])));
   if (visit) rows = [...visit.rows, ...rows.filter(([name]) => name === "Ground here")];

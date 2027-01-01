@@ -1,7 +1,7 @@
 /**
  * How fast the oil, fuel and gas liquids in each line move. Nobody reports that. But every company reports its barrel-miles
  * for the year, and its miles of pipe by size, which give what its pipes hold. The first over the second is how far the
- * average barrel goes in a day.
+ * average barrel goes in a day. Crude oil has each line's own flow instead, in crude.ts, and its panel shows the report beside it.
  */
 import { type Facts, type Layer, LAYERS, type Lines } from "./data";
 import { bore } from "./look";
