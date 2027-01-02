@@ -1,7 +1,7 @@
 {
   "schema": "fpline.business-day.replay/1",
   "scope": "Expected filing and posting dates, worked out from the quoted rules before any run of the product. Local service records only; nothing here says that a pipeline posted or filed anything.",
-  "review": {"author": "claude-orchestrator", "reviewer": "Codex CLI, gpt-6.3-astra, from the rule texts alone", "status": "dates agreed", "covers": ["filings", "holidays of 2026 and 2027", "gas-day lengths, cutoffs and revision dates"], "not_covered": ["cycles", "transitions", "holidays of 2005"]},
+  "review": {"author": "claude-orchestrator", "reviewer": "Codex CLI, gpt-6.3-astra, from the rule texts alone", "status": "dates agreed", "covers": ["filings", "holidays of 2026 and 2027", "gas-day lengths, cutoffs and revision dates", "cycles"], "not_covered": ["transitions", "holidays of 2005"]},
   "sources": [
     {"id": "form2", "title": "18 CFR 260.1, 2025 annual edition", "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title18-vol1/xml/CFR-2025-title18-vol1-sec260-1.xml", "fetched_at": "2027-01-02T18:21:55Z", "file": "cfr-2025-title18-sec260-1.xml", "bytes": 2744, "sha256": "d9e735e2228b80c0e41ca0e4d5b321045d0f25cf1452cdfc2b775a830215e168", "blake3": "c5b4c18321bb48cff1a58193e12439c6ecbc02f045786af50fe9f5a640b8af9d"},
     {"id": "form3q", "title": "18 CFR 260.300, 2025 annual edition", "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title18-vol1/xml/CFR-2025-title18-vol1-sec260-300.xml", "fetched_at": "2027-01-02T18:21:57Z", "file": "cfr-2025-title18-sec260-300.xml", "bytes": 4717, "sha256": "9e6bd59e95e1e6a9e9bdf708b0bbc37468510b26262c0bc6aa6f9ab2319843be", "blake3": "b5852549e194afd74d867cf417e6ea5aad4de7f266b56e84a0d993b749eaf472"},
