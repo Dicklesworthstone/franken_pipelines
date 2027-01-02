@@ -25,7 +25,8 @@ or automatic taxonomy download is used by these APIs.
 `annual::AnnualSchedule` picks the reviewed map and document list for a filing of
 2021 to 2025: Page 700 for a Form 6, Page 520 for a Form 2. `read` extracts that
 year's column for one company from the filing and the caller's taxonomy files, and
-`typed_members` gives the names the filer typed for a fact, such as its system.
+`typed_members` gives the names the filer typed for a fact, such as its system,
+without the white space around them.
 
 `ConceptMap::load(text, expected_sha256)` reads the existing bounded registry TOML
 profile. Each map names its exact taxonomy package/version/entrypoint and both
