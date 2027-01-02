@@ -217,14 +217,14 @@ xtask_tests() {
 if run_check check-roster roster_gate &&
     run_check check-scaffold "$XTASK_BIN" check-scaffold --allow-populated-lock --target "$target" --json &&
     run_check cargo-deny-pin install_pinned_cargo_deny; then
+    # One failure fails the lane. The rest still runs, so that one run shows all that is wrong.
     run_check foundation-contract-tests foundation_contract_tests || :
-    if workspace_checks; then
-        run_check workspace-clippy cargo clippy --locked --workspace --all-targets -- -D warnings &&
-        run_check fuzz-compile fuzz_compile_checks &&
-        run_check core-determinism-tests core_determinism_tests &&
-        run_check formats-tests formats_tests &&
-        run_check xtask-tests xtask_tests || :
-    fi
+    workspace_checks || verdict=FAIL
+    run_check workspace-clippy cargo clippy --locked --workspace --all-targets -- -D warnings || :
+    run_check fuzz-compile fuzz_compile_checks || :
+    run_check core-determinism-tests core_determinism_tests || :
+    run_check formats-tests formats_tests || :
+    run_check xtask-tests xtask_tests || :
 fi
 
 "$XTASK_BIN" check-ci --emit-receipt "$receipts/$lane.json" \
