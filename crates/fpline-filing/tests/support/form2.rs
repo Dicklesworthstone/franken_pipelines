@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn fixture() -> PathBuf {
     [
@@ -21,12 +22,18 @@ pub struct Unpacked(PathBuf);
 
 impl Unpacked {
     pub fn open(archive: &str) -> Self {
+        // Tests open the same archive at once, and macOS's clock counts whole microseconds.
+        static OPENED: AtomicU64 = AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let name = Path::new(archive).file_name().unwrap().to_str().unwrap();
-        let folder = std::env::temp_dir().join(format!("{name}-{}-{nanos}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!(
+            "{name}-{}-{nanos}-{}",
+            std::process::id(),
+            OPENED.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir(&folder).unwrap();
         let unpacked = Self(folder);
         let out = Command::new("python3")
