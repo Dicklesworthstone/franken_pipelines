@@ -72,6 +72,8 @@ diagnostic=
 
 # xtask has no dependencies and is the only binary built before roster admission.
 # dsr gives the build a private CARGO_HOME without rustup in it, where a self-update fails.
+# A private home also holds no git checkouts: cargo's own git indexes asupersync's 1 GB pack on one core.
+export CARGO_NET_GIT_FETCH_WITH_CLI=true
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --no-self-update --profile minimal --component rustfmt,clippy --target "$target"
 cargo build "${cargo_flags[@]}" -p xtask
 XTASK_BIN="$products/xtask"
