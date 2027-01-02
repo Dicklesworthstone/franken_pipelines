@@ -298,6 +298,12 @@ loc_limits = {
     "crates/fpline-cli": 7000,
     "crates/fpline-automata": 5000,
 }
+# A budget the owner raised replaces the limit above; its row names the BUDGET-AMEND record.
+with open(fpath("registries/budgets.toml"), "rb") as fh:
+    budget_rows = tomllib.load(fh)["crate"]
+for row in budget_rows:
+    if row.get("budget_amend") and f"crates/{row['crate']}" in loc_limits:
+        loc_limits[f"crates/{row['crate']}"] = round(row["kloc_target"] * 1000)
 loc_breaches = []
 loc_observed = {}
 for cdir, lim in loc_limits.items():
