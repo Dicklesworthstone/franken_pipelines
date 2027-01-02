@@ -1817,6 +1817,8 @@ fn wave6_harvester_bindings_and_retry_after_hardening() {
     assert!(bind_file.is_file(), "expected existing binding file at {}", bind_file.display());
     std::fs::rename(hdir.join("harvester").join("governor.chk.bak"), &chk).expect("restore governor.chk");
     std::fs::write(&bind_file, b"{not-valid-json").expect("corrupt binding");
+    // One worker at a time holds the harvester directory.
+    drop(eng2);
     let mut eng_corrupt = HarvesterEngine::open(cfg, vec![host.clone()], 1_751_328_310).expect("reopen w/ corrupt binding");
     assert!(
         eng_corrupt.execute_batch(&[mk_item("req_w6_1", "a.csv")], &tr, 1_751_328_310).is_err(),
@@ -3015,21 +3017,19 @@ fn review_recovery_keeps_only_the_committed_request_across_write_failures_and_lo
             let before = node.ledger().head(ContextId::CellGate);
             let roots = node.cas().published_roots().clone();
 
-            // Fail the competing request before CAS publication. The next
-            // journal name is unused in this isolated store. A directory at
-            // that name prevents the real atomic rename even as root.
-            let next = node.cas().obligations().keys()
-                .map(|id| id.strip_prefix("obseal_").unwrap().parse::<u64>().unwrap())
-                .max().unwrap() + 1;
-            let journal = node.cas().root_dir().join("journal").join(format!("obseal_{next:08}.obseal"));
-            fs::create_dir(&journal).unwrap();
+            // Fail the competing request before CAS publication. Another
+            // holder of the journal lock stops the store's first write, even
+            // as root. An occupied journal name would not: the store takes
+            // the next free one.
+            let journal = fs::File::open(node.cas().root_dir().join("journal")).unwrap();
+            journal.try_lock().unwrap();
             let (exit, rejected) = call(&mut node, &ci, "gate.register", request(second), Some(key));
             assert_eq!(exit, ExitCode::Degraded, "{rejected:?}");
             assert_eq!(rejected.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-542"));
             assert_eq!(node.cas().published_roots(), &roots);
             assert_eq!(node.ledger().head(ContextId::CellGate), before);
             drop(node);
-            fs::rename(journal, dir.join("blocked-journal")).unwrap();
+            journal.unlock().unwrap();
 
             // Now permit CAS publication but prevent the segment replacement.
             // A retained object alone cannot reserve the key or earn a PASS.
@@ -4087,16 +4087,33 @@ fn wave13_audit_fixes_and_m0_capabilities() {
     let (_, fi_raw) = cas_check.get_verified(fpline_core::Digest::parse_hex(&fi_cas_hex).unwrap()).unwrap();
     assert!(!String::from_utf8_lossy(&fi_raw).contains("_idem_"), "filing.ingest leaked _idem_* into CAS");
 
-    // rm26-6 alias normalizes to canonical rm26_6 key & recipe string!
-    let (rm_e, rm_env) = call(&mut node, &cred, "ratebase.screen.register", BTreeMap::from([
-        ("recipe".into(), JsonValue::string("rm26-6")), ("company_id".into(), JsonValue::string("C000118")),
-        ("year".into(), JsonValue::unsigned(2025)),
+    // The rm26-6 alias computes as the canonical rm26_6 recipe.
+    let rm_args = BTreeMap::from([
+        ("recipe".into(), JsonValue::string("rm26-6")),
         ("prev_ceiling_hundredths_cent".into(), JsonValue::string("10000")),
         ("ppi_prev_scaled".into(), JsonValue::string("1020000")),
         ("ppi_prev2_scaled".into(), JsonValue::string("1000000")),
-    ]), Some("fpline1:sho.deplocal.1:rsc:C000118:rm26_6:FY2025:g0"));
+    ]);
+    let (rm_e, rm_env) = call(&mut node, &cred, "ratebase.screen", rm_args.clone(), None);
     assert_eq!(rm_e, ExitCode::Ok, "{rm_env:?}");
     assert_eq!(rm_env.get("data").unwrap().get("recipe"), Some(&JsonValue::string("rm26_6")));
+    // It has no source archive, so it cannot be registered (BD-092), under the canonical key or otherwise.
+    let scr_head = node.ledger().head(ContextId::CellScr);
+    let mut reg_args = rm_args;
+    reg_args.extend([
+        ("company_id".into(), JsonValue::string("C000118")), ("year".into(), JsonValue::unsigned(2025)),
+    ]);
+    let (rm_e, rm_env) = call(&mut node, &cred, "ratebase.screen.register", reg_args.clone(),
+        Some("fpline1:sho.deplocal.1:rsc:C000118:rm26_6:FY2025:g0"));
+    assert_eq!(rm_e, ExitCode::DomainLaw, "{rm_env:?}");
+    assert_eq!(rm_env.get("refusal").unwrap().get("code"), Some(&JsonValue::string("FPLINE-REF-270")));
+    // A name that is no recipe at all is a usage error instead.
+    reg_args.insert("recipe".into(), JsonValue::string("rm26_7"));
+    let (rm_e, rm_env) = call(&mut node, &cred, "ratebase.screen.register", reg_args,
+        Some("fpline1:sho.deplocal.1:rsc:C000118:rm26_7:FY2025:g0"));
+    assert_eq!(rm_e, ExitCode::Usage, "{rm_env:?}");
+    assert_eq!(rm_env.get("refusal").unwrap().get("code"), Some(&JsonValue::string("FPLINE-REF-201")));
+    assert_eq!(node.ledger().head(ContextId::CellScr), scr_head);
     // Register an admitted witness ror_interval screen for packet.prepare (required by RateBasis join guard) and test BD-396 decision_header!
     let w13_world = "sho.deplocal.1";
     let w13_principal = "op-w13";

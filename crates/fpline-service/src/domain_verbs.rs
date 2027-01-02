@@ -1560,13 +1560,13 @@ impl ServiceNode {
         // The installed census is also compute-only until it has the same
         // current-rights archive/replay path as the supported source recipes.
         if !screen_diagnostics::has_source_archive(recipe) {
-            if !matches!(recipe, "kahn" | "census") {
+            if !screen_diagnostics::is_compute_only(recipe) {
                 return self.reply_refusal(verb, 201, "UnknownScreenRecipe",
                     "Choose a registered screen recipe.", ExitCode::Usage, vec![]);
             }
             return self.reply_refusal_for(
                 Some(session), Some("CELL-SCR"), verb, 270, "SourceScreenRequired",
-                "Durable screen registration requires a source-backed recipe with current-permission archive replay. Kahn and census remain compute-only.",
+                "Durable screen registration requires a source-backed recipe with current-permission archive replay. This recipe is compute-only.",
                 ExitCode::DomainLaw, vec![],
             );
         }

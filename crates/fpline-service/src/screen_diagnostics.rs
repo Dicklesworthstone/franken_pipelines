@@ -17,6 +17,17 @@ pub(super) fn has_source_archive(recipe: &str) -> bool {
         "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos" | "ceiling")
 }
 
+/// The other canonical recipes that `ratebase.screen` computes for a company
+/// and year. They cannot be registered, but they are not unknown names.
+#[cfg(any(feature = "m0", test))]
+pub(super) fn is_compute_only(recipe: &str) -> bool {
+    matches!(recipe,
+        "kahn" | "census" | "page700" | "page700_restated" | "page520" | "cos_cohort" | "rm26_6"
+            | "boundary_coverage" | "ecollection_feed" | "multiplier_notice" | "workpaper_kahn"
+            | "lineage_kahn" | "tariff_pct" | "forecast_score" | "rm26_report"
+            | "crosswalk_candidates" | "crosswalk_em" | "staff_roe_replay")
+}
+
 #[cfg(feature = "m0")]
 pub(super) fn census_has_source_selectors(args: &BTreeMap<String, JsonValue>) -> bool {
     ["as_of", "allow_older_cut", "oracle", "limit", "row_offset", "company_id",
@@ -167,11 +178,12 @@ mod tests {
     #[test]
     fn registration_requires_an_implemented_current_rights_archive() {
         for recipe in ["ror_interval", "cross_schedule_fuel", "keystone", "pct", "rev_cos", "ceiling"] {
-            assert!(has_source_archive(recipe), "{recipe}");
+            assert!(has_source_archive(recipe) && !is_compute_only(recipe), "{recipe}");
         }
-        for recipe in ["kahn", "census", "unknown"] {
-            assert!(!has_source_archive(recipe), "{recipe}");
+        for recipe in ["kahn", "census", "rm26_6"] {
+            assert!(!has_source_archive(recipe) && is_compute_only(recipe), "{recipe}");
         }
+        assert!(!has_source_archive("unknown") && !is_compute_only("unknown"));
     }
 
     #[test]

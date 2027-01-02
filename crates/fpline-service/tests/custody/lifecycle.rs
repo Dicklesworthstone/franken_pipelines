@@ -309,6 +309,71 @@ fn paired_arms_have_equal_terms_and_separate_handles() {
     assert_eq!((handles.len(), aliases.len()), (4, 4));
 }
 
+/// A station in the world that an admitted episode was given. The scorer draws that world afresh,
+/// while the station stamps its offers with the fixture's.
+struct Placed {
+    station: station::Station,
+    world: SimAlias,
+}
+impl fpline_gym_world::Domain for Placed {
+    fn revision(&self) -> Digest {
+        self.station.revision()
+    }
+    fn initial(&self) -> fpline_gym_world::Result<fpline_gym_world::WorldState> {
+        self.station.initial()
+    }
+    fn observe(
+        &self,
+        state: &fpline_gym_world::WorldState,
+        seat: &fpline_gym_world::Seat,
+        at: i64,
+    ) -> fpline_gym_world::Result<fpline_gym_world::LaneView> {
+        let mut view = self.station.observe(state, seat, at)?;
+        for offer in view.offers.values_mut() {
+            offer.action.idempotency_key.world = self.world.clone();
+        }
+        Ok(view)
+    }
+    fn validate(
+        &self,
+        state: &fpline_gym_world::WorldState,
+        offer: &fpline_gym_world::Offer,
+        at: i64,
+    ) -> fpline_gym_world::Result<Option<fpline_gym_contract::StepRefusal>> {
+        self.station.validate(state, offer, at)
+    }
+    fn route(
+        &self,
+        state: &fpline_gym_world::WorldState,
+        offer: &fpline_gym_world::Offer,
+        at: i64,
+    ) -> fpline_gym_world::Result<fpline_gym_world::Route> {
+        self.station.route(state, offer, at)
+    }
+    fn dispatch(
+        &self,
+        state: &mut fpline_gym_world::WorldState,
+        offer: &fpline_gym_world::Offer,
+        release: &fpline_gym_world::Release,
+        at: i64,
+    ) -> fpline_gym_world::Result<fpline_gym_world::Dispatch> {
+        self.station.dispatch(state, offer, release, at)
+    }
+    fn advance(
+        &self,
+        state: &mut fpline_gym_world::WorldState,
+        interval: fpline_gym_world::Segment<'_>,
+    ) -> fpline_gym_world::Result<fpline_gym_world::Outcome> {
+        self.station.advance(state, interval)
+    }
+    fn control(
+        &self,
+        turn: fpline_gym_world::ControllerTurn<'_>,
+    ) -> fpline_gym_world::Result<Vec<fpline_gym_contract::ActionRef>> {
+        self.station.control(turn)
+    }
+}
+
 #[test]
 fn start_without_estimate_609() {
     let mut l = Lab::new(1);
@@ -329,7 +394,10 @@ fn start_without_estimate_609() {
             0,
             station::caller(r, ACTOR),
             r.clone(),
-            station::Station::Schedule,
+            Placed {
+                station: station::Station::Schedule,
+                world: r.world.clone(),
+            },
             checkpoint,
         )
     };
