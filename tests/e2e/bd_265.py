@@ -68,7 +68,7 @@ def main():
         if seed is not None:
             fault = {"class": "oracle." + seed[0], "library": library, "trial": seed[1],
                      "control": seed[2] if ok else "missed"}
-        writer.emit(step=step, inputs=pins or {"fixtures": inputs["fixtures"]}, gate="GATE-CORE-09", stage="M0",
+        writer.emit(step=step, inputs=pins or {"fixtures": inputs["fixtures"]}, gate="GATE-CORE-09",
                     expected={**tl.capture_typed_value(expected), "src": "spec:BD-265/" + step},
                     observed=tl.capture_typed_value(observed), cmp_op="eq", verdict="PASS" if ok else "FAIL",
                     reason=None if ok else step + " differs from its expectation",
