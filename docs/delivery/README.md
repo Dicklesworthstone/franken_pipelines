@@ -44,9 +44,12 @@ cd /Users/jemanuel/projects/franken_pipelines-dsr &&
 After the checkout check succeeds, install exact copies of the candidate's two configurations as `franken_pipelines-ci-debug.yaml` and `franken_pipelines-ci-release.yaml` under `~/.config/dsr/repos.d/`. Both recipes pass `owner claude` as explicit runner arguments. Run both from the build clone and retain each final dsr manifest and its matching `state.json`. The run state stores `context.repo_config_sha256`, the hash of the installed recipe. By default the state is under `~/.local/state/dsr/builds/<tool>/<version>/<run-id>/state.json`.
 
 ```sh
+export DSR_BUILD_TIMEOUT=21600 BASH_COMPAT=50
 dsr build --repo franken_pipelines-ci-debug --targets linux/amd64,darwin/arm64
 dsr build --repo franken_pipelines-ci-release --targets linux/amd64,darwin/arm64
 ```
+
+dsr stops a build after an hour unless `DSR_BUILD_TIMEOUT` (in seconds) says otherwise, and a lane can need longer. `BASH_COMPAT=50` avoids a bash 5.3 heredoc deadlock in dsr. dsr's snapshot leaves out `.beads` and `*.log` files even when Git tracks them. The driver puts those back from the candidate's index, only where they are missing, and then refuses a snapshot that differs from the candidate in any other way.
 
 Extract `L1-ci-receipts.tar.gz` through `L4-ci-receipts.tar.gz` into one fresh evidence directory outside the checkout. Each archive contains the lane JSON and its profile, BD-012 and BD-013 evidence. Copy the four standalone dsr-collected `L1.json` through `L4.json` into the evidence root. Copy the debug run's original files to `dsr/debug/manifest.json` and `dsr/debug/state.json` under that root. Do the same for the release run under `dsr/release/`. For failed builds, `DSR_KEEP_BUILD_STAGES=1` retains the worker staging directory and the driver prints the path to its receipt directory. Failure before xtask bootstrap yields a missing lane and a dsr failure log.
 

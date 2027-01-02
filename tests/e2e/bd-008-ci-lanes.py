@@ -823,6 +823,67 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
              "completed worker did not retain the exact lane JSON artifact", missing_l1)
 
 
+def check_dsr_snapshot_guard(workdir: Path) -> None:
+    """dsr copies a checkout without .beads and *.log. The lane must accept that, and nothing else, as the candidate."""
+    started = time.monotonic_ns()
+    source = workdir / "source"
+    files = {".gitignore": "target/\n", ".beads/issues.jsonl": "{}\n", "planning/run.log": "kept\n", "top.log": "kept\n",
+             "src/input.rs": "// input\n"}
+    for name, text in files.items():
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / name).write_text(text, encoding="utf-8")
+    driver = source / "tests" / "ci" / "bd-008-lane.sh"
+    driver.parent.mkdir(parents=True)
+    shutil.copyfile(driver_path, driver)
+    left_out = [".beads/issues.jsonl", "planning/run.log", "top.log"]
+    _, env = init_fixture_checkout(source, [*files, "tests/ci/bd-008-lane.sh"])
+    bin_dir = workdir / "bin"
+    bin_dir.mkdir()
+    trace = workdir / "bootstrap-attempts"
+    target = {("Linux", "x86_64"): LANES[0][1], ("Darwin", "arm64"): LANES[2][1]}[(platform.system(), platform.machine())]
+    env.pop("DSR_TARGET_TRIPLE", None)
+    env.update(BD008_TEST_TRACE=str(trace), PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+               CARGO_BUILD_TARGET=target, CARGO_TARGET_DIR="target")
+    for tool, status in (("rustup", 0), ("cargo", 73)):
+        sentinel = bin_dir / tool
+        sentinel.write_text(f'#!/bin/sh\nprintf "%s\\n" {tool} >> "$BD008_TEST_TRACE"\nexit {status}\n', encoding="utf-8")
+        sentinel.chmod(0o700)
+
+    def lane(name: str, *, dsr: bool = True, missing: tuple = (), changed: str | None = None):
+        # Each case is its own snapshot: everything but the files dsr leaves out, with the source's Git data.
+        snapshot = workdir / name
+        shutil.copytree(source, snapshot, ignore=shutil.ignore_patterns(".beads", "*.log"))
+        for path in missing:
+            (snapshot / path).unlink()
+        if changed:
+            (snapshot / changed).parent.mkdir(parents=True, exist_ok=True)
+            (snapshot / changed).write_text("changed\n", encoding="utf-8")
+        trace.write_text("", encoding="utf-8")
+        run = subprocess.run(["bash", "tests/ci/bd-008-lane.sh", target, "debug", "owner", "claude"], cwd=snapshot,
+                             env={**env, **({"DSR_TARGET_TRIPLE": target} if dsr else {})}, capture_output=True, text=True, timeout=15)
+        reached = trace.read_text(encoding="utf-8") == "rustup\ncargo\n" and run.returncode == 73
+        refused = (trace.read_text(encoding="utf-8") == "" and run.returncode == 1
+                   and "clean checkout with no untracked build inputs" in run.stderr)
+        return snapshot, "reached_cargo" if reached else "refused" if refused else f"rc={run.returncode} {run.stderr[-200:]}"
+
+    whole, accepted = lane("whole")
+    restored = all((whole / name).is_file() and (whole / name).read_text(encoding="utf-8") == files[name] for name in left_out)
+    edited, edited_result = lane("edited", changed=".beads/issues.jsonl")
+    expected = {"snapshot": "reached_cargo", "left_out_files_restored": True, "outside_dsr": "refused",
+                "source_file_missing": "refused", "left_out_file_changed": "refused", "changed_file_kept": "changed\n"}
+    observed = {"snapshot": accepted, "left_out_files_restored": restored, "outside_dsr": lane("outside", dsr=False)[1],
+                "source_file_missing": lane("missing", missing=("src/input.rs",))[1], "left_out_file_changed": edited_result,
+                "changed_file_kept": (edited / ".beads/issues.jsonl").read_text(encoding="utf-8")}
+    ok = observed == expected
+    writer.emit(step="mutation.dsr_snapshot_left_out_files", inputs={"lane_driver": driver_digest},
+                expected={**tl.capture_typed_value(expected), "src": "BD-008/dsr-snapshot-source-guard"},
+                observed=tl.capture_typed_value(observed), cmp_op="eq", verdict="PASS" if ok else "FAIL",
+                decision="caught" if ok else "missed", reason=None if ok else "unexpected treatment of a dsr snapshot",
+                refusal=None, fault={"class": "dsr_snapshot_left_out_files", "library": fixtures_mf_digest, "trial": 76,
+                                     "control": "bd-008-lane.sh" if ok else "missed"},
+                exec_rec=None, elapsed_ms=(time.monotonic_ns() - started) / 1_000_000, gate=GATE, stage=STAGE)
+
+
 def check_pre_bootstrap_guard(workdir: Path) -> None:
     started = time.monotonic_ns()
     checkout = workdir / "fixture"
@@ -878,6 +939,7 @@ tmpdir = tempfile.mkdtemp(prefix="fpline-bd008-")
 try:
     check_dsr_manifest_binding(Path(tmpdir) / "dsr-binding")
     check_pre_bootstrap_guard(Path(tmpdir) / "pre-bootstrap")
+    check_dsr_snapshot_guard(Path(tmpdir) / "dsr-snapshot")
 
     # 1. Live full verification: lanes, dsr inputs, all 10 ADRs, golden rulings, roster.
     observed_recipe_sha256 = {

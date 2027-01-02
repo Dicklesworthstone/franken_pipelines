@@ -27,6 +27,12 @@ esac
 
 cd "$(dirname "$0")/../.." || exit 1
 candidate=$(git rev-parse --verify HEAD)
+# dsr's snapshot has the candidate's Git index, but its copy always leaves out
+# .beads and *.log, tracked or not. Put back only those, only where missing.
+# checkout-index never overwrites a file, and any other difference is refused.
+if [[ -n ${DSR_TARGET_TRIPLE:-} ]]; then
+    git ls-files --deleted -z -- .beads ':(glob)**/*.log' | git checkout-index -z --stdin
+fi
 checkout_status=$(git status --porcelain --untracked-files=all --ignore-submodules=none)
 # Cargo reads checkout configuration even when Git ignores the file.
 cargo_config_status=$(git status --porcelain --untracked-files=all --ignored -- .cargo)

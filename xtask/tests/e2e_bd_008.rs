@@ -57,8 +57,8 @@ fn e2e_bd_008_ci_lanes() {
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
     assert!(
-        pass_count >= 107 && total_lines >= 109,
-        "expected >= 107 passed BD-008 steps (>= 109 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 108 && total_lines >= 110,
+        "expected >= 108 passed BD-008 steps (>= 110 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_path)
@@ -120,6 +120,7 @@ fn e2e_bd_008_ci_lanes() {
         "\"step\":\"mutation.dsr_worker_collection_sha_mismatch\"",
         "\"step\":\"mutation.dsr_frozen_inventory_sha_mismatch\"",
         "\"step\":\"mutation.untracked_inputs_block_cargo\"",
+        "\"step\":\"mutation.dsr_snapshot_left_out_files\"",
         "\"step\":\"mutation.wf_cargo_deny_env_only\"",
         "\"step\":\"mutation.wf_missing_needs_result\"",
         "\"step\":\"mutation.wf_fixture_in_live_ci\"",
