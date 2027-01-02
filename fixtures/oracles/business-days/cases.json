@@ -1,7 +1,7 @@
 {
   "schema": "fpline.business-day.replay/1",
   "scope": "Expected filing and posting dates, worked out from the quoted rules before any run of the product. Local service records only; nothing here says that a pipeline posted or filed anything.",
-  "review": {"author": "claude-orchestrator", "reviewer": "", "status": "pending"},
+  "review": {"author": "claude-orchestrator", "reviewer": "Codex CLI, gpt-6.3-astra, from the rule texts alone", "status": "dates agreed", "covers": ["filings", "holidays of 2026 and 2027", "gas-day lengths, cutoffs and revision dates"], "not_covered": ["cycles", "transitions", "holidays of 2005"]},
   "sources": [
     {"id": "form2", "title": "18 CFR 260.1, 2025 annual edition", "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title18-vol1/xml/CFR-2025-title18-vol1-sec260-1.xml", "fetched_at": "2027-01-02T18:21:55Z", "file": "cfr-2025-title18-sec260-1.xml", "bytes": 2744, "sha256": "d9e735e2228b80c0e41ca0e4d5b321045d0f25cf1452cdfc2b775a830215e168", "blake3": "c5b4c18321bb48cff1a58193e12439c6ecbc02f045786af50fe9f5a640b8af9d"},
     {"id": "form3q", "title": "18 CFR 260.300, 2025 annual edition", "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title18-vol1/xml/CFR-2025-title18-vol1-sec260-300.xml", "fetched_at": "2027-01-02T18:21:57Z", "file": "cfr-2025-title18-sec260-300.xml", "bytes": 4717, "sha256": "9e6bd59e95e1e6a9e9bdf708b0bbc37468510b26262c0bc6aa6f9ab2319843be", "blake3": "b5852549e194afd74d867cf417e6ea5aad4de7f266b56e84a0d993b749eaf472"},
@@ -53,9 +53,9 @@
     {"id": "form3q_nonmajor_2027q3", "form": "form3q_nonmajor", "source": "form3q", "rule": "260.300(b)(3)(vii)", "year": 2027, "quarter": 3, "nominal": "2027-12-09", "due": "2027-12-09", "outcome": "unchanged"},
     {"id": "form6q_2027q1", "form": "form6q", "source": "form6q", "rule": "357.4(b)(2)(vii)", "year": 2027, "quarter": 1, "nominal": "2027-06-09", "due": "2027-06-09", "outcome": "unchanged"},
     {"id": "form6q_2027q2", "form": "form6q", "source": "form6q", "rule": "357.4(b)(2)(vii)", "year": 2027, "quarter": 2, "nominal": "2027-09-08", "due": "2027-09-08", "outcome": "unchanged"},
-    {"id": "printed_2005q1", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(iv)", "calendar": "commission_2005", "year": 2005, "quarter": 1, "nominal": "2005-05-30", "due": "2005-05-31", "outcome": "rolled"},
-    {"id": "printed_2005q2", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(v)", "calendar": "commission_2005", "year": 2005, "quarter": 2, "nominal": "2005-08-29", "due": "2005-08-29", "outcome": "unchanged"},
-    {"id": "printed_2005q3", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(vi)", "calendar": "commission_2005", "year": 2005, "quarter": 3, "nominal": "2005-11-29", "due": "2005-11-29", "outcome": "unchanged"}
+    {"id": "printed_2005q1", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(vii)", "printed_in": "260.300(b)(2)(iv)", "calendar": "commission_2005", "year": 2005, "quarter": 1, "nominal": "2005-05-30", "due": "2005-05-31", "outcome": "rolled"},
+    {"id": "printed_2005q2", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(vii)", "printed_in": "260.300(b)(2)(v)", "calendar": "commission_2005", "year": 2005, "quarter": 2, "nominal": "2005-08-29", "due": "2005-08-29", "outcome": "unchanged"},
+    {"id": "printed_2005q3", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(vii)", "printed_in": "260.300(b)(2)(vi)", "calendar": "commission_2005", "year": 2005, "quarter": 3, "nominal": "2005-11-29", "due": "2005-11-29", "outcome": "unchanged"}
   ],
   "duties": {
     "missing": {"gas_day": "2027-03-13", "seconds": 82800, "cutoff": "2027-03-16T16:30:00Z", "cause": "Missing"},

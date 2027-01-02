@@ -120,11 +120,16 @@ class Rules:
         return nominal, due
 
     def printed(self, quarter):
-        """The 2005 due date that 18 CFR 260.300(b)(2) prints for a major company."""
+        """The 2005 due date that 18 CFR 260.300(b)(2) prints for a major company, and the paragraph printing it.
+
+        The day count in (vii) governs only later quarters. Applied to 2005 it must still give the printed dates,
+        which tests the roll over a holiday against a date the Commission worked out itself.
+        """
         span = {1: "January 1 through March 31", 2: "April 1 through June 30", 3: "July 1 through September 30"}
-        rule = quoted(rf"period {span[quarter]}, 2005,? must be filed on or before (\w+) (\d+), 2005",
+        rule = quoted(rf"\((\w+)\) The quarterly financial report for the period {span[quarter]}, 2005,? must be "
+                      r"filed on or before (\w+) (\d+), 2005",
                       self.text["form3q"], "a printed 2005 date")
-        return dt.date(2005, MONTHS[rule[1]], int(rule[2]))
+        return dt.date(2005, MONTHS[rule[2]], int(rule[3])), f"260.300(b)(2)({rule[1]})"
 
     def local(self, date, hour, minute):
         """Unix seconds of a Chicago wall-clock time after 03:00, when the day's offset no longer changes."""
@@ -356,8 +361,8 @@ def main():
     derived = {}
     for case in cases["filings"]:
         nominal, due = rules.filing(case)
-        if case["id"].startswith("printed_") and due != rules.printed(case["quarter"]):
-            raise ValueError("the arithmetic does not give the date the regulation prints")
+        if case["id"].startswith("printed_") and (due, case["printed_in"]) != rules.printed(case["quarter"]):
+            raise ValueError("the arithmetic does not give the date the regulation prints, where the case says it does")
         derived[case["id"]] = [nominal.isoformat(), due.isoformat(), "unchanged" if nominal == due else "rolled"]
     record("oracle.filings", dates, derived, now)
     now = time.monotonic()
