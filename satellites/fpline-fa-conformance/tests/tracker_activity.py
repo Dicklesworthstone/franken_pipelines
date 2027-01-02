@@ -12,8 +12,8 @@ import time
 SAT = Path(__file__).resolve().parents[1]
 ROOT = SAT.parents[1]
 sys.path.insert(0, str(SAT))
-from fuel_controls import (HEADER, Intake, SourceControls, controls, csv_bytes, journal,
-                           read_legs, sha)
+from fuel_controls import (HEADER, PINS, REVISION, Intake, SourceControls, checked_reader, controls,
+                           csv_bytes, journal, read_legs, sha)
 import testlog_v1 as tl
 from monthly import Executable, encode, persist, require, unique
 
@@ -129,6 +129,42 @@ def check_drill(name, first, detail, expected, inputs, rows):
               len(detail["expected_sources"]), len(detail["observed_sources"]),
               len(detail["expected_legs"]), [r["row"] for r in detail["observed_legs"]]]
     return wanted, actual
+
+
+def pinned_copy(work, script):
+    """Run the reader where its pinned files are all there is. An unpinned import then fails."""
+    script = checked_reader(script, os.environ.get("FPLINE_FA_REV"))
+    for name in PINS:
+        path = work / "fa" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((script.parents[1] / name).read_bytes())
+    return work / "fa/scripts/forensic_intake.py"
+
+
+def changed_reader(script, emit):
+    """Change each pinned file, then take it away. The reader must be refused by name both times."""
+    wanted, got = [], []
+    for name in PINS:
+        path = script.parents[1] / name
+        raw, aside = path.read_bytes(), path.with_name(path.name + ".aside")
+        for change in ("changed", "missing"):
+            if change == "changed":
+                path.write_bytes(raw + b"\n")
+            else:
+                path.rename(aside)
+            try:
+                Intake(script, REVISION)
+                reason = "accepted"
+            except ValueError as exc:
+                reason = str(exc)
+            if change == "changed":
+                path.write_bytes(raw)
+            else:
+                aside.rename(path)
+            gone = change == "missing" and path == script
+            wanted.append([name, change, "supply FPLINE_FA_INTAKE" if gone else "FA source pin mismatch " + name])
+            got.append([name, change, reason])
+    emit("changed_reader", None, wanted, got, {})
 
 
 def exercise(work, reader, control, key, candidate, emit):
@@ -296,7 +332,9 @@ def main():
                      refusal=None, fault=None, exec_rec=None, elapsed_ms=0.0)
 
     try:
-        reader = Intake(script, os.environ.get("FPLINE_FA_REV"))
+        script = pinned_copy(work, script)
+        changed_reader(script, emit)
+        reader = Intake(script, REVISION)
         require(compiler.is_absolute() and "bin:compiler" in pins, "supply FPLINE_FA_COMPILER")
         binary = Executable(work, compiler, "compiler", os.environ.get("FPLINE_FA_COMPILER_BLAKE3"),
                             tl.blake3_file)
@@ -312,8 +350,9 @@ def main():
              [len(packet["population"]), len(packet["legs"])], {})
         exercise(work, reader, control, key, packet, emit)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-        print(f"BD-1009 after {log.records[-1]['step']}: {type(exc).__name__}", file=sys.stderr)
-        emit("interrupted", None, "complete", type(exc).__name__, {})
+        reason = f"{type(exc).__name__}: {exc}"
+        print(f"BD-1009 after {log.records[-1]['step']}: {reason}", file=sys.stderr)
+        emit("interrupted", None, "complete", reason, {})
     report = log.finish_and_write(target or str(work / "bd1009.ndjson"))
     print(json.dumps({k: str(v) for k, v in report.items()}))
     return int(report["verdict"] != "PASS")

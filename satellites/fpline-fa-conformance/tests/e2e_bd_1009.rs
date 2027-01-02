@@ -134,5 +134,11 @@ fn gross_fuel_activity_and_tracker_drilldown() {
             "overlap"
         ]
     );
-    assert_eq!(records.len(), 2 + calls.len() + sources + 23);
+    // Each pinned FA file changed, then missing. Refused before the reader starts.
+    assert!(
+        records
+            .iter()
+            .any(|r| r.get("step").and_then(Value::as_str) == Some("changed_reader"))
+    );
+    assert_eq!(records.len(), 2 + calls.len() + sources + 24);
 }

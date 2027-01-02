@@ -14,8 +14,9 @@ import time
 from monthly import encode, require, unique
 from fa_process import persist
 
-# Review the entire Python import closure together. A manifest-supplied
-# revision alone cannot detect a locally modified reader or currency scale.
+# Review the entire Python import closure together, with the imports inside
+# functions. A manifest-supplied revision alone cannot detect a locally
+# modified reader or currency scale.
 REVISION = "9c201c9174ed1ac5fe646d751e4fc713a3ec3473"
 PINS = {
     "scripts/forensic_intake.py": "e5c893146275d7530a2cc1ba12874e9fb1efcb66ae1aee817f08afa4978bfb64",
@@ -23,6 +24,20 @@ PINS = {
     "scripts/public_ledger.py": "e44269ab333cd36e61e8cc40d0d54f8bec75c6d7d11d4581d18b0435e8870af7",
     "scripts/public_ledger_source.py": "b9cc4046f14d55715edb527a53bdc7e290a48bc9a31b78ceec61ace4e0bfed67",
     "tools/public-data/oklahoma_gl.py": "beb48299d25f98d8c1d84176ad651a5d1fe78a6382dbb7696ca9b2a65bb62110",
+    "scripts/blmis_analytics.py": "35232886f261d956194a5972fa39533e97590f05cc49b8613477f4af3c203412",
+    "scripts/blmis_magnify.py": "3e7472824db49d9548c8ca96cc7298ad80a3f287c508ecaacdf7617e1573b85c",
+    "scripts/blmis_magnify_replay.py": "738270375ea0e9dd7e458431d99b5c1cb9b92f7b6a1501246fdd50d4a7730b03",
+    "scripts/blmis_replay.py": "b07943f767a51efe1b8aea81b1e125f5b46263409a3595a44a738fb4774624d0",
+    "scripts/blmis_source.py": "3a02f497dd30fc7cc3cf98da5b6d2a212a8aa6e4ee6c707622f98a74a3f04372",
+    "scripts/blmis_square_one.py": "666c6eb66428a729142c823f7681a289e9374f066e97748893f57ce87cbbcfe1",
+    "scripts/blmis_square_one_replay.py": "73fa426591a6bf294c95150340a2136bae65c8b23d432304b6995a899d5e4d27",
+    "scripts/forensic_case_run.py": "c460c69db723a81fb9ca474e8e8797d64b9944464811db4e6f833eb3ac2488b3",
+    "scripts/house_disbursements_replay.py": "8e79da7bb28ebb951cc7f0c020abc907dc9df94211c2f0d83369e32650bd9d7a",
+    "scripts/native_document_readback.py": "22157b96fc3713c62b3b5bee544207892036c4273d405e3bd66ea9678b78c1d6",
+    "scripts/public_ledger_portable_proof.py": "e9a8d9001e1fc8cf277913828fac4f56523400d3a0f2f2093504162c63ff1fb3",
+    "tools/public-data/house_disbursements.py": "63122c72f90eb2c1a1759d9e032452271ab817f76274c33fc7f5f64abf92fbc0",
+    "tools/public-data/public_spend.py": "b8142a53f45d395e5fed2ce588b4aeda91708c0e85caf8e08c8845f0fbb46c1a",
+    "tools/public-data/run_live.py": "5570c4996796b8792c865eaecb92570bc20884fb61dd6356ddd190acb27aa969",
     "registries/units.toml": "281dd87b83c6601bed1c99362e2bf5eb12b2d7a02339b53e2457e23d28762488",
 }
 HEADER = "path table start end account legal_entity legal_entity_vid unit postings debit_minor credit_minor".split()
@@ -46,7 +61,8 @@ def checked_reader(script, revision):
     root = script.parents[1]
     require(script == root / "scripts/forensic_intake.py", "wrong FA tool")
     for name, digest in PINS.items():
-        require(sha((root / name).read_bytes()) == digest, "FA source pin mismatch " + name)
+        path = root / name
+        require(path.is_file() and sha(path.read_bytes()) == digest, "FA source pin mismatch " + name)
     return script
 
 
@@ -196,7 +212,9 @@ class Intake:
         result = subprocess.run(cmd, capture_output=True, timeout=30, cwd=directory, check=False)
         self.last = (cmd, result.returncode, (time.monotonic_ns() - start) / 1e6)
         allowed = (expected,) if isinstance(expected, int) else expected
-        require(result.returncode in allowed, f"intake exited {result.returncode}, expected {expected}")
+        last = result.stderr.decode("utf8", "replace").strip().splitlines()[-1:]
+        require(result.returncode in allowed,
+                f"intake exited {result.returncode}, expected {expected}: {' '.join(last)}")
         data = json.loads(result.stdout, object_pairs_hook=unique)
         require(data.get("exit", result.returncode) == result.returncode, "inconsistent intake exit")
         return data
