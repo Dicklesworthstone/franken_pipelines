@@ -3236,7 +3236,9 @@ pub fn run_bd013_probe_harness(
             let reason = cleanup_error.map_or_else(|| "probe_timeout".to_owned(), |error| format!("probe_timeout: {error}"));
             return (0, 0, 1, elapsed_ms, "FAIL", Some(reason));
         }
-        Err(TimedProcessError::Spawn(_)) => return (0, 1, 0, elapsed_ms, "FAIL", Some("failed_to_spawn_probe".to_owned())),
+        Err(TimedProcessError::Spawn(error)) => {
+            return (0, 1, 0, elapsed_ms, "FAIL", Some(format!("failed_to_spawn_probe: {error}")));
+        }
         Err(TimedProcessError::Io(_)) => return (0, 1, 0, elapsed_ms, "FAIL", Some("probe_wait_error".to_owned())),
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -4783,6 +4785,18 @@ mod tests {
         assert!(clean.is_empty(), "allowlisted public URLs must pass: {clean:?}");
     }
 
+    /// Puts an executable script at `path`. This process must not open the script for writing itself: a process that
+    /// another test thread starts at that moment inherits the handle, and Linux then refuses to run the script with
+    /// "text file busy". So `cp` writes it.
+    #[cfg(unix)]
+    fn place_script(path: &Path, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let draft = path.with_extension("draft");
+        fs::write(&draft, text).expect("write script");
+        fs::set_permissions(&draft, fs::Permissions::from_mode(0o755)).expect("chmod script");
+        assert!(Command::new("cp").arg(&draft).arg(path).status().expect("run cp").success());
+    }
+
     #[cfg(unix)]
     #[test]
     fn timed_output_refreshes_exit_status_at_deadline() {
@@ -4969,13 +4983,11 @@ mod tests {
         // 11.1(e): Real subprocess harness measurement (`Ok`, `Crash`, and kill-on-`Timeout`).
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             let sdir = std::env::temp_dir().join(format!("fpline-bd011-subproc-{}", std::process::id()));
             fs::create_dir_all(&sdir).expect("mkdir");
             let mk_sh = |name: &str, body: &str| -> PathBuf {
                 let p = sdir.join(name);
-                fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("write sh");
-                fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
+                place_script(&p, &format!("#!/bin/sh\n{body}\n"));
                 p
             };
             let ok_sh = mk_sh("ok.sh", "exit 0");
@@ -5009,8 +5021,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn bd013_probe_harness_drains_large_output_and_measures_outcomes() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = repo_root();
         let txt = fs::read_to_string(root.join("registries/fuzz_targets.toml")).expect("read fuzz_targets");
         let reg = parse_fuzz_registry(&txt, Some(&root)).expect("live fuzz_targets.toml must pass");
@@ -5020,8 +5030,7 @@ mod tests {
         fs::create_dir_all(&pdir).expect("mkdir probe dir");
         let mk_probe = |name: &str, body: &str| -> PathBuf {
             let p = pdir.join(name);
-            fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("write probe");
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod probe");
+            place_script(&p, &format!("#!/bin/sh\n{body}\n"));
             p
         };
 
@@ -5103,6 +5112,11 @@ mod tests {
         let (c3, cr3, to3, _, st3, r3) = run_bd013_probe_harness(&bad_exit, 2_000);
         assert_eq!((c3, cr3, to3, st3), (0, 1, 0, "FAIL"));
         assert!(r3.as_deref().is_some_and(|s| s.starts_with("probe_exit_")), "got: {r3:?}");
+
+        // A probe that cannot start says why.
+        let (c, cr, to, _, st, reason) = run_bd013_probe_harness(&pdir.join("no_such_probe"), 2_000);
+        assert_eq!((c, cr, to, st), (0, 1, 0, "FAIL"));
+        assert!(reason.as_deref().is_some_and(|s| s.starts_with("failed_to_spawn_probe: No such file")), "got: {reason:?}");
 
         // 5. Timeout watchdog kills hanging probe -> FAIL + timeout count 1.
         let hang = mk_probe("probe_hang.sh", "sleep 2");

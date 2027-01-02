@@ -91,6 +91,20 @@ fn fresh_scratch(label: &str) -> PathBuf {
     dir
 }
 
+/// Puts an executable script at `path`. This process must not open the script for writing itself: a process that
+/// another test thread starts at that moment inherits the handle, and Linux then refuses to run the script with
+/// "text file busy". So `cp` writes it.
+fn place_script(path: &Path, text: &str) {
+    let draft = path.with_extension("draft");
+    std::fs::write(&draft, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&draft, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(std::process::Command::new("cp").arg(&draft).arg(path).status().unwrap().success());
+}
+
 fn b3(data: &[u8]) -> String {
     format!("blake3:{}", hash(data).to_hex())
 }
@@ -489,12 +503,7 @@ fn exec_classify_all_five_section_44_2_outcomes_on_real_subprocesses() {
         ok_file.display(),
         ref_file.display()
     );
-    std::fs::write(&helper, body.as_bytes()).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    place_script(&helper, &body);
     let env_allow = BTreeMap::from([("TZ".into(), "UTC".into())]);
 
     let c_ok = run_binary("testlog-fixture-bin", &helper, &["ok"], &env_allow, false, Some("anc_0000".into()), None).unwrap();
@@ -1087,12 +1096,7 @@ fn crash_pack_cas_incomplete_v21_replay_and_cli_dispatch() {
     let env_file = work.join("rf.env");
     std::fs::write(&env_file, &env_line).unwrap();
     let helper = work.join("fix.sh");
-    std::fs::write(&helper, format!("#!/bin/sh\ncat '{}'\nexit 3\n", env_file.display())).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    place_script(&helper, &format!("#!/bin/sh\ncat '{}'\nexit 3\n", env_file.display()));
 
     let mut inputs = default_inputs();
     inputs.insert("bin:testlog-fixture-bin".into(), hash_binary_file(&helper).unwrap());
