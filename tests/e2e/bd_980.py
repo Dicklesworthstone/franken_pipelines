@@ -5,6 +5,7 @@ discovery paths. AC3 uses stack, doctor, gate, card, answer, page, units,
 sources, effect and denial.
 The service's filing_ceiling tests also pipe real Q-RATES-02 answers into
 --rates, using their retained synthetic evidence, without recording a live run.
+Tests whose gate replies need admitted evidence pipe them into --gate-reply.
 """
 from copy import deepcopy
 import json
@@ -217,6 +218,13 @@ def rates(answer):
         require(not matches(doc, forged), "blocked action exposed " + name)
 
 
+def gate_reply(doc, answer):
+    """A gate reply fits one published variant, and that variant names its gate."""
+    key = "gate_id" if "gate_id" in answer else "stage"
+    mutate(doc, answer, (key,))
+    require(not matches(doc, dict(answer, **{key: "GATE-UNREGISTERED"})), "unregistered gate")
+
+
 def controls(docs):
     routes = [(verb, features, role) for features, role, names in SURFACES for verb in names.split()]
     require(len(routes) == len(docs) and {row[0] for row in routes} == docs.keys(), "profile coverage")
@@ -234,6 +242,10 @@ def controls(docs):
                 satisfied_stages=0, total_stages=1, ob_m0_stop_open=False,
                 delivery_stopped=False, report_digest="1"*64, stages=[stage])
     mutate(docs["gate.check"], gate, ("overall_pass",), ("stages", 0, "selected_record_id"))
+    retained = dict(gate_id="GATE-CORE-12/M0/internal", scope="retained_t1_receipts", manifest_digest="1"*64,
+                    verified_external_receipts=1, counted=0, qualification="withheld")
+    gate_reply(docs["gate.run"], retained)
+    require(not matches(docs["gate.run"], dict(retained, counted=1)), "retained receipts earn no skill credit")
 
 
 def main():
@@ -320,6 +332,8 @@ def main():
              ("sources", 0, "latency", "expected_seconds")),
             ("effect", "effect.check", ["effect", "check", "rate_filing", "--body", '{"floor_removal":true}'],
              ("preconditions", 0, "status")),
+            *(("reply." + gate.lower().replace("-", "_"), "gate.run", ["gate", "run", gate], ("gate_id",))
+              for gate in ("GATE-RB-01", "GATE-RB-05", "GATE-DATA-04", "KA-DATA-10")),
             ("denial", "doctor.run", ["doctor"], None),
         ]:
             rc, frame, _, execution, elapsed = client.invoke(ci if path is None else op, args, verb, {}, None,
@@ -341,6 +355,9 @@ def main():
             else:
                 require(rc == 0 and frame["event"] == "result" and frame["refusal"] is None, "success")
                 mutate(docs[verb], data, path)
+                if verb == "gate.run":
+                    require(data["gate_id"] == args[-1], "another gate replied")
+                    gate_reply(docs[verb], data)
                 if stage == "doctor":
                     require(any(check["id"] == "CHK-AUTHZ-CATALOG" for check in data["checks"]), "M0 required")
                 if stage == "gate":
@@ -381,6 +398,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--rates"]:
             rates(json.load(sys.stdin))
+        elif sys.argv[1:] == ["--gate-reply"]:
+            gate_reply(json.loads((CATALOG / "outputs.json").read_bytes())["gate.run"], json.load(sys.stdin))
         else:
             sys.exit(main())
     except (AssertionError, KeyError, TypeError, ValueError, OSError, IndexError) as exc:
