@@ -60,15 +60,37 @@ NEGATIVE_CASES = [
 ]
 
 
-def parse_lock_closure(lock_path: Path, root_crates: list[str]) -> tuple[list[str], list[str]]:
-    """Compute exact transitive production dependency closure from Cargo.lock."""
-    data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+def read_toml(path: Path) -> dict:
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def production_dependencies(manifest: dict) -> set[str]:
+    """What a crate's own manifest links outside its tests: every table but `dev-dependencies`, optional ones too."""
+    tables = [manifest, *manifest.get("target", {}).values()]
+    return {
+        spec.get("package", key) if isinstance(spec, dict) else key
+        for table in tables
+        for kind in ("dependencies", "build-dependencies")
+        for key, spec in table.get(kind, {}).items()
+    }
+
+
+def production_closure(root: Path, root_crates: list[str]) -> tuple[list[str], list[str]]:
+    """Compute the transitive production dependency closure.
+
+    Cargo.lock also lists this workspace's dev-dependencies, so our own crates are read from their manifests.
+    """
     deps_by_pkg: dict[str, set[str]] = {}
-    for pkg in data.get("package", []):
-        name = pkg["name"]
-        edges = deps_by_pkg.setdefault(name, set())
+    for pkg in read_toml(root / "Cargo.lock")["package"]:
+        edges = deps_by_pkg.setdefault(pkg["name"], set())
         for dep in pkg.get("dependencies", []):
             edges.add(dep.split()[0])
+    for member in read_toml(root / "Cargo.toml")["workspace"]["members"]:
+        manifest = read_toml(root / member / "Cargo.toml")
+        name, linked = manifest["package"]["name"], production_dependencies(manifest)
+        if not linked <= deps_by_pkg[name]:
+            raise ValueError(f"Cargo.lock lacks {sorted(linked - deps_by_pkg[name])} of {name}")
+        deps_by_pkg[name] = linked
 
     visited: set[str] = set()
     queue = deque(root_crates)
@@ -134,9 +156,8 @@ def main() -> int:
 
     binary, log_path = Path(sys.argv[1]), Path(sys.argv[2])
     bin_pin = tl.blake3_file(str(binary))
-    lock_path = ROOT / "Cargo.lock"
-    cli_closure, cli_forbidden = parse_lock_closure(lock_path, ["fpline-cli", "fpline-registry"])
-    ci_closure, ci_forbidden = parse_lock_closure(lock_path, ["xtask", "fpline-registry"])
+    cli_closure, cli_forbidden = production_closure(ROOT, ["fpline-cli", "fpline-registry"])
+    ci_closure, ci_forbidden = production_closure(ROOT, ["xtask", "fpline-registry"])
 
     cli_manifest_dig = tl.blake3_bytes(tl.canonical_json({"roots": ["fpline-cli", "fpline-registry"], "closure": cli_closure}).encode("utf-8"))
     ci_manifest_dig = tl.blake3_bytes(tl.canonical_json({"roots": ["xtask", "fpline-registry"], "closure": ci_closure}).encode("utf-8"))
