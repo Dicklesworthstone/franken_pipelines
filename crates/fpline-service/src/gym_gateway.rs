@@ -301,9 +301,7 @@ impl Gateway {
         let mut bytes = Vec::new();
         let mut part = [0; 8192];
         loop {
-            socket
-                .set_read_timeout(Some(remaining()?))
-                .map_err(|_| 505u16)?;
+            unix_peer::renew_read_timeout(&socket, remaining()?).map_err(|_| 505u16)?;
             let n = socket.read(&mut part).map_err(|_| 505u16)?;
             if n == 0 {
                 break;

@@ -2905,7 +2905,7 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     let mut buf = [0; 8192];
     loop {
         let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
-        stream.set_read_timeout(Some(remaining)).ok()?;
+        fpline_runtime::unix_peer::renew_read_timeout(stream, remaining).ok()?;
         let n = stream.read(&mut buf).ok()?;
         if n == 0 { break; }
         if bytes.last() == Some(&b'\n') || bytes.len() + n > json::MAX_BYTES + 1 {
@@ -3599,6 +3599,23 @@ mod tests {
             assert_eq!(env.refusal().unwrap().code(), code);
             assert!(env.next_actions().is_empty());
         }
+    }
+
+    #[test]
+    fn a_complete_reply_counts_after_the_daemon_has_closed() {
+        let inv = parse_daemon_command(&["anchor", "show", "--peer-uid", "1000"]).unwrap().unwrap();
+        let reply = Envelope::result("anchor.show", None, Mode::Shadow, BTreeMap::new()).unwrap();
+        let mut bytes = json::encode(&JsonValue::Object(BTreeMap::from([
+            ("exit".into(), JsonValue::unsigned(0)),
+            ("envelope".into(), reply.to_value().unwrap()),
+            ("human".into(), JsonValue::string("message")),
+        ]))).unwrap();
+        bytes.push(b'\n');
+        let (mut daemon, mut client) = UnixStream::pair().unwrap();
+        daemon.write_all(&bytes).unwrap();
+        drop(daemon);
+        let outcome = read_daemon_reply(&mut client, &inv).expect("the whole reply was sent before the close");
+        assert_eq!((outcome.exit, outcome.human.as_str()), (ExitCode::Ok, "message"));
     }
 
     #[test]

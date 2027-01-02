@@ -7,6 +7,7 @@
 
 use std::io;
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 /// Return the connected peer's kernel-reported effective UID.
 ///
@@ -55,6 +56,20 @@ pub fn current_process_uid() -> io::Result<u32> {
     blocking_peer_uid(&mut local)
 }
 
+/// Limit the next read of a reply to what is left of a deadline.
+///
+/// macOS refuses `SO_RCVTIMEO` with `EINVAL` once both directions are shut, which
+/// they are after a peer has replied and closed, while the reply is still in the
+/// buffer. No read can block in that state: it returns what is left, then the end
+/// of the stream. A zero duration is refused without an OS error and stays one.
+pub fn renew_read_timeout(stream: &UnixStream, remaining: Duration) -> io::Result<()> {
+    const EINVAL: i32 = 22;
+    match stream.set_read_timeout(Some(remaining)) {
+        Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(EINVAL) => Ok(()),
+        result => result,
+    }
+}
+
 #[cfg(all(
     test,
     any(
@@ -70,7 +85,20 @@ mod tests {
     use std::io::{Read, Write};
     use std::sync::mpsc;
     use std::thread;
-    use std::time::Duration;
+
+    #[test]
+    fn a_reply_outlives_the_peer_that_sent_it() {
+        let (mut reader, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(b"reply").unwrap();
+        drop(peer);
+        let mut bytes = [0u8; 3];
+        for expected in [&b"rep"[..], b"ly", b""] {
+            renew_read_timeout(&reader, Duration::from_secs(2)).unwrap();
+            let n = reader.read(&mut bytes).unwrap();
+            assert_eq!(&bytes[..n], expected);
+        }
+        assert!(renew_read_timeout(&reader, Duration::ZERO).is_err());
+    }
 
     #[test]
     fn credential_lookup_preserves_blocking_socket_reads() {
