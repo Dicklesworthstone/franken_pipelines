@@ -21,7 +21,7 @@ pub(super) fn native_runner(target: &str) -> Option<(&'static str, &'static str)
     }
 }
 
-const DRIVER_PIN: &str = "blake3:fb218a11b7d92d32d0df66b1adca4559f845b1de15b9a00a903b41e5c0c65e58";
+const DRIVER_PIN: &str = "blake3:7d30a9fb5313ff0103a0997f522b9fa4f317ea5caff657125a04c2285ced1813";
 const AGGREGATE_PIN: &str =
     "blake3:5d3efbf7b489e533e80aa87914ffef507c805dd4706b1fcee2575710848a1264";
 const DEBUG_PIN: &str = "blake3:23d687ce0a0c1dc334d0da576dcfe6f4551cf72009e017f50acc387a7a0414f9";

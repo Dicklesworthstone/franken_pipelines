@@ -844,9 +844,10 @@ def check_dsr_snapshot_guard(workdir: Path) -> None:
     env.pop("DSR_TARGET_TRIPLE", None)
     env.update(BD008_TEST_TRACE=str(trace), PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
                CARGO_BUILD_TARGET=target, CARGO_TARGET_DIR="target")
-    for tool, status in (("rustup", 0), ("cargo", 73)):
+    # Under dsr's private CARGO_HOME the real rustup installs the toolchain, then fails on its self-update.
+    for tool, ending in (("rustup", 'case " $* " in *" --no-self-update "*) exit 0 ;; esac\nexit 1'), ("cargo", "exit 73")):
         sentinel = bin_dir / tool
-        sentinel.write_text(f'#!/bin/sh\nprintf "%s\\n" {tool} >> "$BD008_TEST_TRACE"\nexit {status}\n', encoding="utf-8")
+        sentinel.write_text(f'#!/bin/sh\nprintf "%s\\n" {tool} >> "$BD008_TEST_TRACE"\n{ending}\n', encoding="utf-8")
         sentinel.chmod(0o700)
 
     def lane(name: str, *, dsr: bool = True, missing: tuple = (), changed: str | None = None):
