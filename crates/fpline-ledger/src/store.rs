@@ -13,7 +13,7 @@ use fpline_formats::json::{self, Value as JsonValue};
 use fpline_formats::trench_m1::MeasVintageDelta;
 use fpline_runtime::budget::RuntimeRefusal;
 use fpline_runtime::storage::{
-    BackendManifest, DurabilityClass, DurableFs, IntegrityCheck, OsDurableFs, PersistFault,
+    BackendManifest, DurabilityClass, DurableFs, HeldLock, IntegrityCheck, OsDurableFs, PersistFault,
     publish_durable_with_fs,
 };
 use fpline_time::TimeEvidence;
@@ -353,7 +353,7 @@ fn include_sources(contexts: &mut BTreeSet<ContextId>, batch: &LedgerBatch) {
 }
 
 struct WriterLock {
-    _store_lock: fs::File,
+    _store_lock: HeldLock,
     #[cfg(unix)]
     pinned_root_id: (u64, u64),
     #[cfg(unix)]
@@ -518,7 +518,7 @@ impl LedgerStore {
                 detail: format!("refusing non-regular ledger lock `{}`", lock_path.display()),
             });
         }
-        lock_file.try_lock().map_err(|_| LedgerError::StoreLocked {
+        let lock_file = HeldLock::exclusive(lock_file).map_err(|_| LedgerError::StoreLocked {
             path: root_dir.display().to_string(),
         })?;
         #[cfg(unix)]

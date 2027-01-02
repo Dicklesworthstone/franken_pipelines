@@ -21,7 +21,8 @@ use fpline_formats::erb::{
 };
 use fpline_formats::merkle::CHUNK_SIZE;
 use fpline_runtime::storage::{
-    DurabilityClass, DurableFs as _, FlushMode, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
+    DurabilityClass, DurableFs as _, FlushMode, HeldLock, IntegrityCheck, OsDurableFs,
+    publish_durable_with_fs,
 };
 use fpline_time::ZoneDatabase;
 use fpline_time::chicago::{CHICAGO_TZIF_BYTES, pinned_chicago_zones};
@@ -1129,18 +1130,18 @@ pub type ProjectionRebuild<'a> = dyn Fn(&Path, &EvidenceRecoveryBundle) -> Resul
 
 // One destination holds one ledger and one vault. Hold the directory itself
 // across the emptiness check and publication so there is no lock file to copy.
-fn lock_destination(dir: &Path) -> Result<fs::File, RecoveryError> {
+fn lock_destination(dir: &Path) -> Result<HeldLock, RecoveryError> {
     let file = fs::File::open(dir)
         .map_err(|e| RecoveryError::Io(format!("open recovery directory {}: {e}", dir.display())))?;
-    file.try_lock()
+    let lock = HeldLock::exclusive(file)
         .map_err(|e| RecoveryError::Io(format!("lock recovery directory {}: {e}", dir.display())))?;
-    check_locked_directory(dir, &file)?;
-    Ok(file)
+    check_locked_directory(dir, &lock)?;
+    Ok(lock)
 }
 
 fn lock_existing_backup(
     dir: &Path, sync: impl FnOnce(&Path) -> Result<(), RecoveryError>,
-) -> Result<fs::File, RecoveryError> {
+) -> Result<HeldLock, RecoveryError> {
     let lock = lock_destination(dir)?;
     // A previous mkdir can remain visible after its parent sync failed.
     // Persist the name before resuming or acknowledging this copy. Do not
@@ -2248,8 +2249,14 @@ fn inspect_destination(
 pub struct RestoreSource {
     dir: PathBuf,
     artifact: PreparedErbArtifact,
-    directory: fs::File,
-    unpublished: bool,
+    directory: SourceDirectory,
+}
+
+/// A published source is only held open. An unpublished one is also locked
+/// against its publisher.
+enum SourceDirectory {
+    Published(fs::File),
+    Unpublished(HeldLock),
 }
 
 /// Admission for consumers that must represent a transfer outcome. The
@@ -2269,7 +2276,7 @@ impl RestoreSource {
             let directory = pin_published_directory(&dir)?;
             let artifact = load_bundle_by_id_or_digest(&dir, needle)?;
             check_published_directory(&dir, &directory)?;
-            return Ok(Self { dir, artifact, directory, unpublished: false });
+            return Ok(Self { dir, artifact, directory: SourceDirectory::Published(directory) });
         };
         if parse_hex32(needle).is_none() {
             return Err(RecoveryError::Io("unpublished recovery requires the full bundle digest".into()));
@@ -2281,7 +2288,7 @@ impl RestoreSource {
         let artifact = load_frame_in(&pending, needle)?;
         check_pending_frame(&pending, &artifact)?;
         check_locked_directory(&dir, &lock)?;
-        Ok(Self { dir, artifact, directory: lock, unpublished: true })
+        Ok(Self { dir, artifact, directory: SourceDirectory::Unpublished(lock) })
     }
 
     pub fn artifact(&self) -> &PreparedErbArtifact {
@@ -2289,7 +2296,7 @@ impl RestoreSource {
     }
 
     pub fn is_unpublished(&self) -> bool {
-        self.unpublished
+        matches!(self.directory, SourceDirectory::Unpublished(_))
     }
 
     /// Keep the source read-only. A missing file in a staged transfer must
@@ -2452,7 +2459,10 @@ where
     let id = bundle.erb_id()?;
     let detached;
     let held = if let Some(selected) = source {
-        &selected.directory
+        match &selected.directory {
+            SourceDirectory::Published(file) => file,
+            SourceDirectory::Unpublished(lock) => lock,
+        }
     } else {
         detached = pin_published_directory(&norm_backup)?;
         &detached

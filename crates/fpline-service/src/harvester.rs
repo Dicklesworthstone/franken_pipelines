@@ -38,7 +38,7 @@ use fpline_harvest::governor::{
 use fpline_ledger::{ContextId, DeltaRecord, HeadWitness, LedgerStore};
 use fpline_object::{CasStore, RawProvenance};
 use fpline_runtime::storage::{
-    DurabilityClass, DurableFs, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
+    DurabilityClass, DurableFs, HeldLock, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
@@ -357,7 +357,7 @@ pub struct HarvesterEngine {
     cas: CasStore,
     ledger: Option<LedgerStore>,
     governor: Governor,
-    worker_lock: fs::File,
+    worker_lock: HeldLock,
     stack_lock_digest: Digest,
     validators: BTreeMap<String, fpline_harvest::plan_codec::CachedHttpValidator>,
     robots_cache: BTreeMap<String, (Digest, i64, fpline_harvest::robots::RobotsRules)>,
@@ -370,7 +370,7 @@ impl HarvesterEngine {
             .ok_or_else(|| "missing harvester dir".to_owned())?;
         // Outbox mode shares the daemon's directory, but never another worker's checkpoint.
         let worker_lock = fs::File::open(&harv_dir).map_err(|e| format!("open worker directory: {e}"))?;
-        worker_lock.try_lock().map_err(|e| format!("harvester governor already in use: {e}"))?;
+        let worker_lock = HeldLock::exclusive(worker_lock).map_err(|e| format!("harvester governor already in use: {e}"))?;
         let cas = CasStore::open(config.data_dir.join("cas")).map_err(|e| format!("open cas: {e}"))?;
         let ledger = if config.outbox_mode {
             let _ = crate::daemon::ensure_harvester_dir(&config.data_dir, Some("outbox"), true)?;

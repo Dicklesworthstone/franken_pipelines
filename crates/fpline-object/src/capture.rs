@@ -11,7 +11,7 @@ use fpline_core::{
     hash::{Hasher, hash},
 };
 use fpline_formats::frame::{self, VersionPolicy};
-use fpline_runtime::storage::OsDurableFs;
+use fpline_runtime::storage::{HeldLock, OsDurableFs};
 
 pub const FMT_ORACLE_INDEX_KIND: u16 = 0x0AC1;
 pub const ORACLE_INDEX_VERSION: VersionPolicy = VersionPolicy::initial();
@@ -578,7 +578,11 @@ pub fn inspect_capture(
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(fpline_runtime::storage::unix_nofollow_nonblock_flags());
     }
-    let lock = options.open(&lock_path).map_err(io)?;
+    let lock = HeldLock::shared(options.open(&lock_path).map_err(io)?).map_err(|_| {
+        OracleError::StoreLocked {
+            path: lock_path.display().to_string(),
+        }
+    })?;
     let check_identity = || {
         let current = fs::symlink_metadata(root).map_err(io)?;
         let named = fs::symlink_metadata(&lock_path).map_err(io)?;
@@ -599,10 +603,6 @@ pub fn inspect_capture(
         }
         Ok(())
     };
-    lock.try_lock_shared()
-        .map_err(|_| OracleError::StoreLocked {
-            path: lock_path.display().to_string(),
-        })?;
     check_identity()?;
     let read_index = || {
         OsDurableFs::new()

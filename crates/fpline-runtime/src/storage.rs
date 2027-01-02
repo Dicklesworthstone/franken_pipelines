@@ -18,6 +18,46 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+/// A locked file or directory. Dropping it unlocks it, because closing it may not: a subprocess
+/// that another thread is starting keeps a copy of the handle, and the lock with it, until it
+/// runs its program.
+#[derive(Debug)]
+pub struct HeldLock(File);
+
+impl HeldLock {
+    /// Lock `file` for this holder alone, without waiting.
+    ///
+    /// # Errors
+    /// Another holder has the lock, or the system refused it.
+    pub fn exclusive(file: File) -> Result<Self, fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+
+    /// Lock `file` together with other shared holders, without waiting.
+    ///
+    /// # Errors
+    /// An exclusive holder has the lock, or the system refused it.
+    pub fn shared(file: File) -> Result<Self, fs::TryLockError> {
+        file.try_lock_shared()?;
+        Ok(Self(file))
+    }
+}
+
+impl std::ops::Deref for HeldLock {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Durability class for a published file (§39.3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum DurabilityClass {

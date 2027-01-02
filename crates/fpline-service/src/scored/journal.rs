@@ -3,6 +3,7 @@
 //! acknowledgement invalidates the in-memory engine until reopen.
 use super::*;
 use fpline_core::hash::hash;
+use fpline_runtime::storage::HeldLock;
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
@@ -93,7 +94,7 @@ pub struct PrivateJournal {
     root: PathBuf,
     owner: u32,
     count: u64,
-    _lease: File,
+    _lease: HeldLock,
 }
 impl PrivateJournal {
     pub fn open(root: &Path) -> Result<Self> {
@@ -113,7 +114,7 @@ impl PrivateJournal {
             .mode(0o600)
             .open(&path)
             .map_err(io_error)?;
-        lease.try_lock().map_err(|_| Error::Busy)?;
+        let lease = HeldLock::exclusive(lease).map_err(|_| Error::Busy)?;
         let mut count = 0u64;
         let mut end = 0u64;
         let mut pending = BTreeMap::new();

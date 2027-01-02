@@ -32,7 +32,7 @@ pub struct VerifiedOracle {
 /// Content-addressed oracle repository backed by `fpline-object::CasStore`.
 pub struct OracleStore {
     root_dir: PathBuf,
-    _store_lock: File,
+    store_lock: File,
     #[cfg(unix)]
     pinned_root_id: (u64, u64),
     #[cfg(unix)]
@@ -43,6 +43,14 @@ pub struct OracleStore {
     active_version: BTreeMap<String, u32>,
     fixture_budget_bytes: u64,
     fixture_used_bytes: u64,
+}
+
+/// Closing the lock file may not unlock it: a subprocess that another thread is starting keeps a
+/// copy of the handle, and the lock with it, until it runs its program.
+impl Drop for OracleStore {
+    fn drop(&mut self) {
+        let _ = self.store_lock.unlock();
+    }
 }
 
 impl OracleStore {
@@ -163,7 +171,7 @@ impl OracleStore {
         let cas = CasStore::open(&root_dir)?;
         let mut store = Self {
             root_dir,
-            _store_lock: lock_file,
+            store_lock: lock_file,
             #[cfg(unix)]
             pinned_root_id,
             #[cfg(unix)]
