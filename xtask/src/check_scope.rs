@@ -578,13 +578,26 @@ struct ConsumerBead {
     text: String,
 }
 
+/// Label of the beads for the project's website. The website belongs to no milestone.
+const WEBSITE_LABEL: &str = "website";
+
 #[derive(Debug, Default)]
 struct ConsumerCatalog {
     beads: BTreeMap<String, ConsumerBead>,
+    /// Plan IDs of the website beads, which cannot be a crate's author or consumer.
+    website: BTreeSet<String>,
     dependencies: BTreeMap<String, Vec<String>>,
 }
 
 impl ConsumerCatalog {
+    fn bead(&self, role: &str, id: &str) -> Result<&ConsumerBead, String> {
+        self.beads.get(id).ok_or_else(|| if self.website.contains(id) {
+            format!("{role} {id} is a website bead, which belongs to no milestone")
+        } else {
+            format!("{role} {id} is absent from the checked-in bead export")
+        })
+    }
+
     fn ancestors<'a>(&'a self, consumer: &'a str) -> BTreeSet<&'a str> {
         let mut visited = BTreeSet::new();
         let mut pending = vec![consumer];
@@ -628,15 +641,27 @@ fn parse_consumer_catalog(text: &str) -> Result<ConsumerCatalog, String> {
         }
 
         let Some(plan_id) = row.get("external_ref").and_then(JsonValue::as_str).filter(|id| is_bead_id(id)) else { continue };
-        let mut milestones = row.get("labels").and_then(JsonValue::as_array).into_iter().flatten()
-            .filter_map(JsonValue::as_str).filter_map(|label| Milestone::parse(&label.to_ascii_uppercase()));
-        let milestone = milestones.next().ok_or_else(|| format!("checked-in bead {plan_id} lacks its milestone"))?;
+        let labels = row.get("labels").and_then(JsonValue::as_array).into_iter().flatten()
+            .filter_map(JsonValue::as_str).collect::<Vec<_>>();
+        let ambiguous = || format!("checked-in bead {plan_id} has ambiguous identity or milestone");
+        let mut milestones = labels.iter().filter_map(|label| Milestone::parse(&label.to_ascii_uppercase()));
+        let Some(milestone) = milestones.next() else {
+            if !labels.contains(&WEBSITE_LABEL) {
+                return Err(format!("checked-in bead {plan_id} lacks its milestone"));
+            }
+            if catalog.beads.contains_key(plan_id) || !catalog.website.insert(plan_id.to_owned()) {
+                return Err(ambiguous());
+            }
+            continue;
+        };
         let text = ["title", "description", "acceptance_criteria", "acceptance", "design", "notes"]
             .into_iter().filter_map(|field| row.get(field).and_then(JsonValue::as_str))
             .collect::<Vec<_>>().join("\n").to_ascii_lowercase();
         let bead = ConsumerBead { tracker_id: tracker_id.to_owned(), milestone, text };
-        if milestones.next().is_some() || catalog.beads.insert(plan_id.to_owned(), bead).is_some() {
-            return Err(format!("checked-in bead {plan_id} has ambiguous identity or milestone"));
+        if milestones.next().is_some() || catalog.website.contains(plan_id)
+            || catalog.beads.insert(plan_id.to_owned(), bead).is_some()
+        {
+            return Err(ambiguous());
         }
     }
     if catalog.beads.is_empty() {
@@ -668,18 +693,16 @@ fn eligible_consumer(
     contract: &str, catalog: &ConsumerCatalog, crate_name: &str, first_ship: Milestone,
 ) -> Result<String, String> {
     let ConsumerDeclaration { plan_id: id, tracker_id, authors } = extract_consumer_declaration(contract)?;
-    let bead = catalog.beads.get(id)
-        .ok_or_else(|| format!("consumer {id} is absent from the checked-in bead export"))?;
+    let bead = catalog.bead("consumer", id)?;
     if tracker_id.is_some_and(|key| key != bead.tracker_id) {
         return Err(format!("consumer {id} does not match tracker ID {}", bead.tracker_id));
     }
     if bead.milestone != first_ship {
         return Err(format!("consumer {id} is {}, but the crate first ships at {first_ship}", bead.milestone));
     }
-    let author_trackers = authors.iter().map(|author| {
-        catalog.beads.get(*author).map(|bead| bead.tracker_id.as_str())
-            .ok_or_else(|| format!("authoring bead {author} is absent from the checked-in bead export"))
-    }).collect::<Result<BTreeSet<_>, _>>()?;
+    let author_trackers = authors.iter()
+        .map(|author| catalog.bead("authoring bead", author).map(|bead| bead.tracker_id.as_str()))
+        .collect::<Result<BTreeSet<_>, _>>()?;
     let ancestors = catalog.ancestors(&bead.tracker_id);
     if ancestors.is_disjoint(&author_trackers) {
         return Err(format!("consumer {id} has no dependency path to an authoring bead of {crate_name}"));
@@ -1600,6 +1623,39 @@ mod tests {
             .unwrap_err().contains("ambiguous identity or milestone"));
         assert!(parse_consumer_catalog(&SAMPLE_CONSUMERS.replace("\"BD-012\"", "\"BD-001\""))
             .unwrap_err().contains("ambiguous identity or milestone"));
+    }
+
+    #[test]
+    fn website_beads_need_no_milestone_and_cannot_be_consumers() {
+        // It mentions the crate and depends on its author, so only being a website bead rules it out.
+        let site = concat!(
+            r#"{"id":"fpl-bd-1047-site","external_ref":"BD-1047","labels":["national-twin","website"],"description":"fpline-core","dependencies":[{"issue_id":"fpl-bd-1047-site","depends_on_id":"fpl-bd-012-odd","type":"blocks"}]}"#, "\n",
+        );
+        let catalog = parse_consumer_catalog(&format!("{SAMPLE_CONSUMERS}{site}")).unwrap();
+        let check = |author, id| eligible_consumer(
+            &format!("- Authoring bead: {author}\n- Earliest consuming bead: {id}"),
+            &catalog, "fpline-core", Milestone::M0,
+        );
+        assert_eq!(check("BD-012", "BD-013").unwrap(), "BD-013");
+        assert!(check("BD-012", "BD-1047").unwrap_err().contains("consumer BD-1047 is a website bead"));
+        assert!(check("BD-1047", "BD-013").unwrap_err().contains("authoring bead BD-1047 is a website bead"));
+
+        let refusal = |rows: &str| parse_consumer_catalog(rows).unwrap_err();
+        // Only the website label excuses a missing milestone.
+        for labels in ["[]", "[\"national-twin\"]", "[\"websites\"]"] {
+            let row = site.replace("[\"national-twin\",\"website\"]", labels);
+            assert!(refusal(&format!("{SAMPLE_CONSUMERS}{row}")).contains("BD-1047 lacks its milestone"), "{labels}");
+        }
+        // A website bead that also claims a milestone is an ordinary bead of that milestone.
+        let both = site.replace("\"website\"]", "\"website\",\"m1\"]");
+        let catalog_of_both = parse_consumer_catalog(&format!("{SAMPLE_CONSUMERS}{both}")).unwrap();
+        assert_eq!(catalog_of_both.beads["BD-1047"].milestone, Milestone::M1);
+        // One plan ID still names one bead, whichever row comes first.
+        let taken = site.replace("BD-1047", "BD-013");
+        let twice = format!("{site}{}", site.replace("fpl-bd-1047-site", "fpl-bd-1047-again"));
+        for rows in [format!("{SAMPLE_CONSUMERS}{taken}"), format!("{taken}{SAMPLE_CONSUMERS}"), format!("{SAMPLE_CONSUMERS}{twice}")] {
+            assert!(refusal(&rows).contains("ambiguous identity or milestone"));
+        }
     }
 
     #[test]
