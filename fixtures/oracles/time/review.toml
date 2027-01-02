@@ -14,7 +14,7 @@ cycle = "ID1"
 field = "it_bumping"
 pack_value = "yes"
 plan_value = "yes_with_epsq"
-note = "The order's Table 8 and appendix say only 'bumpable'. The order never mentions EPSQ. Plan section 9.3 cites both the order and the Shoshone tariff, so the qualifier can only come from the tariff."
+note = "The order's Table 8 and appendix say only 'bumpable'. The order does not use the name EPSQ. Its footnote 132 (80 FR 23210) works the same arithmetic, but for a firm shipper's own intraday increase, and 80 FR 23217 repeats a commenter's words, 'elapsed pro-rata flow'. Neither says what a bumped interruptible shipper keeps. Plan section 9.3 cites both the order and the Shoshone tariff; the tariff has not been read."
 ruling = ""
 ruled_by = ""
 
