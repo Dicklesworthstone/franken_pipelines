@@ -211,7 +211,7 @@ formats_tests() {
 
 xtask_tests() {
     test "$BD004_REQUIRE_CARGO_DENY" = 1 && command -v cargo-deny >/dev/null 2>&1 &&
-    cargo test "${cargo_flags[@]}" -p xtask
+    cargo test "${cargo_flags[@]}" -p xtask --no-fail-fast
 }
 
 if run_check check-roster roster_gate &&
