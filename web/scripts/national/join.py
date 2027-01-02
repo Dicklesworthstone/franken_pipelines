@@ -278,7 +278,10 @@ def joined(n, measured, twin, sources, folder):
         g = int(c.group[node])
         at, place = albers(*s["at"]), number[g]
         if place in cut:
-            place, link = build.lifted(c, places, runs, run, cut[place], g, link, 0, lambda j: build.away(c, j, s["at"]))
+            off = lambda j: build.away(c, j, s["at"])
+            place, other = build.lifted(c, places, runs, run, cut[place], g, link, 0, off)
+            if other != link:
+                link, metres = other, off(other)
         pumping[place] = 1  # a station, with no power listed
         listed.append({"name": s["said"], "company": c.lines[c.links[link][0]].operator, "x": round(at[0] / UNIT), "y": round(at[1] / UNIT), "from": s["from"], "link": G + int(link), "metres": round(metres), "place": P + int(place)})
     flow_out |= {

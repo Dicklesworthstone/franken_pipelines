@@ -100,10 +100,10 @@ test("gas that the border reports leave out is what both states' own accounts ar
 test("a size says whether it is listed, its owner’s own or a common one, and the miles of each are the ones the page gives", () => {
   const sized: Record<string, number> = {}, listed: Record<string, number> = {};
   for (let i = 0; i < net.links; i++) {
-    // Canada's are from papers on the line, or as wide as its gas needs.
-    if (!(inCanada(i) ? [7, 8] : [0, 1, 2, 3, 4, 5, 6]).includes(net.known[i]!)) throw Error(`link ${i} doesn't say where its size is from`);
-    if (inCanada(i)) continue;
     const l = LAYERS[net.layer[i]!]!;
+    // Canada's are from papers on the line, or as wide as its gas needs. Only gas lines have a size from a federal approval or a map, and only crude lines have the pipe that their company files.
+    if (!(inCanada(i) ? [7, 8] : l === "gas" ? [0, 1, 2, 3, 4, 5, 6] : l === "crude" ? [0, 1, 2, 3, 4, 9] : [0, 1, 2, 3, 4]).includes(net.known[i]!)) throw Error(`link ${i} doesn't say where its size is from`);
+    if (inCanada(i)) continue;
     sized[l] = (sized[l] ?? 0) + (net.known[i] ? net.miles[i]! : 0) / 1000;
     listed[l] = (listed[l] ?? 0) + (onList(net.known[i]!) ? net.miles[i]! : 0) / 1000;
   }
@@ -285,7 +285,9 @@ test("moving marks pass from link to link along a run without a jump", () => {
   for (const links of byRun.values()) {
     if (links.length < 4) continue;
     looked++;
-    const spans = links.map((i) => (now.flow[i]! >= 0 ? [at[i]!, at[i]! + lengths[i]!] : [at[i]! - lengths[i]!, at[i]!])).sort((p, q) => p[0]! - q[0]!);
+    // Where no gas moves, the count goes the way that the run is numbered.
+    const ahead = (i: number) => (now.flow[i] ? now.flow[i]! > 0 : !flow.sign[i]);
+    const spans = links.map((i) => (ahead(i) ? [at[i]!, at[i]! + lengths[i]!] : [at[i]! - lengths[i]!, at[i]!])).sort((p, q) => p[0]! - q[0]!);
     for (let k = 1; k < spans.length; k++) expect(Math.abs(spans[k]![0]! - spans[k - 1]![1]!)).toBeLessThan(0.02);
   }
   expect(looked).toBeGreaterThan(100);
