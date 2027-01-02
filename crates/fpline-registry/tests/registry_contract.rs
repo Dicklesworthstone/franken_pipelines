@@ -812,10 +812,13 @@ fn registry_check_cli_accepts_non_utf8_path_on_unix() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/registry");
     let src_bytes = std::fs::read(root.join("units/input.toml")).unwrap();
 
+    // macOS can't store a name that isn't UTF-8, so no such file exists there to load.
+    let stores_any_name = cfg!(not(target_os = "macos"));
     let mut fname = format!("fpline-registry-nonutf8-{}-", std::process::id()).into_bytes();
     fname.extend_from_slice(b"\xff-units.toml");
     let non_utf8_path = std::env::temp_dir().join(OsStr::from_bytes(&fname));
-    std::fs::write(&non_utf8_path, &src_bytes).unwrap();
+    let written = std::fs::write(&non_utf8_path, &src_bytes);
+    assert_eq!(written.is_ok(), stores_any_name, "{written:?}");
 
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -833,9 +836,15 @@ fn registry_check_cli_accepts_non_utf8_path_on_unix() {
 
     let stdout = String::from_utf8(out).unwrap();
     let stderr = String::from_utf8(err).unwrap();
-    assert_eq!(code, 0, "non-UTF-8 path must load cleanly: {stderr}");
-    assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
-    assert_eq!(stdout, format!("{}\n", digest("units")));
+    if stores_any_name {
+        assert_eq!(code, 0, "non-UTF-8 path must load cleanly: {stderr}");
+        assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
+        assert_eq!(stdout, format!("{}\n", digest("units")));
+    } else {
+        assert_eq!(code, 2, "a file that can't be opened is refused: {stderr}");
+        assert!(stderr.contains("-units.toml: "), "stderr names the file: {stderr}");
+        assert!(stdout.is_empty(), "unexpected stdout: {stdout}");
+    }
 
     // Non-UTF-8 option value must still fail closed with exit 2 and UTF-8 diagnostic.
     let mut bad_out = Vec::new();

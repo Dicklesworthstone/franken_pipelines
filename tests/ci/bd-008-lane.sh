@@ -45,7 +45,7 @@ if [[ ${CARGO_BUILD_TARGET:-$target} != "$target" ]]; then
     echo "CARGO_BUILD_TARGET differs from the selected lane $target" >&2
     exit 1
 fi
-# The tests run python3 and bash by name. dsr's PATH on macOS finds Apple's Python 3.9 and bash 3.2.
+# The tests run python3 by name, and dsr's PATH on macOS finds Apple's Python 3.9.
 if [[ "$target" == aarch64-apple-darwin ]]; then export PATH="/opt/homebrew/bin:$PATH"; fi
 if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
     echo 'BD-008 requires python3 to be Python 3.11 or later' >&2
