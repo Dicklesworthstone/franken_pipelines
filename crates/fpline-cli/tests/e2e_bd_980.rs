@@ -23,10 +23,13 @@ fn installed_output_contracts() -> Result<(), Box<dyn std::error::Error>> {
         .parent()
         .ok_or("missing project root")?;
     let cli = Path::new(env!("CARGO_BIN_EXE_fpline")).canonicalize()?;
-    let daemon = PathBuf::from(
-        env::var_os("FPLINED_BIN").ok_or("supply the same candidate's M0 FPLINED_BIN")?,
-    )
-    .canonicalize()?;
+    // `cargo test -p fpline-service -p fpline-cli` builds the daemon beside the CLI.
+    let supplied = env::var_os("FPLINED_BIN").map(PathBuf::from);
+    let built_together = supplied.is_none();
+    let daemon = supplied
+        .unwrap_or_else(|| cli.with_file_name("fplined"))
+        .canonicalize()
+        .map_err(|e| format!("supply the same candidate's M0 FPLINED_BIN: {e}"))?;
     let dir = env::temp_dir().join(format!(
         "fpl980-{}-{}",
         std::process::id(),
@@ -46,7 +49,7 @@ fn installed_output_contracts() -> Result<(), Box<dyn std::error::Error>> {
         let expected = env::var(format!("{var}_BLAKE3"));
         match expected {
             Ok(expected) => assert_eq!(pin, expected, "candidate changed for {name}"),
-            Err(env::VarError::NotPresent) if name == "fpline" => {}
+            Err(env::VarError::NotPresent) if name == "fpline" || built_together => {}
             Err(_) => return Err(format!("supply {var}_BLAKE3 from the candidate build").into()),
         }
         cmd.env(&var, path).env(format!("{var}_BLAKE3"), &pin);
@@ -79,7 +82,19 @@ fn installed_output_contracts() -> Result<(), Box<dyn std::error::Error>> {
     );
     steps.extend(
         [
-            "stack", "doctor", "gate", "card", "answer", "page", "units", "sources", "effect",
+            "stack",
+            "doctor",
+            "gate",
+            "card",
+            "answer",
+            "page",
+            "units",
+            "sources",
+            "effect",
+            "reply.gate_rb_01",
+            "reply.gate_rb_05",
+            "reply.gate_data_04",
+            "reply.ka_data_10",
             "denial",
         ]
         .map(String::from),
