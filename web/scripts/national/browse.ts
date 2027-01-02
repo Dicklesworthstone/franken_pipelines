@@ -528,12 +528,18 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     const filled = await enter(), barrels = (said: string) => Number(said.match(/Oil moving ([\d,]+) barrels a day Simulated/i)?.[1]?.replaceAll(",", ""));
     need(`a crude line reads ${filled.slice(0, 500)}`, barrels(filled) > 1e5 && /Oil speed [\d.]+ mph: 100 miles in \d+ hours Simulated From Canada \d+% of it Simulated It can carry, says the Canada Energy Regulator 630,000 barrels a day Published .*Pipe, as its company files it 36 inches Listed/i.test(filled));
     await page.waitForSelector('[data-slot="year"]:not([hidden])', { timeout: 20_000 });
-    await page.click('[data-month="0"]');
+    // On a phone the months lie under the open panel, so it is closed for the click. On a desk it stays, and its figures change.
+    const pick = async () => {
+      if (phone) await page.click('[data-slot="side"] [data-do="close"]');
+      await page.click('[data-month="0"]');
+    };
+    await pick();
     need("January is solved with a crude line picked", await dated(0));
-    const january = (await text("side")).replace(/\s+/g, " ");
+    const january = phone ? await enter() : (await text("side")).replace(/\s+/g, " ");
     need(`in January the same line reads ${january.slice(0, 300)}`, barrels(january) > 1e5 && barrels(january) !== barrels(filled));
-    await page.click('[data-month="0"]');
+    await pick();
     need("the year comes back with a crude line picked", await dated(-1));
+    if (phone) await enter();
     await page.click('[data-do="slam"]', { timeout: 5000 });
     await page.waitForSelector("[data-national][data-slammed]", { timeout: 30_000 });
     await page.waitForFunction(() => /Rise at the valve after ([1-9]\d*:|0:[2-5])/.test(document.querySelector('[data-slot="side"]')!.textContent ?? ""), undefined, { timeout: 30_000 });
