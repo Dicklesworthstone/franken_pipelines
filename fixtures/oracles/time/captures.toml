@@ -1,0 +1,122 @@
+# BD-265: what was fetched for this pack, from where and under which terms. `requests` counts every request made for
+# that document, and the budget is two. robots.txt was read first on each host and is not counted.
+schema = 1
+
+[[capture]]
+id = "order-809"
+title = "Order No. 809, Coordination of the Scheduling Processes of Interstate Natural Gas Pipelines and Public Utilities, 80 FR 23198 (2015-04-24), FR Doc. 2015-09275"
+reader = "gpo-table"
+url = "https://www.federalregister.gov/documents/full_text/xml/2015/04/24/2015-09275.xml"
+http_status = 200
+fetched_at = "2027-01-02T18:07:35Z"
+requests = 2
+request_note = "One catalogue query by title and date gave the document number, then one request for the full text."
+file = "sources/order-809/2015-09275.xml"
+bytes = 343689
+sha256 = "e37ad42c1d30a7e63c244fb43705ae91bbbf68d377de69ce0123131f1a6d4e12"
+terms_url = "https://www.govinfo.gov/about/policies"
+terms_read_at = "2027-01-02T18:12:17Z"
+terms_sha256 = "2bd4ec8cb550666996b773fcdaeed93cb9859b2e07da4ca940d0819c6a3a20d3"
+terms = "17 U.S.C. 105: no copyright in works of the United States Government. No key. robots.txt allows /documents/full_text."
+captured_by = "claude-orchestrator"
+reviewer = ""
+
+[[capture]]
+id = "iana-tzdata"
+title = "IANA time zone data, release 2026f"
+url = "https://data.iana.org/time-zones/releases/tzdata2026f.tar.gz"
+http_status = 200
+fetched_at = "2027-01-02T18:07:26Z"
+requests = 1
+file = "sources/iana-2026f/tzdata2026f.tar.gz"
+bytes = 483310
+sha256 = "01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d"
+terms_url = "https://data.iana.org/time-zones/releases/tzcode2026f.tar.gz"
+terms_read_at = "2027-01-02T18:12:02Z"
+terms = "LICENSE in the release: public domain, except three BSD 3-clause code files. No key. robots.txt allows /time-zones."
+captured_by = "claude-orchestrator"
+reviewer = ""
+
+[[capture]]
+id = "iana-tzdata-signature"
+title = "Detached signature of tzdata2026f.tar.gz"
+url = "https://data.iana.org/time-zones/releases/tzdata2026f.tar.gz.asc"
+http_status = 200
+fetched_at = "2027-01-02T18:07:26Z"
+requests = 1
+file = "sources/iana-2026f/tzdata2026f.tar.gz.asc"
+bytes = 833
+sha256 = "21d673c017910cf47e392e2e8e23a855ed22456da16a9a26ae714bd1e723255d"
+terms_url = "https://data.iana.org/time-zones/releases/tzcode2026f.tar.gz"
+terms_read_at = "2027-01-02T18:12:02Z"
+terms = "As for iana-tzdata."
+captured_by = "claude-orchestrator"
+reviewer = ""
+
+[[capture]]
+id = "iana-tzcode"
+title = "IANA time zone code, release 2026f"
+url = "https://data.iana.org/time-zones/releases/tzcode2026f.tar.gz"
+http_status = 200
+fetched_at = "2027-01-02T18:07:26Z"
+requests = 1
+file = "sources/iana-2026f/tzcode2026f.tar.gz"
+bytes = 329832
+sha256 = "5a18da01393679ef2559214dc687563f7f3d05691f6f58b7fbc0166f3e796cd6"
+terms_url = "https://data.iana.org/time-zones/releases/tzcode2026f.tar.gz"
+terms_read_at = "2027-01-02T18:12:02Z"
+terms = "As for iana-tzdata. strftime.c, which zdump links, is BSD 3-clause; its notice is in the file."
+captured_by = "claude-orchestrator"
+reviewer = ""
+
+[[capture]]
+id = "iana-tzcode-signature"
+title = "Detached signature of tzcode2026f.tar.gz"
+url = "https://data.iana.org/time-zones/releases/tzcode2026f.tar.gz.asc"
+http_status = 200
+fetched_at = "2027-01-02T18:07:26Z"
+requests = 1
+file = "sources/iana-2026f/tzcode2026f.tar.gz.asc"
+bytes = 833
+sha256 = "6c61c37ad500fde0991365fec033596ec77de4ef472fd5eab5cd74a7f25e04a2"
+terms_url = "https://data.iana.org/time-zones/releases/tzcode2026f.tar.gz"
+terms_read_at = "2027-01-02T18:12:02Z"
+terms = "As for iana-tzdata."
+captured_by = "claude-orchestrator"
+reviewer = ""
+
+[[capture]]
+id = "iana-signing-key"
+title = "OpenPGP key 7E3792A9D8ACF7D633BC1588ED97E90E62AA7E34, as Debian's tzdata package pins it"
+url = "https://salsa.debian.org/glibc-team/tzdata/-/raw/sid/debian/upstream/signing-key.asc"
+http_status = 200
+fetched_at = "2027-01-02T18:07:35Z"
+requests = 1
+request_note = "keys.openpgp.org served the same primary key and subkey fingerprints in a separate request."
+file = "sources/iana-2026f/signing-key.asc"
+bytes = 3147
+sha256 = "436feeef25579ad2aa6bd0f9b5290c3187f5216c0180cebe80d5f7d11043aabe"
+terms_url = "https://data.iana.org/time-zones/releases/tzcode2026f.tar.gz"
+terms_read_at = "2027-01-02T18:12:02Z"
+terms = "A public key, published so that the release's signatures can be checked."
+captured_by = "claude-orchestrator"
+reviewer = ""
+
+# The three tariffs. BD-265 takes them from FERC eTariff only, never from a pipeline's own site (OPEN-010).
+[[uncaptured]]
+id = "tariff-shoshone"
+title = "Shoshone (Black Hills) GT&C section 4.0"
+disposition = "unattempted"
+reason = "https://etariff.ferc.gov/robots.txt, read 2027-01-02T18:06Z, disallows every path to every agent."
+
+[[uncaptured]]
+id = "tariff-alliance"
+title = "Alliance Pipeline L.P. (C000118), nomination cycle section"
+disposition = "unattempted"
+reason = "https://etariff.ferc.gov/robots.txt, read 2027-01-02T18:06Z, disallows every path to every agent."
+
+[[uncaptured]]
+id = "tariff-viking"
+title = "Viking Gas Transmission Company (C000581), nomination cycle section"
+disposition = "unattempted"
+reason = "https://etariff.ferc.gov/robots.txt, read 2027-01-02T18:06Z, disallows every path to every agent."

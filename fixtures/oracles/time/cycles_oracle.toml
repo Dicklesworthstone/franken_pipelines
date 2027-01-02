@@ -1,0 +1,71 @@
+# BD-265, KA-CORE-01: nomination cycle times transcribed from captured bytes. All times are Central Clock Time.
+# "D" is the gas day and "D-1" the day before it. `span` is a byte range of the capture named by `source_id`.
+# A cell that the row's span does not state carries its own locator and span.
+schema = 1
+zone = "America/Chicago"
+
+[[row]]
+source_id = "order-809"
+cycle = "TIM"
+nominations_leave_control = "D-1 13:00"
+confirmations = "D-1 16:30"
+scheduled_quantities = "D-1 17:00"
+flow_starts = "D 09:00"
+it_bumping = "none"
+locator = "80 FR 23226-23227, Appendix, Timely, column Revised NAESB standards"
+span = [337416, 338474]
+span_sha256 = "a9b9b6fb8480b4e64b5d54fee01286890d9593a9d8c15e3712af2fcb6c2a354e"
+it_bumping_locator = "80 FR 23199, Table 1, Timely, column Bumping of IT"
+it_bumping_span = [22653, 22943]
+it_bumping_sha256 = "6d25fab3883977b923bddd3ac9f394e02fd92af41f09efcc34b2481b9816f650"
+
+[[row]]
+source_id = "order-809"
+cycle = "EVE"
+nominations_leave_control = "D-1 18:00"
+confirmations = "D-1 20:30"
+scheduled_quantities = "D-1 21:00"
+flow_starts = "D 09:00"
+it_bumping = "yes"
+locator = "80 FR 23227, Appendix, Evening, column Revised NAESB standards"
+span = [338503, 339522]
+span_sha256 = "2d42511ba839c02d123123be593d4d82bd1d98f1e2dc586a3104bae557c8dcc2"
+it_bumping_locator = "80 FR 23212, paragraph 83"
+it_bumping_span = [181250, 181327]
+it_bumping_sha256 = "e734e9a04654bed1aaa6a1ae195dec6522769d2bf36d6beef7a9d31fd51dafdb"
+
+[[row]]
+source_id = "order-809"
+cycle = "ID1"
+nominations_leave_control = "D 10:00"
+confirmations = "D 12:30"
+scheduled_quantities = "D 13:00"
+flow_starts = "D 14:00"
+it_bumping = "yes"
+locator = "80 FR 23227, Appendix, Intraday 1, column Revised NAESB standards"
+span = [339551, 340851]
+span_sha256 = "bbfb9eaf0aa3774eab5db258e2104b5947ab213e65250c14601d3f84aedc6279"
+
+[[row]]
+source_id = "order-809"
+cycle = "ID2"
+nominations_leave_control = "D 14:30"
+confirmations = "D 17:00"
+scheduled_quantities = "D 17:30"
+flow_starts = "D 18:00"
+it_bumping = "yes"
+locator = "80 FR 23227, Appendix, Intraday 2, column Revised NAESB standards"
+span = [340880, 342176]
+span_sha256 = "0720ddfa9b4e734888c0dfb69d1f5838beb9a7ce92ad5d32f8a51928f5627d8e"
+
+[[row]]
+source_id = "order-809"
+cycle = "ID3"
+nominations_leave_control = "D 19:00"
+confirmations = "D 21:30"
+scheduled_quantities = "D 22:00"
+flow_starts = "D 22:00"
+it_bumping = "prohibited"
+locator = "80 FR 23227, Appendix, Intraday 3, column Revised NAESB standards"
+span = [342205, 343442]
+span_sha256 = "dd566be213d168a87961e64b22cb0d4420f665886ebb2ddfbca9f1d9b044d354"

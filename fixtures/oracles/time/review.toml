@@ -1,0 +1,29 @@
+# BD-265: who transcribed, who reviewed, and every cell in dispute. Runner ids are from docs/delivery/roster.toml.
+# The transcriber, the reviewer and BD-016's implementer must be three different runners (INV-COUP-02).
+schema = 1
+status = "pending"
+transcriber = "claude-orchestrator"
+reviewer = ""
+reviewed_at = ""
+# Not recorded in BD-016's commits (first b6a57efb, 2026-11-30) or its comments. The orchestrator has to name the runner.
+bd016_implementer = ""
+
+[[disputed]]
+source_id = "order-809"
+cycle = "ID1"
+field = "it_bumping"
+pack_value = "yes"
+plan_value = "yes_with_epsq"
+note = "The order's Table 8 and appendix say only 'bumpable'. The order never mentions EPSQ. Plan section 9.3 cites both the order and the Shoshone tariff, so the qualifier can only come from the tariff."
+ruling = ""
+ruled_by = ""
+
+[[disputed]]
+source_id = "order-809"
+cycle = "ID2"
+field = "it_bumping"
+pack_value = "yes"
+plan_value = "yes_with_epsq"
+note = "As for ID1."
+ruling = ""
+ruled_by = ""

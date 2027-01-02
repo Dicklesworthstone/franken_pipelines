@@ -1,0 +1,12 @@
+# BD-265, KA-CORE-02 and KA-SUB-04: how the two tables were made. No fpline crate was read or run.
+schema = 1
+tool = "iana-zdump"
+release = "2026f"
+zone = "America/Chicago"
+signing_key = "7e3792a9d8acf7d633bc1588ed97e90e62aa7e34"
+command = "python3 generate_tables.py OUT_DIR"
+host = "x86_64-unknown-linux-gnu, cc 15.2.0, Python 3.14.4"
+runs = 2
+zdump_lines = 1126
+zdump_sha256 = "4d7d5ec43e5b2402f70a1354b227fd03ccdf66a042efb2f094e57ac3b2b5a505"
+generated_by = "claude-orchestrator"
