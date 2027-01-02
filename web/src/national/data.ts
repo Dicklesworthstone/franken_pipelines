@@ -223,12 +223,18 @@ export interface Facts {
     stations: number;
     /** The great systems: the kilometres of route here and of pipe side by side, those of the way that no open map has, and the regulator's length. */
     systems: { name: string; company: string; km: number; pipes: number; unmapped: number; reported?: number }[];
+    /** Every other line, by who runs it ("" where the maps don't say), and the provinces it is in. */
+    others: { company: string; in: string[]; km: number; pipes: number; unmapped: number }[];
     /** What the regulator measured at each of its points, beside what the map has there. Nothing for one that no line here passes. */
     points: { name: string; measured: number; solved?: number; area?: true }[];
-    /** The miss over all of those, weighted by flow, and over the points on a line and the whole areas apart. */
+    /** The miss over all of those, weighted by flow, and over the points on a line and the whole areas apart. A point that no line here passes counts as
+     * carrying nothing, except in the last, which leaves those out. */
     error: number;
     line_error: number;
     area_error: number;
+    reached_error: number;
+    /** How many places the regulator lists. Meters that stand side by side are one of the points. */
+    listed: number;
     /** What each province sends out beyond what comes in, on the map and by Statistics Canada: over the year, and in each month. */
     sent: Record<string, [here: number, reported: number]>;
     months: Record<string, [here: number, reported: number][]>;

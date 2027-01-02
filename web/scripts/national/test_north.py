@@ -9,6 +9,7 @@ import os
 import struct
 import tempfile
 import unittest
+from collections import Counter
 from types import SimpleNamespace
 
 import numpy as np
@@ -224,12 +225,33 @@ class Shipped(unittest.TestCase):
         self.assertEqual({s for s in self.lines["state"][part]} - {self.lines_head["states"].index(p) for p in self.facts["states"] if p in self.lines_head["states"]}, set())
 
     def test_the_miss_is_the_one_that_the_points_add_up_to(self):
-        rows = [p for p in self.north["points"] if "solved" in p]
-        self.assertGreaterEqual(len(rows), 26)
-        miss = lambda some: sum(abs(p["measured"] - p["solved"]) for p in some) / sum(p["measured"] for p in some)
-        for name, some in (("error", rows), ("line_error", [p for p in rows if not p.get("area")]), ("area_error", [p for p in rows if p.get("area")])):
+        rows = self.north["points"]
+        reached = [p for p in rows if "solved" in p]
+        self.assertGreaterEqual(len(reached), 26)
+        # A point that no line passes counts in full.
+        miss = lambda some: sum(abs(p["measured"] - p.get("solved", 0)) for p in some) / sum(p["measured"] for p in some)
+        for name, some in (("error", rows), ("line_error", [p for p in rows if not p.get("area")]), ("area_error", [p for p in rows if p.get("area")]), ("reached_error", reached)):
             self.assertAlmostEqual(self.north[name], miss(some), delta=0.002)
-        self.assertEqual(sum(p["measured"] > 0 for p in self.north["points"]), len(self.north["points"]))
+        self.assertEqual(sum(p["measured"] > 0 for p in rows), len(rows))
+        self.assertEqual(join.missed([("A", "", 3.0, 2.0, 0), ("B", "", 1.0, None, None)]), 0.5)
+        self.assertEqual(join.missed([("A", "", 3.0, 2.0, 0), ("B", "", 1.0, None, None)], True), 0.3333)
+        # Two pairs of meters side by side.
+        with open(f"{DATA}/canada.json") as f:
+            self.assertEqual((sum(p["layer"] == "gas" for p in json.load(f)["points"]), self.north["listed"]), (len(rows) + 2,) * 2)
+
+    def test_every_line_is_in_the_table_of_systems_and_companies(self):
+        part = slice(*self.lines_head["north"])
+        names = [c["name"] for c in self.facts["companies"]]
+        have = Counter()
+        for who, miles in zip(self.lines["company"][part], self.lines["miles"][part]):
+            have[names[who]] += miles / 1000 * 1.609344
+        rows = Counter()
+        for r in (*self.north["systems"], *self.north["others"]):
+            rows[join.spoken(r["company"]) or "Company not named on the map"] += r["km"]
+            self.assertLessEqual(r["unmapped"], r["km"] + 1)
+        self.assertEqual(set(rows), set(have))
+        for who, km in have.items():
+            self.assertAlmostEqual(rows[who], km, delta=3, msg=who)
 
     def test_provinces_that_send_gas_out_feed_those_that_take_it_in(self):
         sent = self.north["sent"]

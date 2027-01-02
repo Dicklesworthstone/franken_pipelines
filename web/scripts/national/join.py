@@ -359,9 +359,21 @@ def settled(folder):
     return size, fit.pack(f"{folder}/months.bin.gz", mhead, months, mstored)
 
 
-def missed(rows):
-    near = [(w, g) for _, _, w, g, _ in rows if g is not None]
-    return round(sum(abs(w - g) for w, g in near) / sum(w for w, _ in near), 4)
+def missed(rows, reached=False):
+    """How far the map is from what was measured, weighted by volume. Where no line of it passes, it carries nothing, unless only the places that
+    it has `reached` are meant."""
+    some = [(w, g or 0) for _, _, w, g, _ in rows if g is not None or not reached]
+    return round(sum(abs(w - g) for w, g in some) / sum(w for w, _ in some), 4)
+
+
+def others(c):
+    """Every company with lines outside the great systems, the longest first: its route, its pipe, and how much of it is straight over a gap."""
+    km, out = c.miles * MILE / 1000, []
+    who = np.array([c.lines[x[0]].operator for x in c.links], dtype=object)
+    for name in sorted(set(who[c.way < 0]), key=lambda w: -km[(who == w) & (c.way < 0)].sum()):
+        on = (who == name) & (c.way < 0)
+        out.append({"company": name, "in": sorted({c.state[x[1]] for x, mine in zip(c.links, on) if mine} - {""}), "km": round(km[on].sum()), "pipes": round((km * c.strands)[on].sum()), "unmapped": round(km[on & (c.scale == "gap")].sum())})
+    return out
 
 
 def said(n, c, measured, sources, names, carried, listed, heights):
@@ -379,10 +391,12 @@ def said(n, c, measured, sources, names, carried, listed, heights):
     sent = lambda some: {p: [round(v * day, 1) for v in two] for p, two in some.items()}
     return {
         "miles": round(float(c.miles.sum()), 1), "sized": round(float(c.miles[c.known > 0].sum()), 1), "limited": round(float(c.miles[c.psi > 0].sum()), 1), "stations": len(listed), "without_height": sum(h is None for h in heights),
-        "systems": systems,
+        "systems": systems, "others": others(c),
         # What the regulator measured at each of its points beside what the map has there, none of it told to the solver. None: no line here passes the point.
         "points": [{"name": name, "measured": round(w, 1), **({} if g is None else {"solved": round(g, 1)}), **({"area": True} if name in north.AREAS else {})} for name, _, w, g, _ in rows],
-        "error": missed(rows), "line_error": missed([r for r in rows if r[0] not in north.AREAS]), "area_error": missed([r for r in rows if r[0] in north.AREAS]),
+        "error": missed(rows), "line_error": missed([r for r in rows if r[0] not in north.AREAS]), "area_error": missed([r for r in rows if r[0] in north.AREAS]), "reached_error": missed(rows, True),
+        # The regulator lists more places than that: meters side by side count as one here.
+        "listed": sum(p["layer"] == "gas" for p in measured["points"]),
         # What each province sends on beyond what it takes in, here and by Statistics Canada, in the year and in each month.
         "sent": sent(n.sent), "months": {p: [[round(v * day, 1) for v in s[p]] for s in n.sents] for p in n.sent},
         # How far the makers' own use had to be scaled to close the account.

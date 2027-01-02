@@ -197,10 +197,17 @@ test("Canada's lines are as long as they say, in Canada, and the page's figures 
   expect(Math.abs(drawn / said - 1)).toBeLessThan(0.012);
   expect(Math.abs(said - facts.north.miles)).toBeLessThan(1);
   expect(Math.abs(sized - facts.north.sized)).toBeLessThan(1);
-  // The miss that the page gives is over every point with a line of ours, and the points without one are said to have none.
-  const at = facts.north.points.filter((p) => p.solved !== undefined);
+  // The miss that the page gives is over every point, and one without a line of ours carries nothing. Beside it is the miss without those.
+  const all = facts.north.points, at = all.filter((p) => p.solved !== undefined);
+  const miss = (some: typeof all) => some.reduce((n, p) => n + Math.abs((p.solved ?? 0) - p.measured), 0) / some.reduce((n, p) => n + p.measured, 0);
+  expect([all.length, facts.north.listed]).toEqual([30, 32]);
   expect(at.length).toBeGreaterThanOrEqual(26);
-  expect(at.reduce((n, p) => n + Math.abs(p.solved! - p.measured), 0) / at.reduce((n, p) => n + p.measured, 0)).toBeCloseTo(facts.north.error, 2);
+  expect(miss(all)).toBeCloseTo(facts.north.error, 2);
+  expect(miss(at)).toBeCloseTo(facts.north.reached_error, 2);
+  // Every line is in the table of systems and companies, TransGas's in Saskatchewan among them.
+  const rows = [...facts.north.systems, ...facts.north.others];
+  expect(Math.abs(rows.reduce((n, r) => n + r.km, 0) - facts.north.miles * 1.609344)).toBeLessThan(rows.length);
+  expect(facts.north.others.find((o) => o.company === "TransGas")!.in).toEqual(["SK"]);
 });
 
 test("the gas that reaches a place leaves it, but for what is put in or taken out there", () => {
