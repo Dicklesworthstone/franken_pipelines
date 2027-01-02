@@ -1191,7 +1191,10 @@ mod tests {
         let guard = store.lock_mutation().unwrap();
         // What a subprocess holds between its fork and its exec.
         let copy = guard.0.try_clone().unwrap();
-        assert!(store.lock_mutation().is_err(), "two writers held the lock at once");
+        assert!(
+            store.lock_mutation().is_err(),
+            "two writers held the lock at once"
+        );
         drop(guard);
         assert!(store.lock_mutation().is_ok(), "the copy kept the lock");
         drop(copy);
