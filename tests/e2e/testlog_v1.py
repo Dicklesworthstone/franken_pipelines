@@ -517,8 +517,9 @@ def crash_pack_path(log_path, run_id: str) -> Path:
 
 
 def persist_crash_pack(
-    log_path, bead: str, run_id: str, failed_steps, script_path, *, xtask_bin=None, replay_argv=None,
+    log_path, bead: str, run_id: str, failed_steps, script_path, *, xtask_bin=None, replay_argv=None, records=(),
 ) -> str | None:
+    """Write the crash pack of a failed run. With its records, the pack also holds what the Rust validator replays."""
     path = crash_pack_path(log_path, run_id)
     if replay_argv is None:
         replay_argv = ["bash", os.fspath(script_path)]
@@ -530,6 +531,20 @@ def persist_crash_pack(
         "reproduce": shlex.join(replay_argv),
         "run_id": run_id,
     }
+    if records:
+        first = next(i for i, rec in enumerate(records) if rec["verdict"] == "FAIL")
+        prefix, manifest = records[:first + 1], records[0]["inputs"]
+        recipes = [canonical_json(rec["fault"]) for rec in prefix if rec["fault"] is not None]
+        pack.update(
+            argvs=[rec["exec"]["argv"] for rec in prefix if rec["exec"] is not None],
+            binary_digests={k.removeprefix("bin:"): v for k, v in manifest.items() if k.startswith("bin:")},
+            fault_recipe=recipes[-1] if recipes else "none",
+            log_prefix=[canonical_json(rec) for rec in prefix],
+            manifest=manifest,
+            registry_digest=manifest.get("registry", ""),
+            schedule_id="none",
+            seeds=[canonical_json(rec["seed"]) for rec in prefix],
+        )
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("xb") as out:
@@ -860,6 +875,7 @@ class TestlogWriter:
                 self.script_path,
                 xtask_bin=os.environ.get("FPLINE_E2E_XTASK_BIN"),
                 replay_argv=self.replay_argv,
+                records=self.records,
             )
             if crash_pack is None:
                 end_reason += f"; {CRASH_PACK_UNAVAILABLE}"

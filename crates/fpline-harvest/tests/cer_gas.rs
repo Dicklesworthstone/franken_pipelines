@@ -222,3 +222,83 @@ fn exceptions_require_exact_snapshot_series_day_and_record() {
         CerError::InvalidHeatBasis
     );
 }
+
+fn fixed(snapshot: &CerGasSnapshot, factor: Rational) -> Vec<CerHeatDisposition> {
+    let basis = CerHeatBasis::Fixed {
+        gj_per_thousand_m3: factor,
+        source: sha(b"KA-DATA-02"),
+    };
+    let check = snapshot.check_heat(&snapshot.rows()[0].key, basis, &[]);
+    check.unwrap().rows.into_iter().map(|row| row.2).collect()
+}
+
+#[test]
+fn multiply_cer_basis() {
+    let emerson = Rational::from_decimal(37_500, 3).unwrap();
+    let foothills = Rational::from_decimal(3_780, 2).unwrap();
+    for (factor, energy, gj) in [
+        (emerson, "75.000", Rational::from_integer(75)),
+        (foothills, "75.60", Rational::new(378, 5).unwrap()),
+    ] {
+        let day = snapshot(&csv(&[row(1, "2", energy), row(2, "0", "0")]), 1, 0);
+        // A day without flow still carries the fixed factor, and its expected energy is zero.
+        for (found, expected) in fixed(&day, factor).into_iter().zip([gj, Rational::ZERO]) {
+            assert_eq!(
+                found,
+                CerHeatDisposition::FixedComparison {
+                    expected_gj: expected,
+                    reported_gj: expected,
+                    signed_delta_gj: Rational::ZERO,
+                    within_point_zero_one: true,
+                }
+            );
+        }
+    }
+    // Energy on a day without flow, and the repeated Monchy figure of 2020, are both outside the allowance.
+    let odd = [row(1, "0", "37.8"), row(2, "12000", "462660.66")];
+    for found in fixed(&snapshot(&csv(&odd), 1, 0), foothills) {
+        assert!(matches!(
+            found,
+            CerHeatDisposition::FixedComparison {
+                within_point_zero_one: false,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn the_energy_allowance_includes_its_edge() {
+    let factor = Rational::from_decimal(37_500, 3).unwrap();
+    for (energy, inside) in [
+        ("75.01", true),
+        ("74.99", true),
+        ("75.010000001", false),
+        ("74.989999999", false),
+    ] {
+        let found = fixed(&snapshot(&csv(&[row(1, "2", energy)]), 1, 0), factor);
+        let [CerHeatDisposition::FixedComparison { within_point_zero_one, .. }] = found[..] else {
+            panic!("expected one fixed comparison, got {found:?}");
+        };
+        assert_eq!(within_point_zero_one, inside, "{energy}");
+    }
+}
+
+#[test]
+fn parsed_reported_energy_not_recalculated() {
+    let factor = Rational::from_decimal(37_500, 3).unwrap();
+    let parsed = snapshot(&csv(&[row(1, "2", "75.005")]), 1, 0);
+    let energy = parsed.rows()[0].energy.as_ref().unwrap();
+    assert_eq!(energy.raw_token(), "75.005");
+    assert_eq!(energy.value(), Rational::from_decimal(75_005, 3).unwrap());
+    // The comparison passes either way, so only the reported figure shows a parser that recalculated it.
+    assert_eq!(
+        fixed(&parsed, factor),
+        [CerHeatDisposition::FixedComparison {
+            expected_gj: Rational::from_integer(75),
+            reported_gj: Rational::from_decimal(75_005, 3).unwrap(),
+            signed_delta_gj: Rational::new(1, 200).unwrap(),
+            within_point_zero_one: true,
+        }]
+    );
+}

@@ -28,3 +28,12 @@ value = { numerator = "1", denominator = "1000" }
 class = "WithinTol"
 source = { reference = "KA-MEAS-01", locator = "fixtures/prover/ka_meas_01.json", digest = { algorithm = "sha256", hex = "7a01237161e832da314d92185fcb9a307586855c83bd1d0b716f4f3a83d41f4b" }, origin = "synthetic" }
 owner = "14"
+
+[[tolerances]]
+id = "TOL-DATA-02-ENERGY"
+qoi = "cer-fixed-basis-energy-gj-per-day"
+kind = "abs"
+value = { numerator = "1", denominator = "100" }
+class = "WithinTol"
+source = { reference = "KA-DATA-02", locator = "fixtures/oracles/cer-energy/cases.json", digest = { algorithm = "sha256", hex = "ec608e5e6c1cca0036e9fc2f87fe7612215d4fbcd6ef05916d30268c03b3c6d5" }, origin = "specification" }
+owner = "46"
