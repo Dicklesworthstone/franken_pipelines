@@ -8,6 +8,9 @@
 //! - Concurrent `HarvesterEngine` with `outbox_mode = true` alongside open `ServiceNode` + drain
 
 #[cfg(feature = "m0")]
+#[path = "support/gate_reply.rs"]
+mod gate_reply;
+#[cfg(feature = "m0")]
 mod loopback_policy;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1316,6 +1319,7 @@ fn wave5_sig_verifier_downgrade_closed_pure_fcst_cas_harvester_bindings_and_sys_
     assert_eq!(g_ok_env.get("data").and_then(|d| d.get("passed")), Some(&JsonValue::Bool(true)));
     assert_eq!(g_ok_env.get("data").and_then(|d| d.get("cell_gate_unchanged")), Some(&JsonValue::Bool(true)));
     assert_eq!(g_ok_env.get("data").and_then(|d| d.get("discrepancy_bps")), Some(&JsonValue::unsigned(5)));
+    gate_reply::check(g_ok_env.get("data").unwrap());
 
     let (g_drift, g_drift_env) = call(&mut node2, &cred2, "gate.run", BTreeMap::from([
         ("gate_id".into(), JsonValue::string("GATE-SYS-01")),
@@ -3433,6 +3437,7 @@ fn wave11_audit_fixes_witness_integrity_and_gate_core12() {
     assert_eq!(c12d.get("holdout_count"), Some(&JsonValue::unsigned(3)));
     assert_eq!(c12d.get("cell_gate_unchanged"), Some(&JsonValue::Bool(true)));
     assert!(c12d.get("ceiling_nowcast").is_none());
+    gate_reply::check(c12d);
 
     // Keep the valid signed checkpoint. A different stage, a different cut,
     // or a different issuer scope cannot turn this registration into July evidence.

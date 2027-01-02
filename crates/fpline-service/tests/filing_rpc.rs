@@ -8,6 +8,8 @@ mod records_common;
 #[path = "../../fpline-harvest/tests/source_common/mod.rs"]
 mod source_common;
 mod filing_rpc_common;
+#[path = "support/gate_reply.rs"]
+mod gate_reply;
 
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
 use fpline_claim::{DisclosureForm, FilingVintage};
@@ -719,6 +721,7 @@ fn provenance_census_checks_the_entire_authorized_history_at_each_anchor() {
     assert_eq!(all.envelope.data()["registration_eligible"], JsonValue::Bool(false));
     assert_eq!(all.envelope.data()["trace_complete"], JsonValue::Bool(true));
     assert_ne!(text(&old, "trace_digest"), text(&all, "trace_digest"));
+    gate_reply::check(&JsonValue::Object(all.envelope.data().clone()));
     let mut pins = args(&second.anchor);
     pins.insert("expected_digest".into(), old.envelope.data()["trace_digest"].clone());
     let mismatch = call(&mut rig, "gate.run", pins, None);
