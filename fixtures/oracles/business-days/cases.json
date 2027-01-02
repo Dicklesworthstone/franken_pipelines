@@ -1,0 +1,92 @@
+{
+  "schema": "fpline.business-day.replay/1",
+  "scope": "Expected filing and posting dates, worked out from the quoted rules before any run of the product. Local service records only; nothing here says that a pipeline posted or filed anything.",
+  "review": {"author": "claude-orchestrator", "reviewer": "", "status": "pending"},
+  "sources": [
+    {"id": "form2", "title": "18 CFR 260.1, 2025 annual edition", "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title18-vol1/xml/CFR-2025-title18-vol1-sec260-1.xml", "fetched_at": "2027-01-02T18:21:55Z", "file": "cfr-2025-title18-sec260-1.xml", "bytes": 2744, "sha256": "d9e735e2228b80c0e41ca0e4d5b321045d0f25cf1452cdfc2b775a830215e168", "blake3": "c5b4c18321bb48cff1a58193e12439c6ecbc02f045786af50fe9f5a640b8af9d"},
+    {"id": "form3q", "title": "18 CFR 260.300, 2025 annual edition", "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title18-vol1/xml/CFR-2025-title18-vol1-sec260-300.xml", "fetched_at": "2027-01-02T18:21:57Z", "file": "cfr-2025-title18-sec260-300.xml", "bytes": 4717, "sha256": "9e6bd59e95e1e6a9e9bdf708b0bbc37468510b26262c0bc6aa6f9ab2319843be", "blake3": "b5852549e194afd74d867cf417e6ea5aad4de7f266b56e84a0d993b749eaf472"},
+    {"id": "form6", "title": "18 CFR 357.2, 2025 annual edition", "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title18-vol1/xml/CFR-2025-title18-vol1-sec357-2.xml", "fetched_at": "2027-01-02T18:22:00Z", "file": "cfr-2025-title18-sec357-2.xml", "bytes": 3828, "sha256": "ecaac1511283ec30086407ac147811bec957d36e99ee12ecc90663eb835ba29d", "blake3": "acc28fbf0dc933907b29544ef4dc70d7d3a67ea3fafd153a77cf30512ed2f16d"},
+    {"id": "form6q", "title": "18 CFR 357.4, 2025 annual edition", "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title18-vol1/xml/CFR-2025-title18-vol1-sec357-4.xml", "fetched_at": "2027-01-02T18:22:02Z", "file": "cfr-2025-title18-sec357-4.xml", "bytes": 3466, "sha256": "7b92207e64554cd46111e1c1e74012fdd3f3305abf291529c57e218fb4f01732", "blake3": "8829f3fe5caee443b633a94aad3052bc924880e1f6c8a479076f0b298e73c23e"},
+    {"id": "posting", "title": "18 CFR 284.13, 2025 annual edition", "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title18-vol1/xml/CFR-2025-title18-vol1-sec284-13.xml", "fetched_at": "2027-01-02T18:22:04Z", "file": "cfr-2025-title18-sec284-13.xml", "bytes": 11905, "sha256": "a6e36f1da605c8db5f0fcf931e1a74ee29dd41d1ebb775587119be07e4e50af7", "blake3": "4480996a8f3392f74fdfd1950c7773f3d4845aa3aede22880c1b9ddb1951e80a"},
+    {"id": "roll", "title": "18 CFR 385.2007, 2025 annual edition", "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title18-vol1/xml/CFR-2025-title18-vol1-sec385-2007.xml", "fetched_at": "2027-01-02T18:21:35Z", "file": "cfr-2025-title18-sec385-2007.xml", "bytes": 3494, "sha256": "479ea2cdc128025a1fa51d1db66dff193692c7022ca82b9ba177b96fdcf01c6d", "blake3": "f500618247edb8ec95a11b05a36b3e08e635c7ca9ac77291a4634fb1aef9d071"},
+    {"id": "holidays", "title": "5 U.S.C. 6103, 2024 edition", "url": "https://www.govinfo.gov/content/pkg/USCODE-2024-title5/html/USCODE-2024-title5-partIII-subpartE-chap61-subchapI-sec6103.htm", "fetched_at": "2027-01-02T18:22:23Z", "file": "uscode-2024-title5-sec6103.htm", "bytes": 17224, "sha256": "6909183aef19c2e16b1540ff3058f3a1bbb2c5ca13f249dee494f059604ea28f", "blake3": "512d2e4093582402cb28c67cbcbbf2306c53ec136c591c3de1936ff873956b4b"},
+    {"id": "sunday", "title": "Executive Order 11582, 36 FR 2957 (1971), National Archives codification", "url": "https://www.archives.gov/federal-register/codification/executive-order/11582.html", "fetched_at": "2027-01-02T18:23:26Z", "file": "executive-order-11582.html", "bytes": 37606, "sha256": "717c62746e9abbd9a708da0253aa9f0b8831a07c93e8f1b93605eccf135b2e3c", "blake3": "c00996237f497cda524f87d22476a1cefc95dd399f4c6633e420374375399ce6"}
+  ],
+  "sources_terms": "Works of the United States Government (17 U.S.C. 105). No key. The robots.txt of both hosts allows these pages.",
+  "clock_sha256": "2e140655241f8b5a2a06a228b969b97dc1f516da2f319c21946d2efa9f22fc77",
+  "calendars": {
+    "commission": {
+      "note": "The days 18 CFR 385.2007(a)(2) skips, as far as they can be known in advance: weekends and legal public holidays. Closures for weather and part-day holidays are announced later and are not here. The rule names no time zone; the zone is the Commission's seat and no time of day is asserted.",
+      "calendar_id": "CAL-FERC-385-2007", "jurisdiction": "US-FED", "authority": "FERC", "rule": "18-CFR-385.2007(a)(2)",
+      "zone": "America/New_York", "epoch": 1, "effective_from": "2026-01-01", "effective_to": "2028-01-01", "weekend": [6, 7],
+      "holidays": ["2026-01-01", "2026-01-19", "2026-02-16", "2026-05-25", "2026-06-19", "2026-07-04", "2026-09-07", "2026-10-12", "2026-11-11", "2026-11-26", "2026-12-25",
+                   "2027-01-01", "2027-01-18", "2027-02-15", "2027-05-31", "2027-06-19", "2027-07-04", "2027-09-06", "2027-10-11", "2027-11-11", "2027-11-25", "2027-12-25", "2028-01-01"],
+      "observance": "nearest_weekday", "roll": "following", "sources": ["roll", "holidays", "sunday"]
+    },
+    "commission_2005": {
+      "note": "Only to check the arithmetic against the due dates that 18 CFR 260.300(b)(2)(iv) to (vi) prints for 2005. Juneteenth was not yet a holiday.",
+      "calendar_id": "CAL-FERC-385-2007", "jurisdiction": "US-FED", "authority": "FERC", "rule": "18-CFR-385.2007(a)(2)",
+      "zone": "America/New_York", "epoch": 1, "effective_from": "2005-01-01", "effective_to": "2006-01-01", "weekend": [6, 7],
+      "holidays": ["2005-01-01", "2005-01-17", "2005-02-21", "2005-05-30", "2005-07-04", "2005-09-05", "2005-10-10", "2005-11-11", "2005-11-24", "2005-12-25", "2006-01-01"],
+      "observance": "nearest_weekday", "roll": "following", "sources": ["roll", "holidays", "sunday"]
+    },
+    "synthetic": {
+      "note": "A test calendar: weekends and Monday 2027-05-03 only. It says nothing about the business days any tariff uses.",
+      "calendar_id": "CAL-TEST-ONE-CLOSURE", "jurisdiction": "US-FED", "authority": "FERC", "rule": "18-CFR-284.13(d)(1)",
+      "zone": "America/Chicago", "epoch": 1, "effective_from": "2027-01-01", "effective_to": "2028-01-01", "weekend": [6, 7],
+      "holidays": ["2027-05-03"], "observance": "listed_dates", "roll": "following", "sources": ["posting"]
+    },
+    "federal_stand_in": {
+      "note": "Legal public holidays used as posting business days, as a test. 18 CFR 284.13 does not say which days count, and no tariff is claimed to use these (OPEN-SUB-2).",
+      "calendar_id": "CAL-TEST-FEDERAL", "jurisdiction": "US-FED", "authority": "FERC", "rule": "18-CFR-284.13(d)(1)",
+      "zone": "America/Chicago", "epoch": 1, "effective_from": "2026-01-01", "effective_to": "2028-01-01", "weekend": [6, 7],
+      "holidays": "commission", "observance": "nearest_weekday", "roll": "following", "sources": ["posting", "holidays", "sunday"]
+    }
+  },
+  "filings": [
+    {"id": "form2_2026", "form": "form2", "source": "form2", "rule": "260.1(b)(2)", "year": 2026, "nominal": "2027-04-18", "due": "2027-04-19", "outcome": "rolled"},
+    {"id": "form6_2026", "form": "form6", "source": "form6", "rule": "357.2(b)(2)", "year": 2026, "nominal": "2027-04-18", "due": "2027-04-19", "outcome": "rolled"},
+    {"id": "form3q_major_2027q1", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(vii)", "year": 2027, "quarter": 1, "nominal": "2027-05-30", "due": "2027-06-01", "outcome": "rolled"},
+    {"id": "form3q_major_2027q2", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(vii)", "year": 2027, "quarter": 2, "nominal": "2027-08-29", "due": "2027-08-30", "outcome": "rolled"},
+    {"id": "form3q_major_2027q3", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(vii)", "year": 2027, "quarter": 3, "nominal": "2027-11-29", "due": "2027-11-29", "outcome": "unchanged"},
+    {"id": "form3q_nonmajor_2027q1", "form": "form3q_nonmajor", "source": "form3q", "rule": "260.300(b)(3)(vii)", "year": 2027, "quarter": 1, "nominal": "2027-06-09", "due": "2027-06-09", "outcome": "unchanged"},
+    {"id": "form3q_nonmajor_2027q3", "form": "form3q_nonmajor", "source": "form3q", "rule": "260.300(b)(3)(vii)", "year": 2027, "quarter": 3, "nominal": "2027-12-09", "due": "2027-12-09", "outcome": "unchanged"},
+    {"id": "form6q_2027q1", "form": "form6q", "source": "form6q", "rule": "357.4(b)(2)(vii)", "year": 2027, "quarter": 1, "nominal": "2027-06-09", "due": "2027-06-09", "outcome": "unchanged"},
+    {"id": "form6q_2027q2", "form": "form6q", "source": "form6q", "rule": "357.4(b)(2)(vii)", "year": 2027, "quarter": 2, "nominal": "2027-09-08", "due": "2027-09-08", "outcome": "unchanged"},
+    {"id": "printed_2005q1", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(iv)", "calendar": "commission_2005", "year": 2005, "quarter": 1, "nominal": "2005-05-30", "due": "2005-05-31", "outcome": "rolled"},
+    {"id": "printed_2005q2", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(v)", "calendar": "commission_2005", "year": 2005, "quarter": 2, "nominal": "2005-08-29", "due": "2005-08-29", "outcome": "unchanged"},
+    {"id": "printed_2005q3", "form": "form3q_major", "source": "form3q", "rule": "260.300(b)(2)(vi)", "calendar": "commission_2005", "year": 2005, "quarter": 3, "nominal": "2005-11-29", "due": "2005-11-29", "outcome": "unchanged"}
+  ],
+  "duties": {
+    "missing": {"gas_day": "2027-03-13", "seconds": 82800, "cutoff": "2027-03-16T16:30:00Z", "cause": "Missing"},
+    "expired": {"gas_day": "2027-04-30", "seconds": 86400, "cutoff": "2027-05-03T16:30:00Z", "calendar": "synthetic", "change": {"effective_to": "2027-05-10"}, "cause": "OutsideEffectiveInterval"},
+    "mismatch": {"gas_day": "2027-11-06", "seconds": 90000, "cutoff": "2027-11-09T17:30:00Z", "calendar": "synthetic", "change": {"jurisdiction": "CA"}, "cause": "WrongScope"},
+    "next_year": {"gas_day": "2027-12-15", "seconds": 86400, "cutoff": "2027-12-18T17:30:00Z", "calendar": "synthetic", "change": {}, "cause": "OutsideEffectiveInterval"},
+    "synthetic": {"gas_day": "2027-04-30", "seconds": 86400, "cutoff": "2027-05-03T16:30:00Z", "calendar": "synthetic", "change": {}, "revision": "2027-05-17"},
+    "observed": {"gas_day": "2026-06-30", "seconds": 86400, "cutoff": "2026-07-03T16:30:00Z", "calendar": "federal_stand_in", "change": {}, "revision": "2026-07-15"}
+  },
+  "later_calendar": {"duty": "missing", "calendar": "synthetic", "revision": "2027-04-14"},
+  "cycle_day": "2027-04-30",
+  "cycles": {"TIM": "2027-04-29T22:00:00Z", "EVE": "2027-04-30T02:00:00Z", "ID1": "2027-04-30T18:00:00Z", "ID2": "2027-04-30T22:30:00Z", "ID3": "2027-05-01T03:00:00Z"},
+  "transitions": [
+    {"name": "reserve_missing", "id": "missing", "event": "reserve", "state": "reserved"},
+    {"name": "estimate_missing", "id": "missing", "event": "post_timely", "at": "2027-03-16T16:29:59Z", "available": "2027-03-16T16:31:00Z", "state": "revision_pending"},
+    {"name": "reserve_expired", "id": "expired", "event": "reserve", "state": "reserved"},
+    {"name": "estimate_expired", "id": "expired", "event": "post_timely", "at": "2027-05-03T16:29:59Z", "available": "2027-05-03T16:31:00Z", "state": "revision_pending"},
+    {"name": "reserve_mismatch", "id": "mismatch", "event": "reserve", "state": "reserved"},
+    {"name": "estimate_mismatch", "id": "mismatch", "event": "post_timely", "at": "2027-11-09T17:29:59Z", "available": "2027-11-09T17:31:00Z", "state": "revision_pending"},
+    {"name": "reserve_next_year", "id": "next_year", "event": "reserve", "state": "reserved"},
+    {"name": "bind_missing", "id": "missing", "event": "bind_calendar", "calendar": "synthetic", "state": "revision_pending"},
+    {"name": "reserve_synthetic", "id": "synthetic", "event": "reserve", "state": "reserved"},
+    {"name": "estimate_synthetic", "id": "synthetic", "event": "post_timely", "at": "2027-05-03T16:29:59Z", "available": "2027-05-03T16:31:00Z", "state": "revision_pending"},
+    {"name": "revise_synthetic", "id": "synthetic", "event": "post_revision", "at": "2027-05-18T04:59:59Z", "available": "2027-05-18T05:00:30Z", "state": "committed"},
+    {"name": "reserve_observed", "id": "observed", "event": "reserve", "state": "reserved"},
+    {"name": "estimate_observed", "id": "observed", "event": "post_timely", "at": "2026-07-03T16:29:59Z", "available": "2026-07-03T16:31:00Z", "state": "revision_pending"},
+    {"name": "overdue_observed", "id": "observed", "event": "revision_deadline_passed", "at": "2026-07-16T05:00:00Z", "state": "revision_overdue"},
+    {"name": "reserve_tim", "id": "TIM", "event": "reserve", "state": "reserved"},
+    {"name": "reserve_eve", "id": "EVE", "event": "reserve", "state": "reserved"},
+    {"name": "reserve_id1", "id": "ID1", "event": "reserve", "state": "reserved"},
+    {"name": "reserve_id2", "id": "ID2", "event": "reserve", "state": "reserved"},
+    {"name": "reserve_id3", "id": "ID3", "event": "reserve", "state": "reserved"}
+  ]
+}

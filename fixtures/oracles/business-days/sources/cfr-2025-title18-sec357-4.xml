@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="cfr.xsl"?>
+<CFRGRANULE xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="CFRMergedXML.xsd">
+    <FDSYS>
+        <CFRTITLE>18</CFRTITLE>
+        <CFRTITLETEXT>Conservation of Power and Water Resources</CFRTITLETEXT>
+        <VOL>1</VOL>
+        <DATE>2025-04-01</DATE>
+        <COVERONLY>false</COVERONLY>
+        <ORIGINALDATE>2025-04-01</ORIGINALDATE>
+        <ANCESTORS>
+            <PARENT HEADING="Title 18" SEQ="3">Conservation of Power and Water Resources</PARENT>
+            <PARENT HEADING="CHAPTER I" SEQ="2">FEDERAL ENERGY REGULATORY COMMISSION, DEPARTMENT OF ENERGY</PARENT>
+            <PARENT HEADING="SUBCHAPTER R" SEQ="1">APPROVED FORMS, INTERSTATE COMMERCE ACT</PARENT>
+            <PARENT HEADING="PART 357" SEQ="0">ANNUAL SPECIAL OR PERIODIC REPORTS: CARRIERS SUBJECT TO PART I OF THE INTERSTATE COMMERCE ACT</PARENT>
+        </ANCESTORS>
+    </FDSYS>
+    <SECTION>
+        <SECTNO>§ 357.4</SECTNO>
+        <SUBJECT>FERC Form No. 6-Q, Quarterly report of oil pipeline companies.</SUBJECT>
+        <P>
+            (a) 
+            <E T="03">Prescription.</E>
+             The quarterly financial report form of oil pipeline companies, designated as FERC Form No. 6-Q, is prescribed for the reporting quarter ending March 31, 2004, and each quarter thereafter.
+        </P>
+        <P>
+            (b) 
+            <E T="03">Filing requirements</E>
+            —(1) 
+            <E T="03">Who must file.</E>
+             Each oil pipeline company, subject to the provisions of section 20 of the Interstate Commerce Act, must prepare and file with the Commission FERC Form No. 6-Q.
+        </P>
+        <P>
+            (2) 
+            <E T="03">When to file and what to file.</E>
+             This quarterly financial report form must be filed as follows:
+        </P>
+        <P>(i) The quarterly financial report for the period January 1 through March 31, 2004, must be filed on or before July 23, 2004.</P>
+        <P>(ii) The quarterly financial report for the period April 1 through June 30, 2004, must be filed on or before September 22, 2004.</P>
+        <P>(iii) The quarterly financial report for the period July 1 through September 30, 2004, must be filed on or before December 23, 2004.</P>
+        <P>(iv) The quarterly financial report for the period January 1 through March 31, 2005, must be filed on or before June 13, 2005.</P>
+        <P>
+            (v) This report must be filed as prescribed in § 385.2011 of this chapter and 
+            <PRTPAGE P="1041"/>
+            as indicated in the General Instructions set out in the quarterly report form, and must be properly completed and verified. Filing on electronic media pursuant to § 385.2011 of this chapter will be required commencing with the reporting quarter ending March 31, 2004, due on or before
+        </P>
+        <P>(vi) The quarterly financial report for the period April 1 through June 30, 2005, must be filed on or before September 12, 2005.</P>
+        <P>(vii) Subsequent quarterly financial reports must be filed within 70 days from the end of the reporting quarter.</P>
+        <P>(viii) The quarterly financial report for the period July 1 through September 30, 2005 must be filed on or before December 13, 2005.</P>
+        <CITA>[69 FR 9045, Feb. 26, 2004, as amended by Order 646-A, 69 FR 32444, June 10, 2004]</CITA>
+    </SECTION>
+</CFRGRANULE>
