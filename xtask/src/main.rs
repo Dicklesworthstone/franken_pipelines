@@ -26,6 +26,7 @@ mod gate_corpus_check;
 mod hash;
 mod int_as;
 mod json;
+mod oracle_pack;
 mod profile_activation;
 mod rust_scan;
 mod spec_bundle;
@@ -64,6 +65,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "int-as", summary: "Run per-BuildProfile isolated INT-AS-001 admission matrix and native/parser inventory (BD-238)", run: int_as::run },
     Command { name: "corpus-check", summary: "Validate GATE-WORD-01 wording corpus schema, digests, coverage, naming, and independence (BD-264)", run: corpus_check::run },
     Command { name: "gate-corpus-check", summary: "Validate FIX-GATE-GATE-01 seeded-case corpus schema, coverage, digests, and independence (BD-304)", run: gate_corpus_check::run },
+    Command { name: "oracle-pack", summary: "Check the temporal oracle pack: sources, cycle times, clock tables and review (GATE-CORE-09, BD-265)", run: oracle_pack::run },
 ];
 
 fn print_usage() {

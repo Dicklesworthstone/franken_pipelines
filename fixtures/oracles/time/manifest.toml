@@ -1,0 +1,83 @@
+# BD-265: the temporal oracle pack for GATE-CORE-09 and KA-SUB-04. Check it with `xtask oracle-pack check time`.
+# A changed source or tz release is a new version of the pack with its own review, never an edit in place.
+schema = 1
+pack = "time"
+tzdata_release = "2026f"
+
+[[file]]
+path = "captures.toml"
+sha256 = "7afa1dde514ec24c688359e43559b81aa42914667888361d1d2bfc302d8b2849"
+blake3 = "751406b2a1bfcdd78682a54b06aadf05cd119e20ae5d885f212e72a8148504b4"
+serves = []
+
+[[file]]
+path = "chicago_gasdays_2026_2030.csv"
+sha256 = "d8fdb8ef9f4636d4ff94bce819af1a3f0b81f5f769aeb01195741a64e90ccf53"
+blake3 = "d130d887d337111e878d6191cd620058bb64f6d172efe7f2db8983790336ff59"
+serves = ["KA-CORE-02", "KA-SUB-04"]
+
+[[file]]
+path = "civil_1900_2200.csv"
+sha256 = "2e140655241f8b5a2a06a228b969b97dc1f516da2f319c21946d2efa9f22fc77"
+blake3 = "a7fa3ce83d75b59002a876e3bdc7b9df68b3e0103b69ce3321ab9f032d984590"
+serves = ["KA-SUB-04"]
+
+[[file]]
+path = "cycles_oracle.toml"
+sha256 = "1356f3e01c3821872b6c922ecc37fd576648242f04b6c693928790a641e64701"
+blake3 = "ad8e3d573a6cc5a86d04014952cfccc2d51ee3171949181c0a040cc4d7b07e3b"
+serves = ["KA-CORE-01"]
+
+[[file]]
+path = "generate_tables.py"
+sha256 = "5110865e59d03df48eaa4f5b8b6dc2d27c40c348aaad2b9d73e941f4c1333ef7"
+blake3 = "4bd4dc60aa9ec8757dbddda671b4bd931484320e0171e6cf9d1e791a281b79ad"
+serves = []
+
+[[file]]
+path = "generation.toml"
+sha256 = "259d6b539dd7c29cbbdd7d5e24c8dcc408d9bbb4c153e1b8aa3335c0426d9cf8"
+blake3 = "1102b4433df2b4c0ea735b01a38ff498ebdde4840cf46f34278d3639ad18e483"
+serves = []
+
+[[file]]
+path = "review.toml"
+sha256 = "ef58e46ca3b191ae8160fa8d1517986881abfef68cdb4f3d96dfd0846244f4ae"
+blake3 = "262e46ae864d55cd81afee14a256e42d0b9bef80e1e907cb849904a83c001dc7"
+serves = []
+
+[[file]]
+path = "sources/iana-2026f/signing-key.asc"
+sha256 = "436feeef25579ad2aa6bd0f9b5290c3187f5216c0180cebe80d5f7d11043aabe"
+blake3 = "476ac6387bfa446d97b26dffb1b6cf614c358eaf0bc2e234c3f8587c74d2eb5a"
+serves = []
+
+[[file]]
+path = "sources/iana-2026f/tzcode2026f.tar.gz"
+sha256 = "5a18da01393679ef2559214dc687563f7f3d05691f6f58b7fbc0166f3e796cd6"
+blake3 = "95186212ae7bad296effa617e6f1f8ae9926c803d868bd8aa082976600e27c03"
+serves = []
+
+[[file]]
+path = "sources/iana-2026f/tzcode2026f.tar.gz.asc"
+sha256 = "6c61c37ad500fde0991365fec033596ec77de4ef472fd5eab5cd74a7f25e04a2"
+blake3 = "1e43bb57f7f93dc5d5dc4b1e9cf16c160bc3fecbcd50157babade94e2b993542"
+serves = []
+
+[[file]]
+path = "sources/iana-2026f/tzdata2026f.tar.gz"
+sha256 = "01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d"
+blake3 = "fa37afc2986ec3d9ce9028b3df87ba921c04d9c2f98e190f098892aeacfd132f"
+serves = []
+
+[[file]]
+path = "sources/iana-2026f/tzdata2026f.tar.gz.asc"
+sha256 = "21d673c017910cf47e392e2e8e23a855ed22456da16a9a26ae714bd1e723255d"
+blake3 = "178df30b50e9579458fd0aa6e5369929b47900ec2bce107c8859d8c5597f3998"
+serves = []
+
+[[file]]
+path = "sources/order-809/2015-09275.xml"
+sha256 = "e37ad42c1d30a7e63c244fb43705ae91bbbf68d377de69ce0123131f1a6d4e12"
+blake3 = "4508c94fd4b65c0353d1717888ed42a124af3c9c9666048a91c42742df94ea3c"
+serves = []
