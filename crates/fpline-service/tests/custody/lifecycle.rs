@@ -369,7 +369,7 @@ impl fpline_gym_world::Domain for Placed {
     fn control(
         &self,
         turn: fpline_gym_world::ControllerTurn<'_>,
-    ) -> fpline_gym_world::Result<Vec<fpline_gym_contract::ActionRef>> {
+    ) -> fpline_gym_world::Result<Vec<fpline_gym_world::ActionRef>> {
         self.station.control(turn)
     }
 }
