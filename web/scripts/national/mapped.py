@@ -28,12 +28,13 @@ from collections import defaultdict
 
 import numpy as np
 from PIL import Image, ImageDraw
+from scipy.spatial import cKDTree
 
 import added
 import facts
 import finer
 from build import thin
-from finer import KINDS, PRODUCTS, SIDE, TOLERANCE, UNIT, Twins, albers, called, cut, hundredths, joined, miles, national, packed, sampled
+from finer import KINDS, PRODUCTS, SIDE, TOLERANCE, UNIT, Twins, albers, called, cut, hundredths, joined, miles, national, packed, sampled, steady
 from fit import unpack
 from network import CREDIT
 
@@ -68,6 +69,9 @@ ON_THEM = {*added.LINES, *(name for name, r in added.ELSEWHERE.items() if all(p 
 KNOWN = 25  # miles that lines of one name must have in all for the name to be used. Shorter ones may be called after a landowner
 CELL = 500  # metres to a cell of the map of the states
 COAST = 5556  # metres, three nautical miles: how far out a state's waters go
+# Metres from a filed line of the same product within which a mapped one is the same pipe, and for how far they must run together. Of what is
+# mapped beside the filed lines, 500 km lies within 30 m of one, and beyond 40 m it is 1 km for every metre more, as chance neighbours are.
+ONE, TOGETHER = 30, 100
 SOUND = 20_000  # metres, for the waters between New York, New Jersey and New England, which are the states' own
 
 
@@ -189,6 +193,46 @@ def there(lines, where, wet):
     return out
 
 
+class Filed:
+    """What the filed lists draw near the mapped lines. Those lists go on where the states' edges, as they are drawn here, have ended: Texas's to
+    the middle of a river and the federal one up to the shore. A pipe that is mapped there as well would be drawn twice."""
+
+    STEP = 25
+
+    def __init__(self, filed, mapped):
+        """`filed` is [(product, whether the line carries a link's gas, its points)] and `mapped` is {product: [points]}."""
+        self.trees = {}
+        for product, lines in mapped.items():
+            here = cKDTree(np.concatenate([*lines, sampled(lines, 1000)[0]]))
+            some = [(linked, line) for p, linked, line in filed if p == product and len(line) > 1]
+            if not some:
+                continue
+            # Every corner of a filed line, and a point for each kilometre between, to leave out the hundred thousands that are far away.
+            points, _, on, _ = sampled([line for _, line in some], 1000)
+            ends = np.repeat(np.arange(len(some)), [len(line) for _, line in some])
+            near = np.isfinite(here.query(np.concatenate([points, *(line for _, line in some)]), distance_upper_bound=1100)[0])
+            some = [some[i] for i in np.unique(np.concatenate([on, ends])[near])]
+            if some:
+                points, way, on, _ = sampled([line for _, line in some], self.STEP)
+                self.trees[product] = cKDTree(points), way, np.array([linked for linked, _ in some], bool)[on]
+
+    def bare(self, product, linked, line):
+        """The parts of a mapped line that no filed one draws. One that carries a link's gas gives way only to one that carries some too."""
+        if product not in self.trees:
+            return [line]
+        tree, way, gas = self.trees[product]
+        points, along, _, far = sampled([line], self.STEP)
+        if len(points) < TOGETHER / self.STEP:
+            return [line]
+        off, at = tree.query(points, k=min(12, tree.n), distance_upper_bound=np.hypot(ONE, self.STEP / 2))
+        off, at = off.reshape(len(points), -1), at.reshape(len(points), -1)
+        there, at = np.isfinite(off), np.where(np.isfinite(off), at, 0)
+        # At a sharper angle than this one crosses the other, and is out of its reach within TOGETHER.
+        there &= (np.abs(np.einsum("ijk,ik->ij", way[at], along)) > 0.8) & (gas[at] | (not linked))
+        twice = steady(there.any(1), TOGETHER // self.STEP)
+        return [p for one, p in cut(line, twice, far) if not one]
+
+
 def main(twin, sources, data=os.path.join(HERE, "../../data")):
     taken, as_of = ways(sources)
     where, found, left = Where(twin), defaultdict(list), defaultdict(float)
@@ -214,7 +258,7 @@ def main(twin, sources, data=os.path.join(HERE, "../../data")):
     for row, some in rows.items():
         lines[(row[0], row[1] if long[row[1]] >= KNOWN else "", *row[2:])] += some
     # What the filed lists have drawn already: the links that gave way, and the lines that took the place of each that `added.py` drew on them.
-    filed, given, rest = defaultdict(list), set(), []
+    filed, given, rest, lists = defaultdict(list), set(), [], []
     drawn = {link: name for link, name in finer.names(f"{data}/national").items() if name in ON_THEM}
     for path in glob.glob(f"{data}/national/finer/*.bin.gz"):
         head, a = unpack(path)[:2]
@@ -223,10 +267,12 @@ def main(twin, sources, data=os.path.join(HERE, "../../data")):
         for row, link, n, end in zip(a["row"].tolist(), a["link"].astype(int).tolist(), a["count"].tolist(), ends):
             if link - 1 in drawn:
                 filed[drawn[link - 1]].append(points[end - n : end])
+            lists.append((head["rows"][row][2], link > 0, points[end - n : end]))
             if head["rows"][row][3] == KINDS.index("federal"):
                 rest.append(points[end - n : end])
     ours, about = national(f"{data}/national"), {**CREDIT, "as_of": as_of[:10], "side": SIDE, "tiles": [], "products": {}, "left": {k: round(v) for k, v in sorted(left.items())}}
-    out, kept, hidden = [], [], set()
+    out, kept, hidden, again = [], [], set(), 0.0
+    already = Filed(lists, {p: some for p in range(len(PRODUCTS)) if (some := [line for row, those in lines.items() if row[2] == p for line in those])})
     for p, product in enumerate(PRODUCTS):
         some = [(row, line) for row, those in lines.items() if row[2] == p for line in those]
         if not some:
@@ -247,11 +293,14 @@ def main(twin, sources, data=os.path.join(HERE, "../../data")):
             if row not in place:
                 place[row] = len(out)
                 out.append(row)
-            tally["miles"] += miles(line)
-            tally["sized"] += miles(line) if row[5] else 0
-            for link, part in twins.parts(i) if twins else [(-1, line)]:
-                tally["ours"] += miles(part) if link >= 0 else 0
-                kept.append((place[row], link, np.array(thin(part, TOLERANCE))))
+            for link, whole in twins.parts(i) if twins else [(-1, line)]:
+                parts = already.bare(p, link >= 0, whole)
+                again += miles(whole) - sum(map(miles, parts))
+                for part in parts:
+                    tally["miles"] += miles(part)
+                    tally["sized"] += miles(part) if row[5] else 0
+                    tally["ours"] += miles(part) if link >= 0 else 0
+                    kept.append((place[row], link, np.array(thin(part, TOLERANCE))))
         for _, link, line in kept[before:]:
             if link in drawn:
                 filed[drawn[link]].append(line)
@@ -277,7 +326,7 @@ def main(twin, sources, data=os.path.join(HERE, "../../data")):
     finer.emptied(folder, about["tiles"], UNIT, {**CREDIT, "as_of": as_of[:10]})
     with open(f"{folder}/about.json", "w") as f:
         json.dump(about, f, separators=(",", ":"), ensure_ascii=False)
-    print(json.dumps(about["left"]))
+    print(json.dumps(about["left"]), f"and {again:,.0f} miles that the filed lists draw")
     print(f"{len(kept)} lines, {sum(miles(q[2]) for q in kept):,.0f} miles in {len(about['tiles'])} squares, {size:,} bytes; {len(hidden)} of the national map's lines give way")
 
 

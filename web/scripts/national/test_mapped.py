@@ -73,6 +73,34 @@ class Cut(unittest.TestCase):
         self.assertEqual(len(mapped.there([line, short, short + [100, 0]], self.West(), False)), 2)
 
 
+class Once(unittest.TestCase):
+    """A pipe that the filed lists draw isn't drawn again from the map."""
+
+    line = staticmethod(lambda *points: np.array(points, float))
+
+    def test_a_mapped_line_gives_way_for_as_long_as_it_runs_on_a_filed_one(self):
+        # It runs 12 m beside the filed line for its first 2 km, and goes on for 1 km where that has ended.
+        mine = self.line((0, 12), (3000, 12))
+        left = mapped.Filed([(0, False, self.line((-500, 0), (2000, 0)))], {0: [mine]}).bare(0, False, mine)
+        self.assertEqual(len(left), 1)
+        self.assertAlmostEqual(left[0][0][0], 2000, delta=40)
+        self.assertEqual(left[0][-1].tolist(), [3000, 12])
+        # A short piece at the river goes altogether, like the 131 m of Golden Pass in the middle of the Sabine.
+        short = self.line((1800, 4), (1931, 4))
+        self.assertEqual(mapped.Filed([(0, True, self.line((0, 0), (2000, 0)))], {0: [short]}).bare(0, False, short), [])
+
+    def test_a_neighbour_a_crossing_and_another_product_stay(self):
+        road = self.line((0, 0), (3000, 0))
+        for what, p, mine in (("60 m off", 0, self.line((0, 60), (3000, 60))), ("across", 0, self.line((1500, -900), (1500, 900))), ("oil", 1, self.line((0, 5), (3000, 5)))):
+            left = mapped.Filed([(0, True, road)], {p: [mine]}).bare(p, False, mine)
+            self.assertEqual([q.tolist() for q in left], [mine.tolist()], what)
+
+    def test_a_line_with_gas_gives_way_only_to_one_with_gas(self):
+        mine, road = self.line((0, 5), (3000, 5)), self.line((0, 0), (3000, 0))
+        for gas in (False, True):
+            self.assertEqual(len(mapped.Filed([(0, gas, road)], {0: [mine]}).bare(0, True, mine)), 0 if gas else 1)
+
+
 class Shipped(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -155,6 +183,37 @@ class Shipped(unittest.TestCase):
             rest += [points[end - n : end] for row, n, end in zip(a["row"], a["count"].tolist(), ends) if finer.KINDS[head["rows"][row][3]] == "federal"]
         for product in finer.network.LAYERS:
             self.assertEqual(finer.stubs(*finer.national(f"{DATA}/national")[product][:2], gone, rest), set(), product)
+
+    def test_no_mapped_line_runs_on_a_filed_one(self):
+        """One without a link's gas that lies within 15 m of a filed line of its product does so for less than 200 m together: where they cross or
+        meet. The filed lines are looked at where the mapped ones are, as most of them are far inside Texas."""
+        def read(folder):
+            for path in sorted(glob.glob(f"{DATA}/{folder}/*.bin.gz")):
+                head, a = unpack(path)[:2]
+                points, ends = np.column_stack([a["x"], a["y"]]) * float(head["unit"]), np.cumsum(a["count"].astype(int))
+                for row, link, n, end in zip(a["row"], a["link"].astype(int).tolist(), a["count"].tolist(), ends):
+                    yield head["rows"][row], link, points[end - n : end]
+
+        mine = finer.defaultdict(list)
+        for row, link, line in read("openstreetmap/close"):
+            if not link and row[3] != finer.KINDS.index("federal"):
+                mine[row[2]].append(line)
+        cells = lambda q: set(map(tuple, np.floor(q / 5000).astype(int).tolist()))
+        home = {p: {(x + i, y + j) for x, y in cells(finer.sampled(lines, 1000)[0]) for i in (-1, 0, 1) for j in (-1, 0, 1)} for p, lines in mine.items()}
+        filed, longest = finer.defaultdict(list), 0.0
+        for row, _, line in read("national/finer"):
+            if row[2] in home and cells(line) & home[row[2]]:
+                filed[row[2]].append(line)
+        self.assertGreater(sum(map(len, filed.values())), 1000)
+        for p, lines in filed.items():
+            points, _, on, _ = finer.sampled(mine[p], 10)
+            upon = finer.cKDTree(finer.sampled(lines, 10)[0]).query(points, distance_upper_bound=15)[0] < 15
+            # Runs of it, each within one line.
+            edges = np.flatnonzero((np.diff(np.r_[False, upon]) != 0) | (np.diff(np.r_[-1, on]) != 0))
+            for i, j in zip(edges, np.r_[edges[1:], len(on)]):
+                if upon[i]:
+                    longest = max(longest, (j - i) * 10)
+        self.assertLess(longest, 200)
 
     def test_no_line_gives_way_twice(self):
         filed = {int(k) for p in glob.glob(f"{DATA}/national/finer/*.bin.gz") for k in unpack(p)[1]["hidden"]}
