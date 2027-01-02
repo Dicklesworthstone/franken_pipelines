@@ -285,7 +285,12 @@ pub fn typed_members<'b>(
                     open.axis == *dimension
                         && matches!(open.value, DimensionMatch::Typed { text: None, .. })
                 })
-                .map(|open| (open.axis.local.as_str(), fragment.text.as_str())),
+                .map(|open| {
+                    // Indentation around the name isn't part of it. Sierrita's two 2021
+                    // filings name one system and differ only in that.
+                    let name = fragment.text.trim_matches([' ', '\t', '\r', '\n']);
+                    (open.axis.local.as_str(), name)
+                }),
             _ => None,
         })
         .collect()
