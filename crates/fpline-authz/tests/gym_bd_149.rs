@@ -659,15 +659,18 @@ fn docket_is_a_belief_projection_and_its_cursor_does_not_advance_for_hidden_revi
             561
         );
     }
-    let peer = session(&registry, SIM, "peer");
+    // `sibling` runs the author's model family, so the author can never review
+    // its work and must not learn of it from the docket or the cursor.
+    let sibling = session(&registry, SIM, "sibling");
     let (p, slot) = intent("nom", "GD2027-03-17.TIM");
-    let hidden = gym.prepare(&peer, p, slot).unwrap().digest;
+    let hidden = gym.prepare(&sibling, p, slot).unwrap().digest;
     gym.review(&reviewer, hidden, asked()).unwrap();
     let after = gym
         .belief(&mut author, ToolSource::Belief(&w), cursor)
         .unwrap();
     assert_eq!(Some(after.anchor()), cursor);
     assert!(after.awaiting_release(None).is_empty());
+    assert_eq!(code(after.status(hidden)), 306);
     gym.advance(15).unwrap();
     gym.review(&reviewer, ids[1], Review::Due).unwrap();
     let after = gym
@@ -676,6 +679,20 @@ fn docket_is_a_belief_projection_and_its_cursor_does_not_advance_for_hidden_revi
     assert_eq!(after.awaiting_release(None)["ofo"].len(), 1);
     assert_eq!(after.awaiting_release(None)["ofo"][0].digest, ids[1]);
     assert_ne!(Some(after.anchor()), cursor);
+    // The author holds the officer's role row, so it may review `peer`. That
+    // effect reaches its docket and moves the cursor.
+    let cursor = Some(after.anchor());
+    let peer = session(&registry, SIM, "peer");
+    let (p, slot) = intent("nom", "GD2027-03-18.TIM");
+    let reviewable = gym.prepare(&peer, p, slot).unwrap().digest;
+    let after = gym
+        .belief(&mut author, ToolSource::Belief(&w), cursor)
+        .unwrap();
+    assert_ne!(Some(after.anchor()), cursor);
+    let rows = after.awaiting_release(None);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows["nom"].len(), 1);
+    assert_eq!(rows["nom"][0].digest, reviewable);
 }
 
 #[test]
