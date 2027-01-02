@@ -198,6 +198,17 @@ pub struct CasStore {
     next_obligation_seq: u64,
 }
 
+/// The locked journal directory. Dropping it unlocks it, because closing it may not: a
+/// subprocess that another thread is starting keeps a copy of the handle, and the lock with
+/// it, until it runs its program.
+struct MutationLock(fs::File);
+
+impl Drop for MutationLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl CasStore {
     /// Open or initialize a CAS store on disk with standard 4 MiB chunks.
     pub fn open(root_dir: impl AsRef<Path>) -> Result<Self, CasError> {
@@ -349,7 +360,7 @@ impl CasStore {
     /// Serialize journal transitions and collection across independently opened
     /// stores. The directory itself is pinned, so there is no lock file to
     /// recreate or accidentally replace. Never hold this across a stream read.
-    fn lock_mutation(&self) -> Result<fs::File, CasError> {
+    fn lock_mutation(&self) -> Result<MutationLock, CasError> {
         self.verify_pinned_dirs()?;
         let journal = fs::File::open(&self.journal_dir).map_err(|e| CasError::Io {
             detail: format!("cannot open CAS journal directory for locking: {e}"),
@@ -357,10 +368,11 @@ impl CasStore {
         journal.try_lock().map_err(|e| CasError::Io {
             detail: format!("cannot lock CAS journal for mutation: {e}"),
         })?;
+        let journal = MutationLock(journal);
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let meta = journal.metadata().map_err(|e| CasError::Io {
+            let meta = journal.0.metadata().map_err(|e| CasError::Io {
                 detail: format!("cannot verify locked CAS journal: {e}"),
             })?;
             if (meta.dev(), meta.ino()) != self.pinned_dirs[3] {
@@ -1166,4 +1178,23 @@ fn read_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>, CasError> {
     }
     out.sort();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_ends_with_its_guard_while_a_copy_of_the_handle_is_still_open() {
+        let dir = std::env::temp_dir().join(format!("fpline-cas-lock-{}", std::process::id()));
+        let store = CasStore::open(&dir).unwrap();
+        let guard = store.lock_mutation().unwrap();
+        // What a subprocess holds between its fork and its exec.
+        let copy = guard.0.try_clone().unwrap();
+        assert!(store.lock_mutation().is_err(), "two writers held the lock at once");
+        drop(guard);
+        assert!(store.lock_mutation().is_ok(), "the copy kept the lock");
+        drop(copy);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
